@@ -1193,17 +1193,18 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       <div class="deck-grid">
         <div class="deck-card">
           <h4 data-i18n="upd_current_lbl">Installed Version</h4>
-          <div class="big-metric" id="upd-cur-ver">v0.6.0</div>
-          <div class="sub-metric" data-i18n="upd_channel">Channel: GitHub Open-Source Releases (WinHTTP TLS 1.3)</div>
+          <div class="big-metric" id="upd-cur-ver">v0.6.2</div>
+          <div class="sub-metric" id="upd-channel-lbl" data-i18n="upd_channel">Channel: GitHub Open-Source Releases (WinHTTP TLS 1.3)</div>
         </div>
         <div class="deck-card" style="grid-column: span 2">
           <h4 data-i18n="upd_status_lbl">Update Status</h4>
           <div style="font-weight:600;font-size:13.5px;color:var(--text-main);margin-bottom:6px" id="upd-status-msg">Checking for updates...</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+            <button class="pill-btn cta-gold" id="btn-ms-store" style="display:none" onclick="sendCmd({type:'open_ms_store_page'})">Microsoft Store</button>
             <button class="pill-btn cta-gold" id="btn-check-upd" onclick="sendCmd({type:'check_updates_now'})"><span data-i18n="btn_check_now">Check for Updates</span></button>
             <button class="pill-btn update-ready-pill" id="btn-apply-upd" style="display:none" onclick="sendCmd({type:'apply_update'})"><span data-i18n="btn_install_restart">Install & Restart (1s)</span></button>
             <button class="pill-btn" onclick="sendCmd({type:'open_releases_page'})"><span data-i18n="btn_view_gh">GitHub Releases</span></button>
-            <button class="pill-btn" onclick="sendCmd({type:'create_desktop_shortcut'})"><span data-i18n="btn_pin_desktop">Create Desktop Icon</span></button>
+            <button class="pill-btn" id="btn-pin-desktop" onclick="sendCmd({type:'create_desktop_shortcut'})"><span data-i18n="btn_pin_desktop">Create Desktop Icon</span></button>
             <button class="pill-btn" id="btn-auto-upd" onclick="sendCmd({type:'toggle_auto_update'})">Auto-Check: ON</button>
           </div>
         </div>
@@ -1429,7 +1430,16 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
   function renderSpeedCards() {
     const grid = document.getElementById('speed-grid');
-    const list = SPEED_CARDS[currentLang] || SPEED_CARDS.en;
+    const isMsix = !!(lastState && lastState.is_msix_store);
+    const rawList = SPEED_CARDS[currentLang] || SPEED_CARDS.en;
+    const list = rawList.map((item, idx) => {
+      if (isMsix && idx === 1) {
+        return currentLang === 'vi'
+          ? { url: 'https://learn.microsoft.com', svg: 'book', tag: 'Tài Liệu Kỹ Thuật', name: 'Microsoft Learn', host: 'learn.microsoft.com' }
+          : { url: 'https://learn.microsoft.com', svg: 'book', tag: 'Docs & Reference', name: 'Microsoft Learn', host: 'learn.microsoft.com' };
+      }
+      return item;
+    });
     grid.innerHTML = list.map(item => `
       <div class="speed-card" onclick="openQuick('${item.url}')">
         <div class="speed-top"><span class="speed-icon">${SVG_ICONS[item.svg] || SVG_ICONS.globe}</span><span class="speed-tag">${item.tag}</span></div>
@@ -1923,18 +1933,27 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         ? 'Paste direct MP4 / MP3 / ZIP / EXE URL for 4-Thread Turbo...'
         : 'Dán link trực tiếp MP4 / MP3 / ZIP / EXE để tải nhanh 4 luồng...';
 
+      const isMsix = !!state.is_msix_store;
       const ytBox = document.getElementById('ytdlp-controls');
-      ytBox.innerHTML = `
-        <button class="pill-btn cta-gold" style="height:24px;font-size:11px;padding:0 10px" onclick="sendCmd({type:'ytdlp_extract', audio_only:false})">${isEn ? 'Page Video (MP4)' : 'Tải Video Trang'}</button>
-        <button class="pill-btn active-green" style="height:24px;font-size:11px;padding:0 10px" onclick="sendCmd({type:'ytdlp_extract', audio_only:true})">${isEn ? 'Audio (MP3/M4A)' : 'Tách Nhạc'}</button>
-      `;
+      if (isMsix) {
+        ytBox.innerHTML = '';
+      } else {
+        ytBox.innerHTML = `
+          <button class="pill-btn cta-gold" style="height:24px;font-size:11px;padding:0 10px" onclick="sendCmd({type:'ytdlp_extract', audio_only:false})">${isEn ? 'Page Video (MP4)' : 'Tải Video Trang'}</button>
+          <button class="pill-btn active-green" style="height:24px;font-size:11px;padding:0 10px" onclick="sendCmd({type:'ytdlp_extract', audio_only:true})">${isEn ? 'Audio (MP3/M4A)' : 'Tách Nhạc'}</button>
+        `;
+      }
 
       const detBox = document.getElementById('detected-media-list');
       if (!m.active_tab_media || m.active_tab_media.length === 0) {
         detBox.innerHTML = `<div style="color:var(--text-dim);padding:4px 0">${
-          isEn
-            ? 'Open any TikTok, YouTube, or HTML5 video/audio page to auto-capture streams, or paste a URL below.'
-            : 'Mở video TikTok, YouTube hoặc web video/nhạc HTML5 để tự bắt link ngay trên thanh địa chỉ.'
+          isMsix
+            ? (isEn
+                ? 'Play any open HTML5 video/audio file to capture streams, or paste a direct file URL below.'
+                : 'Phát video/nhạc HTML5 mở trên trang để bắt luồng, hoặc dán link tải trực tiếp bên dưới.')
+            : (isEn
+                ? 'Open any TikTok, YouTube, or HTML5 video/audio page to auto-capture streams, or paste a URL below.'
+                : 'Mở video TikTok, YouTube hoặc web video/nhạc HTML5 để tự bắt link ngay trên thanh địa chỉ.')
         }</div>`;
       } else {
         detBox.innerHTML = '';
@@ -2091,23 +2110,60 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       }
     }
 
-    // Software Update Badge & Drawer
+    // Software Update Badge & Drawer (adapts automatically for Microsoft Store MSIX vs Standalone!)
+    if (state.is_msix_store) {
+      renderSpeedCards();
+    }
     if (state.update) {
       const upd = state.update;
+      const isMsix = !!state.is_msix_store;
       const updPill = document.getElementById('update-pill');
       const applyBtn = document.getElementById('btn-apply-upd');
-      const isAvail = upd.status === 'update_available';
-      updPill.style.display = isAvail ? 'inline-flex' : 'none';
-      if (isAvail) {
-        updPill.textContent = isEn
-          ? `Update v${upd.latest_version}`
-          : `Bản mới v${upd.latest_version}`;
-      }
+      const checkBtn = document.getElementById('btn-check-upd');
+      const pinBtn = document.getElementById('btn-pin-desktop');
+      const autoBtnEl = document.getElementById('btn-auto-upd');
+      const msStoreBtn = document.getElementById('btn-ms-store');
+      const chanLbl = document.getElementById('upd-channel-lbl');
+
       document.getElementById('upd-cur-ver').textContent = `v${upd.current_version}`;
-      document.getElementById('upd-status-msg').textContent = isEn ? upd.message_en : upd.message_vi;
-      document.getElementById('upd-status-msg').style.color =
-        isAvail ? '#F5C518' : (upd.status === 'up_to_date' ? '#34D399' : '#E3E3E3');
-      applyBtn.style.display = (isAvail && upd.staged_exe_path) ? 'inline-flex' : 'none';
+
+      if (isMsix) {
+        updPill.style.display = 'none';
+        applyBtn.style.display = 'none';
+        if (checkBtn) checkBtn.style.display = 'none';
+        if (pinBtn) pinBtn.style.display = 'none';
+        if (autoBtnEl) autoBtnEl.style.display = 'none';
+        if (msStoreBtn) {
+          msStoreBtn.style.display = 'inline-flex';
+          msStoreBtn.textContent = isEn ? 'Open in Microsoft Store' : 'Mở trên Microsoft Store';
+        }
+        if (chanLbl) {
+          chanLbl.textContent = isEn
+            ? 'Channel: Microsoft Store Evergreen Package (MSIX)'
+            : 'Kênh phân phối: Microsoft Store Chính Thức (MSIX)';
+        }
+        const stMsg = document.getElementById('upd-status-msg');
+        stMsg.textContent = isEn
+          ? 'Updates are managed and delivered automatically by the Microsoft Store.'
+          : 'Phiên bản được quản lý và tự động cập nhật trực tiếp qua Microsoft Store.';
+        stMsg.style.color = '#34D399';
+      } else {
+        if (msStoreBtn) msStoreBtn.style.display = 'none';
+        if (checkBtn) checkBtn.style.display = 'inline-flex';
+        if (pinBtn) pinBtn.style.display = 'inline-flex';
+        if (autoBtnEl) autoBtnEl.style.display = 'inline-flex';
+        const isAvail = upd.status === 'update_available';
+        updPill.style.display = isAvail ? 'inline-flex' : 'none';
+        if (isAvail) {
+          updPill.textContent = isEn
+            ? `Update v${upd.latest_version}`
+            : `Bản mới v${upd.latest_version}`;
+        }
+        document.getElementById('upd-status-msg').textContent = isEn ? upd.message_en : upd.message_vi;
+        document.getElementById('upd-status-msg').style.color =
+          isAvail ? '#F5C518' : (upd.status === 'up_to_date' ? '#34D399' : '#E3E3E3');
+        applyBtn.style.display = (isAvail && upd.staged_exe_path) ? 'inline-flex' : 'none';
+      }
     }
 
     const autoBtn = document.getElementById('btn-auto-upd');

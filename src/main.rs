@@ -132,6 +132,8 @@ enum ShellCommand {
     ApplyUpdate,
     #[serde(rename = "open_releases_page")]
     OpenReleasesPage,
+    #[serde(rename = "open_ms_store_page")]
+    OpenMicrosoftStorePage,
     #[serde(rename = "create_desktop_shortcut")]
     CreateDesktopShortcut,
     #[serde(rename = "toggle_auto_update")]
@@ -183,6 +185,7 @@ struct UiStateSnapshot {
     language: String,
     auto_check_updates: bool,
     is_maximized: bool,
+    is_msix_store: bool,
     tabs: Vec<TabSnapshot>,
     active_tab_id: u64,
     default_container_id: String,
@@ -232,6 +235,7 @@ struct BrowserApp {
     deck_open: bool,
     deck_tab: String,
     eco_qos_enabled: bool,
+    is_msix_store: bool,
     update_state: UpdateStateSnapshot,
     pending_ytdlp_request: Option<(String, bool)>,
 }
@@ -244,6 +248,7 @@ impl BrowserApp {
         data_dir: PathBuf,
         settings: AppSettings,
         shield: Rc<ShieldEngine>,
+        is_msix_store: bool,
     ) -> Self {
         let containers = ContainerManager::new(data_dir.clone());
         let downloader = MediaDownloadManager::new(data_dir.clone());
@@ -273,6 +278,7 @@ impl BrowserApp {
             deck_open: false,
             deck_tab: "ram".to_string(),
             eco_qos_enabled: true,
+            is_msix_store,
             update_state: UpdateStateSnapshot::default(),
             pending_ytdlp_request: None,
         };
@@ -816,6 +822,7 @@ impl BrowserApp {
             language: self.settings.language.clone(),
             auto_check_updates: self.settings.auto_check_updates,
             is_maximized: self.window.is_maximized(),
+            is_msix_store: self.is_msix_store,
             tabs: self
                 .tabs
                 .iter()
@@ -874,6 +881,9 @@ impl BrowserApp {
     }
 
     fn trigger_background_update_check(&mut self, manual: bool) {
+        if self.is_msix_store {
+            return;
+        }
         self.update_state.status = "checking".to_string();
         self.update_state.message_en =
             "Checking GitHub Releases via WinHTTP TLS 1.3...".to_string();
@@ -1243,6 +1253,11 @@ impl BrowserApp {
                 self.deck_open = false;
                 self.create_tab(&cid, GITHUB_RELEASES_PAGE, true);
             }
+            ShellCommand::OpenMicrosoftStorePage => {
+                let _ = std::process::Command::new("explorer.exe")
+                    .arg("ms-windows-store://pdp/?productid=9NZ64GDP0GJP")
+                    .spawn();
+            }
             ShellCommand::CreateDesktopShortcut => {
                 match create_desktop_shortcut_for_current_exe() {
                     Ok(_) => {
@@ -1294,6 +1309,9 @@ impl BrowserApp {
                 }
             }
             ShellCommand::InstallYtDlp => {
+                if self.is_msix_store {
+                    return;
+                }
                 self.show_toast(if self.is_en() {
                     "⚙️ Downloading official open-source yt-dlp.exe from GitHub..."
                 } else {
@@ -1379,6 +1397,9 @@ impl BrowserApp {
     }
 
     fn launch_or_queue_ytdlp(&mut self, target_url: String, audio_only: bool) {
+        if self.is_msix_store {
+            return;
+        }
         if target_url.is_empty() || target_url == "banana://newtab" {
             self.show_toast(if self.is_en() {
                 "Open a video or music page first before extracting media."
@@ -1548,6 +1569,9 @@ impl BrowserApp {
                     .get("use_ytdlp")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
+                if self.is_msix_store && use_ytdlp {
+                    return;
+                }
                 let is_media = val.get("is_media").and_then(|v| v.as_bool()).unwrap_or(true);
                 if self.downloader.record_rich_media_candidate(
                     tab_id,
@@ -1591,6 +1615,25 @@ impl BrowserApp {
             .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string()))
             .unwrap_or_else(|| raw_url.to_string())
     }
+}
+
+/// Detects if Banana Browser is running inside a Microsoft Store `.msix` package
+/// (`C:\Program Files\WindowsApps\LETHAIBINHDUONG.BananaBrowser...` or sibling `AppxManifest.xml`).
+fn detect_msix_store_environment(args: &[String]) -> bool {
+    if args.iter().any(|a| a == "--msix-mode") {
+        return true;
+    }
+    let Ok(cur_exe) = env::current_exe() else {
+        return false;
+    };
+    let lower = cur_exe.to_string_lossy().to_ascii_lowercase();
+    if lower.contains("\\windowsapps\\") || lower.contains("lethaibinhduong.bananabrowser") {
+        return true;
+    }
+    cur_exe
+        .parent()
+        .map(|p| p.join("AppxManifest.xml").exists())
+        .unwrap_or(false)
 }
 
 fn resolve_app_data_dir() -> PathBuf {
@@ -1795,14 +1838,15 @@ fn main() {
             }
         }
     }
+    let is_msix_store = detect_msix_store_environment(&args);
     let silent_flag = args.iter().any(|a| a == "--silent");
     let no_launch_flag = args.iter().any(|a| a == "--no-launch");
 
-    if args.iter().any(|a| a == "--uninstall") {
+    if !is_msix_store && args.iter().any(|a| a == "--uninstall") {
         std::process::exit(run_uninstall(silent_flag));
     }
 
-    if should_run_installer_mode(&args) {
+    if !is_msix_store && should_run_installer_mode(&args) {
         std::process::exit(run_one_click_install(
             CURRENT_VERSION,
             silent_flag,
@@ -1810,13 +1854,15 @@ fn main() {
         ));
     }
 
-    // Keep Windows Installed Apps DisplayVersion synced after OTA hot-swap updates
-    if let Ok(cur_exe) = env::current_exe() {
-        if cur_exe
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&installed_exe_path().to_string_lossy())
-        {
-            register_uninstall_entry(&cur_exe, CURRENT_VERSION);
+    // Keep Windows Installed Apps DisplayVersion synced after OTA hot-swap updates (standalone only)
+    if !is_msix_store {
+        if let Ok(cur_exe) = env::current_exe() {
+            if cur_exe
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&installed_exe_path().to_string_lossy())
+            {
+                register_uninstall_entry(&cur_exe, CURRENT_VERSION);
+            }
         }
     }
 
@@ -1840,8 +1886,10 @@ fn main() {
         ),
     );
 
-    // Boot-time Two-Phase Update Garbage Collection in background thread
-    std::thread::spawn(cleanup_old_update_files);
+    // Boot-time Two-Phase Update Garbage Collection in background thread (standalone only)
+    if !is_msix_store {
+        std::thread::spawn(cleanup_old_update_files);
+    }
 
     let data_dir = resolve_app_data_dir();
     let settings = AppSettings::load(&data_dir);
@@ -1888,8 +1936,8 @@ fn main() {
         .build_as_child(&*window)
         .expect("Failed to build Banana Shell WebView");
 
-    // Non-intrusive Silent GitHub Release Check 5 seconds after startup (0ms UI impact)
-    if settings.auto_check_updates && !args.iter().any(|a| a == "--smoke-test") {
+    // Non-intrusive Silent GitHub Release Check 5 seconds after startup (standalone only; Store handles MSIX updates)
+    if !is_msix_store && settings.auto_check_updates && !args.iter().any(|a| a == "--smoke-test") {
         let proxy_upd = proxy.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(5));
@@ -1901,7 +1949,15 @@ fn main() {
         });
     }
 
-    let mut app = BrowserApp::new(window.clone(), proxy, shell_webview, data_dir, settings, shield);
+    let mut app = BrowserApp::new(
+        window.clone(),
+        proxy,
+        shell_webview,
+        data_dir,
+        settings,
+        shield,
+        is_msix_store,
+    );
 
     // Optional startup URL passed via CLI (`banana-browser.exe https://vnexpress.net`)
     if let Some(first_url) = args.iter().skip(1).find(|a| !a.starts_with("--")) {
