@@ -12,7 +12,7 @@
 [![1-Click Setup](https://img.shields.io/badge/1--Click%20Setup-2.88%20MB-F5C518?style=flat-square)](https://github.com/duongbirken2510/Banana-Browser/releases/latest)
 [![Cold-Start RAM](https://img.shields.io/badge/Cold--Start%20RAM-71.4%20MB-3B82F6?style=flat-square)](src/memory.rs)
 
-[**Download 1-Click Windows Setup (`.EXE`)**](https://github.com/duongbirken2510/Banana-Browser/releases/latest/download/BananaBrowser-Setup-x64.exe) · [**Portable `.EXE`**](https://github.com/duongbirken2510/Banana-Browser/releases/latest/download/BananaBrowser-Portable-x64.exe) · [**Watch 1080p Promo Video**](docs/media/banana_browser_promo.mp4) · [**Technical Whitepaper**](info/Introduce_BananaBrowser.md) · [**Product Page**](https://duongbirken.deta.vn/banana-browser)
+[**Download 1-Click Windows Setup (`.EXE`)**](https://github.com/duongbirken2510/Banana-Browser/releases/latest/download/BananaBrowser-Setup-x64.exe) · [**Portable `.EXE`**](https://github.com/duongbirken2510/Banana-Browser/releases/latest/download/BananaBrowser-Portable-x64.exe) · [**Watch 1080p Promo Video**](docs/media/banana_browser_promo.mp4) · [**Technical Whitepaper**](info/Introduce_BananaBrowser.md) · [**Privacy Policy**](PRIVACY.md) · [**Product Page**](https://duongbirken.deta.vn/banana-browser)
 
 </div>
 
