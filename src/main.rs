@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod containers;
+mod downloader;
 mod installer;
 mod memory;
 mod settings;
@@ -9,6 +10,10 @@ mod ui_html;
 mod updater;
 
 use containers::{ContainerManager, ContainerProfile};
+use downloader::{
+    build_safe_output_filename, classify_open_media_url, MediaDownloadManager,
+    MediaDownloaderSnapshot,
+};
 use installer::{
     create_desktop_shortcut_for_current_exe, create_windows_shortcut, installed_exe_path,
     register_uninstall_entry, run_one_click_install, run_uninstall, should_run_installer_mode,
@@ -52,6 +57,10 @@ enum AppEvent {
     PhishingBlocked { tab_id: u64, blocked_url: String },
     TrackerCleanedRedirect { tab_id: u64, clean_url: String },
     UpdateCheckCompleted { snapshot: UpdateStateSnapshot, manual: bool },
+    MediaSniffedFromNetwork { tab_id: u64, url: String, is_media_ctx: bool },
+    DownloaderStateUpdated,
+    YtDlpInstallFinished(Result<(), String>),
+    NativeDownloadCompleted { filename: String, success: bool },
     ExitForUpdateRestart,
 }
 
@@ -110,6 +119,16 @@ enum ShellCommand {
     CreateDesktopShortcut,
     #[serde(rename = "toggle_auto_update")]
     ToggleAutoUpdate,
+    #[serde(rename = "start_media_download")]
+    StartMediaDownload { url: String, title: Option<String> },
+    #[serde(rename = "open_downloads_folder")]
+    OpenDownloadsFolder,
+    #[serde(rename = "reveal_downloaded_file")]
+    RevealDownloadedFile { path: String },
+    #[serde(rename = "install_ytdlp")]
+    InstallYtDlp,
+    #[serde(rename = "ytdlp_extract")]
+    YtDlpExtract { audio_only: bool },
 }
 
 #[derive(Clone, Serialize)]
@@ -136,6 +155,7 @@ struct UiStateSnapshot {
     shield: ShieldStatsSnapshot,
     memory: MemoryTelemetry,
     update: UpdateStateSnapshot,
+    media: MediaDownloaderSnapshot,
 }
 
 struct TabEntry {
@@ -164,6 +184,7 @@ struct BrowserApp {
     settings: AppSettings,
     containers: ContainerManager,
     shield: Rc<ShieldEngine>,
+    downloader: std::sync::Arc<MediaDownloadManager>,
     tabs: Vec<TabEntry>,
     next_tab_id: u64,
     active_tab_id: u64,
@@ -184,6 +205,7 @@ impl BrowserApp {
         shield: Rc<ShieldEngine>,
     ) -> Self {
         let containers = ContainerManager::new(data_dir.clone());
+        let downloader = MediaDownloadManager::new(data_dir.clone());
         let init_container = settings.default_container_id.clone();
         let mut app = Self {
             window,
@@ -193,6 +215,7 @@ impl BrowserApp {
             settings,
             containers,
             shield,
+            downloader,
             tabs: Vec::new(),
             next_tab_id: 1,
             active_tab_id: 1,
@@ -321,6 +344,8 @@ impl BrowserApp {
         let proxy_nav = self.proxy.clone();
         let proxy_newwin = self.proxy.clone();
         let proxy_ipc = self.proxy.clone();
+        let proxy_dl = self.proxy.clone();
+        let proxy_media_net = self.proxy.clone();
         let shield_nav = self.shield.clone();
         let shield_popup = self.shield.clone();
         let cid_owned = container_id.to_string();
@@ -380,11 +405,29 @@ impl BrowserApp {
                 }
                 false
             })
+            .with_download_completed_handler(move |url, path, success| {
+                let filename = path
+                    .and_then(|p| p.file_name().and_then(|s| s.to_str()).map(String::from))
+                    .unwrap_or_else(|| BrowserApp::short_host_label(&url));
+                let _ = proxy_dl.send_event(AppEvent::NativeDownloadCompleted { filename, success });
+            })
             .build_as_child(&*self.window);
 
         match built {
             Ok(wv) => {
-                attach_webview2_network_shield(&wv.controller(), self.shield.clone());
+                attach_webview2_network_shield(
+                    &wv.controller(),
+                    self.shield.clone(),
+                    move |media_url, is_media_ctx| {
+                        if classify_open_media_url(media_url, is_media_ctx).is_some() {
+                            let _ = proxy_media_net.send_event(AppEvent::MediaSniffedFromNetwork {
+                                tab_id,
+                                url: media_url.to_string(),
+                                is_media_ctx,
+                            });
+                        }
+                    },
+                );
                 Some(wv)
             }
             Err(err) => {
@@ -464,6 +507,7 @@ impl BrowserApp {
         let tab_id = self.tabs[idx].id;
         let container_id = self.tabs[idx].container_id.clone();
         let is_en = self.is_en();
+        self.downloader.clear_tab_media(tab_id);
         self.tabs[idx].hibernated = false;
         self.tabs[idx].last_active = Instant::now();
         self.tabs[idx].url = target.clone();
@@ -534,6 +578,7 @@ impl BrowserApp {
             return;
         };
         let removed = self.tabs.remove(idx);
+        self.downloader.clear_tab_media(removed.id);
         if removed.url != "banana://newtab" {
             self.last_closed_tab = Some(ClosedTabRecord {
                 title: removed.title,
@@ -717,6 +762,7 @@ impl BrowserApp {
             shield: self.shield.snapshot(),
             memory: self.compute_memory_snapshot(),
             update: self.update_state.clone(),
+            media: self.downloader.snapshot(self.active_tab_id),
         };
 
         if let Ok(json) = serde_json::to_string(&snapshot) {
@@ -1016,6 +1062,84 @@ impl BrowserApp {
                 self.settings.save(&self.data_dir);
                 self.push_state_to_shell();
             }
+            ShellCommand::StartMediaDownload { url, title } => {
+                let proxy = self.proxy.clone();
+                self.downloader.start_turbo_download(url, title, move || {
+                    let _ = proxy.send_event(AppEvent::DownloaderStateUpdated);
+                });
+                self.deck_open = true;
+                self.deck_tab = "media".to_string();
+                self.relayout();
+                self.push_state_to_shell();
+                self.show_toast(if self.is_en() {
+                    "⚡ Started 4-Thread Turbo Download into your Downloads folder!"
+                } else {
+                    "⚡ Đã bắt đầu tải đa luồng 4 kết nối vào thư mục Downloads!"
+                });
+            }
+            ShellCommand::OpenDownloadsFolder => {
+                let dir = MediaDownloadManager::downloads_folder();
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+            }
+            ShellCommand::RevealDownloadedFile { path } => {
+                let p = PathBuf::from(&path);
+                if p.is_file() {
+                    let _ = std::process::Command::new("explorer.exe")
+                        .arg(format!("/select,{}", p.display()))
+                        .spawn();
+                } else {
+                    let dir = MediaDownloadManager::downloads_folder();
+                    let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+                }
+            }
+            ShellCommand::InstallYtDlp => {
+                self.show_toast(if self.is_en() {
+                    "⚙️ Downloading official open-source yt-dlp.exe from GitHub..."
+                } else {
+                    "⚙️ Đang tải plugin mã nguồn mở yt-dlp.exe chính thức từ GitHub..."
+                });
+                let proxy = self.proxy.clone();
+                self.downloader.install_external_ytdlp(move |res| {
+                    let _ = proxy.send_event(AppEvent::YtDlpInstallFinished(res));
+                });
+            }
+            ShellCommand::YtDlpExtract { audio_only } => {
+                let active_url = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == self.active_tab_id)
+                    .map(|t| t.url.clone())
+                    .unwrap_or_default();
+                if active_url.is_empty() || active_url == "banana://newtab" {
+                    self.show_toast(if self.is_en() {
+                        "Open a video or music page first before extracting media."
+                    } else {
+                        "Hãy mở trang có video hoặc nhạc trước khi trích xuất."
+                    });
+                    return;
+                }
+                let proxy = self.proxy.clone();
+                match self.downloader.start_ytdlp_extraction(active_url, audio_only, move || {
+                    let _ = proxy.send_event(AppEvent::DownloaderStateUpdated);
+                }) {
+                    Ok(_) => {
+                        self.push_state_to_shell();
+                        self.show_toast(if self.is_en() {
+                            if audio_only {
+                                "🎵 Extracting best audio stream to Downloads..."
+                            } else {
+                                "🎬 Extracting HD MP4 video to Downloads..."
+                            }
+                        } else if audio_only {
+                            "🎵 Đang tách nhạc chất lượng cao về thư mục Downloads..."
+                        } else {
+                            "🎬 Đang tải Video HD MP4 về thư mục Downloads..."
+                        });
+                    }
+                    Err(err) => self.show_toast(&err),
+                }
+            }
         }
     }
 
@@ -1076,6 +1200,18 @@ impl BrowserApp {
                 let script =
                     format!("window.__bananaShowDigest && window.__bananaShowDigest({payload});");
                 let _ = self.shell_webview.evaluate_script(&script);
+            }
+            "media_detected" => {
+                let url = val.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                let title = val.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                let res = val.get("resolution").and_then(|v| v.as_str()).unwrap_or("");
+                let is_media = val.get("is_media").and_then(|v| v.as_bool()).unwrap_or(true);
+                if self
+                    .downloader
+                    .record_media_candidate(tab_id, url, title, res, is_media)
+                {
+                    self.push_state_to_shell();
+                }
             }
             _ => {}
         }
@@ -1199,11 +1335,34 @@ fn run_headless_self_test() -> i32 {
     let lnk_size = std::fs::metadata(&tmp_lnk).map(|m| m.len()).unwrap_or(0);
     let _ = std::fs::remove_file(&tmp_lnk);
     println!(
-        "[8/8] Win32 Installer & App Icon -> 64x64 RGBA icon OK, COM .lnk shortcut verified ({lnk_size} bytes)"
+        "[8/9] Win32 Installer & App Icon -> 64x64 RGBA icon OK, COM .lnk shortcut verified ({lnk_size} bytes)"
     );
     assert!(lnk_size > 100);
 
-    println!("=== ALL 8 SELF-TESTS PASSED ===");
+    // Stage 9: Open HTML5 Media Sniffer (DRM-Safe) & Filename Sanitizer
+    let mp4_det = classify_open_media_url("https://cdn.example.com/lectures/rust-intro.mp4", true);
+    let mp3_det = classify_open_media_url("https://cdn.example.com/podcast/ep01.mp3", false);
+    let hls_det = classify_open_media_url("https://stream.example.com/live/master.m3u8", true);
+    let drm_blocked = classify_open_media_url("https://widevine.license.example.com/drm/video.mp4", true);
+    let safe_fn = build_safe_output_filename(Some("Rust: Fast & Safe? *2026*"), "https://a.com/v.mp4", "mp4");
+    println!(
+        "[9/9] Media Sniffer & 4-Thread Engine -> MP4={:?}, MP3={:?}, HLS={:?}, DRM skipped={}, SafeFile='{}'",
+        mp4_det,
+        mp3_det,
+        hls_det,
+        drm_blocked.is_none(),
+        safe_fn
+    );
+    assert!(
+        mp4_det == Some(("video".into(), "MP4".into()))
+            && mp3_det == Some(("audio".into(), "MP3".into()))
+            && hls_det == Some(("hls".into(), "HLS".into()))
+            && drm_blocked.is_none()
+            && safe_fn.ends_with(".mp4")
+            && !safe_fn.contains('?')
+    );
+
+    println!("=== ALL 9 SELF-TESTS PASSED ===");
     0
 }
 
@@ -1361,7 +1520,13 @@ fn main() {
                 } else {
                     app.run_memory_watchdog();
                 }
-                next_watchdog = Instant::now() + Duration::from_secs(4);
+                let has_active_dl = app.downloader.snapshot(app.active_tab_id).active_downloads_count > 0;
+                next_watchdog = Instant::now()
+                    + if has_active_dl {
+                        Duration::from_millis(450)
+                    } else {
+                        Duration::from_secs(4)
+                    };
                 *control_flow = ControlFlow::WaitUntil(next_watchdog);
             }
             Event::WindowEvent { event, .. } => match event {
@@ -1434,6 +1599,54 @@ fn main() {
                     if manual || is_avail {
                         app.show_toast(&toast_msg);
                     }
+                }
+                AppEvent::MediaSniffedFromNetwork {
+                    tab_id,
+                    url,
+                    is_media_ctx,
+                } => {
+                    let tab_title = app
+                        .tabs
+                        .iter()
+                        .find(|t| t.id == tab_id)
+                        .map(|t| t.title.clone())
+                        .unwrap_or_default();
+                    if app
+                        .downloader
+                        .record_media_candidate(tab_id, &url, &tab_title, "", is_media_ctx)
+                    {
+                        app.push_state_to_shell();
+                    }
+                }
+                AppEvent::DownloaderStateUpdated => {
+                    app.push_state_to_shell();
+                }
+                AppEvent::YtDlpInstallFinished(res) => {
+                    app.push_state_to_shell();
+                    match res {
+                        Ok(()) => {
+                            app.show_toast(if app.is_en() {
+                                "✅ Official yt-dlp.exe plugin enabled! You can now extract page Video & Audio."
+                            } else {
+                                "✅ Đã bật plugin yt-dlp.exe! Bạn có thể tải Video & tách Nhạc trên trang ngay."
+                            });
+                        }
+                        Err(err) => app.show_toast(&err),
+                    }
+                }
+                AppEvent::NativeDownloadCompleted { filename, success } => {
+                    let msg = if success {
+                        if app.is_en() {
+                            format!("✅ Download finished: {filename}")
+                        } else {
+                            format!("✅ Đã tải xong: {filename}")
+                        }
+                    } else if app.is_en() {
+                        format!("⚠️ Download interrupted: {filename}")
+                    } else {
+                        format!("⚠️ Tải file bị gián đoạn: {filename}")
+                    };
+                    app.show_toast(&msg);
                 }
                 AppEvent::ExitForUpdateRestart => {
                     *control_flow = ControlFlow::Exit;

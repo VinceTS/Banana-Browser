@@ -1,0 +1,1163 @@
+use crate::installer::resolve_known_folder;
+use crate::updater::verify_windows_pe_executable;
+use serde::Serialize;
+use std::collections::HashMap;
+use std::env;
+use std::ffi::c_void;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use url::Url;
+use windows::core::{HSTRING, PCWSTR};
+use windows::Win32::Networking::WinHttp::{
+    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
+    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
+    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
+    WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_CONTENT_RANGE, WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_QUERY_STATUS_CODE,
+};
+use windows::Win32::UI::Shell::FOLDERID_Downloads;
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const OFFICIAL_YTDLP_RELEASE_URL: &str =
+    "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
+
+struct WinHttpHandle(*mut c_void);
+
+impl Drop for WinHttpHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                let _ = WinHttpCloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DetectedMediaItem {
+    pub id: u64,
+    pub tab_id: u64,
+    pub url: String,
+    /// `"video"` | `"audio"` | `"hls"`
+    pub kind: String,
+    /// `"MP4"` | `"WEBM"` | `"MP3"` | `"M4A"` | `"WAV"` | `"HLS"` ...
+    pub format: String,
+    pub title: String,
+    pub resolution: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DownloadJobSnapshot {
+    pub id: u64,
+    pub filename: String,
+    pub save_path: String,
+    pub mode_label: String,
+    /// `"downloading"` | `"completed"` | `"error"`
+    pub status: String,
+    pub downloaded_mb: f64,
+    pub total_mb: f64,
+    pub progress_pct: u8,
+    pub threads: u8,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct MediaDownloaderSnapshot {
+    pub active_tab_media: Vec<DetectedMediaItem>,
+    pub jobs: Vec<DownloadJobSnapshot>,
+    pub active_downloads_count: usize,
+    pub ytdlp_available: bool,
+    pub downloads_dir: String,
+}
+
+struct DownloadJobInternal {
+    id: u64,
+    filename: String,
+    save_path: PathBuf,
+    mode_label: String,
+    status: String,
+    downloaded_bytes: Arc<AtomicU64>,
+    total_bytes: Arc<AtomicU64>,
+    progress_override: Option<u8>,
+    threads: u8,
+    error: Option<String>,
+}
+
+pub struct MediaDownloadManager {
+    data_dir: PathBuf,
+    next_media_id: AtomicU64,
+    next_job_id: AtomicU64,
+    /// Map `tab_id -> Vec<DetectedMediaItem>` (capped at 15 per tab, < 30 KB RAM)
+    detected_by_tab: Mutex<HashMap<u64, Vec<DetectedMediaItem>>>,
+    jobs: Arc<Mutex<Vec<DownloadJobInternal>>>,
+}
+
+impl MediaDownloadManager {
+    pub fn new(data_dir: PathBuf) -> Arc<Self> {
+        Arc::new(Self {
+            data_dir,
+            next_media_id: AtomicU64::new(1),
+            next_job_id: AtomicU64::new(1),
+            detected_by_tab: Mutex::new(HashMap::new()),
+            jobs: Arc::new(Mutex::new(Vec::new())),
+        })
+    }
+
+    pub fn downloads_folder() -> PathBuf {
+        resolve_known_folder(&FOLDERID_Downloads).unwrap_or_else(|| {
+            env::var_os("USERPROFILE")
+                .map(PathBuf::from)
+                .unwrap_or_else(env::temp_dir)
+                .join("Downloads")
+        })
+    }
+
+    pub fn tools_ytdlp_path(&self) -> PathBuf {
+        self.data_dir.join("tools").join("yt-dlp.exe")
+    }
+
+    pub fn locate_ytdlp(&self) -> Option<PathBuf> {
+        let local = self.tools_ytdlp_path();
+        if local.exists() {
+            return Some(local);
+        }
+        if let Ok(out) = Command::new("where.exe")
+            .arg("yt-dlp.exe")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout);
+                if let Some(line) = s.lines().next() {
+                    let p = PathBuf::from(line.trim());
+                    if p.exists() {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub fn clear_tab_media(&self, tab_id: u64) {
+        if let Ok(mut map) = self.detected_by_tab.lock() {
+            map.remove(&tab_id);
+        }
+    }
+
+    /// Records a detected open HTML5 video/audio/HLS stream for a specific tab (`< 0.001 ms`).
+    pub fn record_media_candidate(
+        &self,
+        tab_id: u64,
+        raw_url: &str,
+        hint_title: &str,
+        hint_res: &str,
+        is_media_ctx: bool,
+    ) -> bool {
+        let Some((kind, format)) = classify_open_media_url(raw_url, is_media_ctx) else {
+            return false;
+        };
+
+        let Ok(mut map) = self.detected_by_tab.lock() else {
+            return false;
+        };
+        let list = map.entry(tab_id).or_default();
+        if list.iter().any(|item| item.url == raw_url) {
+            return false;
+        }
+        if list.len() >= 15 {
+            list.remove(0);
+        }
+
+        let title = if !hint_title.trim().is_empty() {
+            hint_title.trim().to_string()
+        } else {
+            derive_display_name_from_url(raw_url, &format)
+        };
+
+        let id = self.next_media_id.fetch_add(1, Ordering::Relaxed);
+        list.push(DetectedMediaItem {
+            id,
+            tab_id,
+            url: raw_url.to_string(),
+            kind,
+            format,
+            title,
+            resolution: hint_res.to_string(),
+        });
+        true
+    }
+
+    pub fn snapshot(&self, active_tab_id: u64) -> MediaDownloaderSnapshot {
+        let active_tab_media = self
+            .detected_by_tab
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&active_tab_id).cloned())
+            .unwrap_or_default();
+
+        let mut active_downloads_count = 0usize;
+        let jobs_snap: Vec<DownloadJobSnapshot> = self
+            .jobs
+            .lock()
+            .map(|list| {
+                list.iter()
+                    .rev()
+                    .take(20)
+                    .map(|j| {
+                        if j.status == "downloading" {
+                            active_downloads_count += 1;
+                        }
+                        let dl = j.downloaded_bytes.load(Ordering::Relaxed);
+                        let tot = j.total_bytes.load(Ordering::Relaxed);
+                        let pct = if let Some(ov) = j.progress_override {
+                            ov
+                        } else if j.status == "completed" {
+                            100
+                        } else if tot > 0 {
+                            ((dl as f64 * 100.0 / tot as f64).round() as u64).min(99) as u8
+                        } else if dl > 0 {
+                            50
+                        } else {
+                            0
+                        };
+                        DownloadJobSnapshot {
+                            id: j.id,
+                            filename: j.filename.clone(),
+                            save_path: j.save_path.to_string_lossy().into_owned(),
+                            mode_label: j.mode_label.clone(),
+                            status: j.status.clone(),
+                            downloaded_mb: round2(dl as f64 / (1024.0 * 1024.0)),
+                            total_mb: round2(tot as f64 / (1024.0 * 1024.0)),
+                            progress_pct: pct,
+                            threads: j.threads,
+                            error: j.error.clone(),
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        MediaDownloaderSnapshot {
+            active_tab_media,
+            jobs: jobs_snap,
+            active_downloads_count,
+            ytdlp_available: self.locate_ytdlp().is_some(),
+            downloads_dir: Self::downloads_folder().to_string_lossy().into_owned(),
+        }
+    }
+
+    /// Starts a 4-Thread Parallel `WinHTTP` Turbo Download (or open HLS `.m3u8` segment merger)
+    /// and notifies `on_notify` whenever major milestones complete.
+    pub fn start_turbo_download<F>(
+        self: &Arc<Self>,
+        raw_url: String,
+        suggested_title: Option<String>,
+        on_notify: F,
+    ) -> u64
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        let is_hls = raw_url.to_ascii_lowercase().contains(".m3u8");
+        let default_ext = if is_hls { "ts" } else { guess_extension(&raw_url) };
+        let filename = build_safe_output_filename(
+            suggested_title.as_deref(),
+            &raw_url,
+            default_ext,
+        );
+
+        let dl_dir = Self::downloads_folder();
+        let _ = fs::create_dir_all(&dl_dir);
+        let save_path = unique_destination_path(&dl_dir, &filename);
+        let final_name = save_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&filename)
+            .to_string();
+
+        let job_id = self.next_job_id.fetch_add(1, Ordering::Relaxed);
+        let dl_counter = Arc::new(AtomicU64::new(0));
+        let tot_counter = Arc::new(AtomicU64::new(0));
+
+        if let Ok(mut list) = self.jobs.lock() {
+            list.push(DownloadJobInternal {
+                id: job_id,
+                filename: final_name,
+                save_path: save_path.clone(),
+                mode_label: if is_hls {
+                    "HLS Stream Merger".to_string()
+                } else {
+                    "Probing Range...".to_string()
+                },
+                status: "downloading".to_string(),
+                downloaded_bytes: dl_counter.clone(),
+                total_bytes: tot_counter.clone(),
+                progress_override: None,
+                threads: 1,
+                error: None,
+            });
+        }
+        on_notify();
+
+        let jobs_ref = self.jobs.clone();
+        std::thread::spawn(move || {
+            let outcome = if is_hls {
+                download_open_hls_playlist(&raw_url, &save_path, &dl_counter, &jobs_ref, job_id)
+            } else {
+                execute_4thread_or_stream_download(
+                    &raw_url,
+                    &save_path,
+                    &dl_counter,
+                    &tot_counter,
+                    &jobs_ref,
+                    job_id,
+                )
+            };
+
+            if let Ok(mut list) = jobs_ref.lock() {
+                if let Some(j) = list.iter_mut().find(|x| x.id == job_id) {
+                    match outcome {
+                        Ok(()) => {
+                            let final_len = fs::metadata(&j.save_path).map(|m| m.len()).unwrap_or(0);
+                            j.downloaded_bytes.store(final_len, Ordering::Relaxed);
+                            if j.total_bytes.load(Ordering::Relaxed) == 0 {
+                                j.total_bytes.store(final_len, Ordering::Relaxed);
+                            }
+                            j.status = "completed".to_string();
+                            j.progress_override = Some(100);
+                        }
+                        Err(err) => {
+                            j.status = "error".to_string();
+                            j.error = Some(err);
+                        }
+                    }
+                }
+            }
+            on_notify();
+        });
+
+        job_id
+    }
+
+    /// Downloads official open-source `yt-dlp.exe` from GitHub Releases on explicit user consent
+    /// into `%LOCALAPPDATA%\BananaBrowser\tools\yt-dlp.exe` (PE64 verified).
+    pub fn install_external_ytdlp<F>(self: &Arc<Self>, on_done: F)
+    where
+        F: Fn(Result<(), String>) + Send + 'static,
+    {
+        let target = self.tools_ytdlp_path();
+        std::thread::spawn(move || {
+            if let Some(parent) = target.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let part = target.with_extension("exe.part");
+            let dl_counter = AtomicU64::new(0);
+            let tot_counter = AtomicU64::new(0);
+            let res = stream_url_to_file(
+                OFFICIAL_YTDLP_RELEASE_URL,
+                None,
+                &part,
+                &dl_counter,
+                Some(&tot_counter),
+            );
+            match res {
+                Ok(_) => {
+                    let valid = fs::read(&part)
+                        .map(|b| verify_windows_pe_executable(&b))
+                        .unwrap_or(false);
+                    if !valid {
+                        let _ = fs::remove_file(&part);
+                        on_done(Err(
+                            "Downloaded yt-dlp.exe failed PE/MZ verification.".to_string()
+                        ));
+                        return;
+                    }
+                    let _ = fs::remove_file(&target);
+                    if let Err(e) = fs::rename(&part, &target) {
+                        on_done(Err(format!("Could not finalize yt-dlp.exe: {e}")));
+                    } else {
+                        on_done(Ok(()));
+                    }
+                }
+                Err(e) => {
+                    let _ = fs::remove_file(&part);
+                    on_done(Err(e));
+                }
+            }
+        });
+    }
+
+    /// Invokes external `yt-dlp.exe` to extract Best MP4 Video or Best Audio (M4A/MP3) for `page_url`
+    /// into the user's `Downloads` folder while streaming live progress into Banana's Download Queue.
+    pub fn start_ytdlp_extraction<F>(
+        self: &Arc<Self>,
+        page_url: String,
+        audio_only: bool,
+        on_notify: F,
+    ) -> Result<u64, String>
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        let ytdlp_exe = self
+            .locate_ytdlp()
+            .ok_or_else(|| "External yt-dlp.exe is not installed yet.".to_string())?;
+
+        let dl_dir = Self::downloads_folder();
+        let _ = fs::create_dir_all(&dl_dir);
+
+        let job_id = self.next_job_id.fetch_add(1, Ordering::Relaxed);
+        let label = if audio_only {
+            "yt-dlp Audio (M4A/MP3)"
+        } else {
+            "yt-dlp HD Video (MP4)"
+        };
+
+        if let Ok(mut list) = self.jobs.lock() {
+            list.push(DownloadJobInternal {
+                id: job_id,
+                filename: format!(
+                    "{} ({})",
+                    if audio_only { "Audio Extraction" } else { "Video Extraction" },
+                    short_url_host(&page_url)
+                ),
+                save_path: dl_dir.clone(),
+                mode_label: label.to_string(),
+                status: "downloading".to_string(),
+                downloaded_bytes: Arc::new(AtomicU64::new(0)),
+                total_bytes: Arc::new(AtomicU64::new(0)),
+                progress_override: Some(2),
+                threads: 4,
+                error: None,
+            });
+        }
+        on_notify();
+
+        let jobs_ref = self.jobs.clone();
+        std::thread::spawn(move || {
+            let out_template = dl_dir.join("%(title).90s.%(ext)s");
+            let out_str = out_template.to_string_lossy().into_owned();
+
+            let mut cmd = Command::new(&ytdlp_exe);
+            cmd.args(["--newline", "--no-playlist", "-N", "4", "-o", &out_str]);
+            if audio_only {
+                let has_ffmpeg = Command::new("where.exe")
+                    .arg("ffmpeg.exe")
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false);
+                if has_ffmpeg {
+                    cmd.args(["-x", "--audio-format", "mp3"]);
+                } else {
+                    // Clean native M4A/WebM audio stream without requiring 80 MB FFmpeg!
+                    cmd.args(["-f", "bestaudio[ext=m4a]/bestaudio"]);
+                }
+            } else {
+                cmd.args([
+                    "-f",
+                    "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best",
+                ]);
+            }
+            cmd.arg(&page_url);
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            cmd.stdout(Stdio::piped());
+            cmd.stderr(Stdio::piped());
+
+            let result = match cmd.spawn() {
+                Ok(mut child) => {
+                    if let Some(stdout) = child.stdout.take() {
+                        let reader = BufReader::new(stdout);
+                        for line in reader.lines().map_while(Result::ok) {
+                            // Parse destination filename: `[download] Destination: C:\...\Title.mp4`
+                            if let Some(dest) = line.strip_prefix("[download] Destination: ") {
+                                let p = PathBuf::from(dest.trim());
+                                if let Ok(mut list) = jobs_ref.lock() {
+                                    if let Some(j) = list.iter_mut().find(|x| x.id == job_id) {
+                                        if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                                            j.filename = name.to_string();
+                                        }
+                                        j.save_path = p;
+                                    }
+                                }
+                            } else if let Some(pct) = parse_ytdlp_percent(&line) {
+                                if let Ok(mut list) = jobs_ref.lock() {
+                                    if let Some(j) = list.iter_mut().find(|x| x.id == job_id) {
+                                        j.progress_override = Some(pct.min(99));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    match child.wait() {
+                        Ok(st) if st.success() => Ok(()),
+                        Ok(st) => Err(format!("yt-dlp exited with status {st} (stream may be DRM-protected or restricted)")),
+                        Err(e) => Err(format!("yt-dlp wait error: {e}")),
+                    }
+                }
+                Err(e) => Err(format!("Failed launching yt-dlp.exe: {e}")),
+            };
+
+            if let Ok(mut list) = jobs_ref.lock() {
+                if let Some(j) = list.iter_mut().find(|x| x.id == job_id) {
+                    match result {
+                        Ok(()) => {
+                            if j.save_path.is_file() {
+                                let sz = fs::metadata(&j.save_path).map(|m| m.len()).unwrap_or(0);
+                                j.downloaded_bytes.store(sz, Ordering::Relaxed);
+                                j.total_bytes.store(sz, Ordering::Relaxed);
+                            }
+                            j.status = "completed".to_string();
+                            j.progress_override = Some(100);
+                        }
+                        Err(err) => {
+                            j.status = "error".to_string();
+                            j.error = Some(err);
+                        }
+                    }
+                }
+            }
+            on_notify();
+        });
+
+        Ok(job_id)
+    }
+}
+
+/// Classifies open, non-DRM HTML5 video/audio/HLS stream URLs.
+/// Strictly ignores DRM endpoints (`widevine`, `playready`, `fairplay`, `drm`, `license`)
+/// and fragmented ad/telemetry beacons.
+pub fn classify_open_media_url(raw_url: &str, is_media_ctx: bool) -> Option<(String, String)> {
+    if !(raw_url.starts_with("http://") || raw_url.starts_with("https://")) {
+        return None;
+    }
+    let lower = raw_url.to_ascii_lowercase();
+
+    // Never touch DRM license servers, ad networks, or raw DASH byte-slice fragments
+    let blocked_tokens = [
+        "widevine",
+        "playready",
+        "fairplay",
+        "/drm",
+        "drm_",
+        "license",
+        "doubleclick.net",
+        "googlesyndication.com",
+        "videoplayback?",
+        "admicro.vn",
+        ".m4s",
+        "segment-",
+        "chunk-",
+    ];
+    if blocked_tokens.iter().any(|t| lower.contains(t)) {
+        return None;
+    }
+
+    let parsed = Url::parse(raw_url).ok()?;
+    let path_lower = parsed.path().to_ascii_lowercase();
+
+    let video_exts = [
+        (".mp4", "MP4"),
+        (".webm", "WEBM"),
+        (".mkv", "MKV"),
+        (".mov", "MOV"),
+        (".m4v", "M4V"),
+    ];
+    for (ext, label) in video_exts {
+        if path_lower.ends_with(ext) {
+            return Some(("video".to_string(), label.to_string()));
+        }
+    }
+
+    let audio_exts = [
+        (".mp3", "MP3"),
+        (".m4a", "M4A"),
+        (".aac", "AAC"),
+        (".wav", "WAV"),
+        (".ogg", "OGG"),
+        (".flac", "FLAC"),
+        (".opus", "OPUS"),
+    ];
+    for (ext, label) in audio_exts {
+        if path_lower.ends_with(ext) {
+            return Some(("audio".to_string(), label.to_string()));
+        }
+    }
+
+    if path_lower.ends_with(".m3u8") {
+        return Some(("hls".to_string(), "HLS".to_string()));
+    }
+
+    // If WebView2 explicitly reported `COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA` on a clean direct stream
+    if is_media_ctx
+        && !path_lower.ends_with(".ts")
+        && !path_lower.ends_with(".js")
+        && !path_lower.ends_with(".json")
+    {
+        if lower.contains("audio") || lower.contains("mp3") {
+            return Some(("audio".to_string(), "AUDIO".to_string()));
+        }
+        if lower.contains("mp4") || lower.contains("video") {
+            return Some(("video".to_string(), "MP4".to_string()));
+        }
+    }
+
+    None
+}
+
+/// Probes whether the remote HTTP/HTTPS server supports `206 Partial Content` byte ranges
+/// and determines exact total file size.
+fn probe_range_support(raw_url: &str) -> Result<(bool, u64), String> {
+    let parsed = Url::parse(raw_url).map_err(|e| format!("Invalid URL: {e}"))?;
+    let host = parsed.host_str().ok_or("Missing URL host")?;
+    let is_https = parsed.scheme() == "https";
+    let port = parsed
+        .port_or_known_default()
+        .unwrap_or(if is_https { 443 } else { 80 });
+    let mut pq = parsed.path().to_string();
+    if let Some(q) = parsed.query() {
+        pq.push('?');
+        pq.push_str(q);
+    }
+
+    unsafe {
+        let agent = HSTRING::from("BananaBrowser/0.4 (Windows NT 10.0; Win64; x64)");
+        let h_session = WinHttpHandle(WinHttpOpen(
+            &agent,
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        ));
+        if h_session.0.is_null() {
+            return Err("WinHttpOpen failed".into());
+        }
+        let host_w = HSTRING::from(host);
+        let h_conn = WinHttpHandle(WinHttpConnect(h_session.0, &host_w, port, 0));
+        if h_conn.0.is_null() {
+            return Err("WinHttpConnect failed".into());
+        }
+        let verb = HSTRING::from("GET");
+        let obj = HSTRING::from(pq);
+        let flags = if is_https {
+            WINHTTP_FLAG_SECURE
+        } else {
+            WINHTTP_OPEN_REQUEST_FLAGS(0)
+        };
+        let h_req = WinHttpHandle(WinHttpOpenRequest(
+            h_conn.0,
+            &verb,
+            &obj,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            flags,
+        ));
+        if h_req.0.is_null() {
+            return Err("WinHttpOpenRequest failed".into());
+        }
+
+        let hdr: Vec<u16> = "Range: bytes=0-0\r\n".encode_utf16().collect();
+        WinHttpSendRequest(h_req.0, Some(&hdr), None, 0, 0, 0)
+            .map_err(|e| format!("SendRequest failed: {e}"))?;
+        WinHttpReceiveResponse(h_req.0, std::ptr::null_mut())
+            .map_err(|e| format!("ReceiveResponse failed: {e}"))?;
+
+        let mut status: u32 = 0;
+        let mut len = std::mem::size_of::<u32>() as u32;
+        let mut idx: u32 = 0;
+        WinHttpQueryHeaders(
+            h_req.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some(&mut status as *mut _ as *mut c_void),
+            &mut len,
+            &mut idx,
+        )
+        .map_err(|e| format!("Status query failed: {e}"))?;
+
+        if status == 206 {
+            if let Some(cr) = query_winhttp_string_header(h_req.0, WINHTTP_QUERY_CONTENT_RANGE) {
+                // Format: `bytes 0-0/15728640`
+                if let Some(total_str) = cr.split('/').nth(1) {
+                    if let Ok(total) = total_str.trim().parse::<u64>() {
+                        if total > 0 {
+                            return Ok((true, total));
+                        }
+                    }
+                }
+            }
+        }
+
+        if status == 200 || status == 206 {
+            let total = query_winhttp_string_header(h_req.0, WINHTTP_QUERY_CONTENT_LENGTH)
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .unwrap_or(0);
+            return Ok((false, total));
+        }
+
+        Err(format!("Server returned HTTP {status}"))
+    }
+}
+
+unsafe fn query_winhttp_string_header(h_req: *mut c_void, query_id: u32) -> Option<String> {
+    let mut byte_len: u32 = 0;
+    let mut idx: u32 = 0;
+    let _ = WinHttpQueryHeaders(h_req, query_id, PCWSTR::null(), None, &mut byte_len, &mut idx);
+    if byte_len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; (byte_len as usize / 2) + 2];
+    idx = 0;
+    WinHttpQueryHeaders(
+        h_req,
+        query_id,
+        PCWSTR::null(),
+        Some(buf.as_mut_ptr() as *mut c_void),
+        &mut byte_len,
+        &mut idx,
+    )
+    .ok()?;
+    let char_len = buf.iter().take_while(|&&c| c != 0).count();
+    Some(String::from_utf16_lossy(&buf[..char_len]))
+}
+
+/// Streams a URL (optionally with a `Range: bytes=start-end` header) directly to a file on disk.
+fn stream_url_to_file(
+    raw_url: &str,
+    byte_range: Option<(u64, u64)>,
+    dest_file: &Path,
+    progress_counter: &AtomicU64,
+    total_out: Option<&AtomicU64>,
+) -> Result<u64, String> {
+    let parsed = Url::parse(raw_url).map_err(|e| format!("Invalid URL: {e}"))?;
+    let host = parsed.host_str().ok_or("Missing URL host")?;
+    let is_https = parsed.scheme() == "https";
+    let port = parsed
+        .port_or_known_default()
+        .unwrap_or(if is_https { 443 } else { 80 });
+    let mut pq = parsed.path().to_string();
+    if let Some(q) = parsed.query() {
+        pq.push('?');
+        pq.push_str(q);
+    }
+
+    unsafe {
+        let agent = HSTRING::from("BananaBrowser/0.4 (Windows NT 10.0; Win64; x64)");
+        let h_session = WinHttpHandle(WinHttpOpen(
+            &agent,
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        ));
+        if h_session.0.is_null() {
+            return Err("WinHttpOpen failed".into());
+        }
+        let host_w = HSTRING::from(host);
+        let h_conn = WinHttpHandle(WinHttpConnect(h_session.0, &host_w, port, 0));
+        if h_conn.0.is_null() {
+            return Err("WinHttpConnect failed".into());
+        }
+        let verb = HSTRING::from("GET");
+        let obj = HSTRING::from(pq);
+        let flags = if is_https {
+            WINHTTP_FLAG_SECURE
+        } else {
+            WINHTTP_OPEN_REQUEST_FLAGS(0)
+        };
+        let h_req = WinHttpHandle(WinHttpOpenRequest(
+            h_conn.0,
+            &verb,
+            &obj,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            flags,
+        ));
+        if h_req.0.is_null() {
+            return Err("WinHttpOpenRequest failed".into());
+        }
+
+        let header_str = if let Some((start, end)) = byte_range {
+            format!("Range: bytes={start}-{end}\r\n")
+        } else {
+            "Accept: */*\r\n".to_string()
+        };
+        let hdr_w: Vec<u16> = header_str.encode_utf16().collect();
+
+        WinHttpSendRequest(h_req.0, Some(&hdr_w), None, 0, 0, 0)
+            .map_err(|e| format!("SendRequest failed: {e}"))?;
+        WinHttpReceiveResponse(h_req.0, std::ptr::null_mut())
+            .map_err(|e| format!("ReceiveResponse failed: {e}"))?;
+
+        let mut status: u32 = 0;
+        let mut len = std::mem::size_of::<u32>() as u32;
+        let mut idx: u32 = 0;
+        WinHttpQueryHeaders(
+            h_req.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some(&mut status as *mut _ as *mut c_void),
+            &mut len,
+            &mut idx,
+        )
+        .map_err(|e| format!("Status query failed: {e}"))?;
+
+        if let Some((start, _)) = byte_range {
+            if status != 206 && !(start == 0 && status == 200) {
+                return Err(format!("Range request returned HTTP {status}"));
+            }
+        } else if !(200..300).contains(&status) {
+            return Err(format!("Download returned HTTP {status}"));
+        }
+
+        if let Some(tot_atomic) = total_out {
+            if tot_atomic.load(Ordering::Relaxed) == 0 {
+                if let Some(cl) =
+                    query_winhttp_string_header(h_req.0, WINHTTP_QUERY_CONTENT_LENGTH)
+                        .and_then(|s| s.trim().parse::<u64>().ok())
+                {
+                    tot_atomic.store(cl, Ordering::Relaxed);
+                }
+            }
+        }
+
+        let mut out_file =
+            File::create(dest_file).map_err(|e| format!("Cannot write file: {e}"))?;
+        let mut written_total = 0u64;
+        let mut chunk = vec![0u8; 65_536];
+
+        loop {
+            let mut avail: u32 = 0;
+            WinHttpQueryDataAvailable(h_req.0, &mut avail)
+                .map_err(|e| format!("QueryDataAvailable failed: {e}"))?;
+            if avail == 0 {
+                break;
+            }
+            let to_read = avail.min(chunk.len() as u32);
+            let mut read: u32 = 0;
+            WinHttpReadData(
+                h_req.0,
+                chunk.as_mut_ptr() as *mut c_void,
+                to_read,
+                &mut read,
+            )
+            .map_err(|e| format!("ReadData failed: {e}"))?;
+            if read == 0 {
+                break;
+            }
+            out_file
+                .write_all(&chunk[..read as usize])
+                .map_err(|e| format!("Disk write error: {e}"))?;
+            written_total += read as u64;
+            progress_counter.fetch_add(read as u64, Ordering::Relaxed);
+        }
+        out_file.flush().ok();
+        Ok(written_total)
+    }
+}
+
+/// Executes a 4-Thread Parallel Chunked `WinHTTP` Range Download when supported (`>= 512 KB`),
+/// falling back seamlessly to single-stream download otherwise.
+fn execute_4thread_or_stream_download(
+    raw_url: &str,
+    save_path: &Path,
+    dl_counter: &Arc<AtomicU64>,
+    tot_counter: &Arc<AtomicU64>,
+    jobs_ref: &Arc<Mutex<Vec<DownloadJobInternal>>>,
+    job_id: u64,
+) -> Result<(), String> {
+    let (supports_range, probed_total) = probe_range_support(raw_url).unwrap_or((false, 0));
+    if probed_total > 0 {
+        tot_counter.store(probed_total, Ordering::Relaxed);
+    }
+
+    if supports_range && probed_total >= 524_288 {
+        if let Ok(mut list) = jobs_ref.lock() {
+            if let Some(j) = list.iter_mut().find(|x| x.id == job_id) {
+                j.mode_label = "4-Thread Turbo".to_string();
+                j.threads = 4;
+            }
+        }
+
+        let part_size = probed_total / 4;
+        let part_paths: Vec<PathBuf> = (0..4)
+            .map(|i| save_path.with_extension(format!("part{i}")))
+            .collect();
+
+        let parallel_ok = std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(4);
+            for i in 0..4u64 {
+                let start = i * part_size;
+                let end = if i == 3 {
+                    probed_total - 1
+                } else {
+                    (i + 1) * part_size - 1
+                };
+                let p_path = part_paths[i as usize].clone();
+                let counter_ref = dl_counter.as_ref();
+                handles.push(s.spawn(move || {
+                    stream_url_to_file(raw_url, Some((start, end)), &p_path, counter_ref, None)
+                }));
+            }
+            handles.into_iter().all(|h| h.join().ok().and_then(|r| r.ok()).is_some())
+        });
+
+        if parallel_ok {
+            let final_tmp = save_path.with_extension("merging");
+            let merge_res = (|| -> Result<(), String> {
+                let mut out =
+                    File::create(&final_tmp).map_err(|e| format!("Merge create failed: {e}"))?;
+                let mut buf = vec![0u8; 131_072];
+                for p in &part_paths {
+                    let mut f = File::open(p).map_err(|e| format!("Part open failed: {e}"))?;
+                    loop {
+                        let n = f.read(&mut buf).map_err(|e| format!("Part read failed: {e}"))?;
+                        if n == 0 {
+                            break;
+                        }
+                        out.write_all(&buf[..n])
+                            .map_err(|e| format!("Merge write failed: {e}"))?;
+                    }
+                }
+                out.flush().ok();
+                Ok(())
+            })();
+
+            for p in &part_paths {
+                let _ = fs::remove_file(p);
+            }
+
+            if merge_res.is_ok() && fs::rename(&final_tmp, save_path).is_ok() {
+                return Ok(());
+            }
+            let _ = fs::remove_file(&final_tmp);
+        } else {
+            for p in &part_paths {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+
+    // Fallback: Single-Stream Direct Download
+    dl_counter.store(0, Ordering::Relaxed);
+    if let Ok(mut list) = jobs_ref.lock() {
+        if let Some(j) = list.iter_mut().find(|x| x.id == job_id) {
+            j.mode_label = "Direct Stream".to_string();
+            j.threads = 1;
+        }
+    }
+    let tmp = save_path.with_extension("part");
+    stream_url_to_file(raw_url, None, &tmp, dl_counter, Some(tot_counter))?;
+    let _ = fs::remove_file(save_path);
+    fs::rename(&tmp, save_path).map_err(|e| format!("Rename failed: {e}"))?;
+    Ok(())
+}
+
+/// Downloads an open, non-DRM HLS `.m3u8` stream by merging its `.ts` media segments.
+fn download_open_hls_playlist(
+    playlist_url: &str,
+    save_path: &Path,
+    dl_counter: &Arc<AtomicU64>,
+    jobs_ref: &Arc<Mutex<Vec<DownloadJobInternal>>>,
+    job_id: u64,
+) -> Result<(), String> {
+    let tmp_m3u8 = save_path.with_extension("m3u8.tmp");
+    let dummy = AtomicU64::new(0);
+    stream_url_to_file(playlist_url, None, &tmp_m3u8, &dummy, None)?;
+    let mut text = fs::read_to_string(&tmp_m3u8).unwrap_or_default();
+    let _ = fs::remove_file(&tmp_m3u8);
+
+    if text.contains("#EXT-X-KEY") && !text.contains("METHOD=NONE") {
+        return Err("Encrypted DRM HLS stream — Banana Browser respects DRM copyright locks.".into());
+    }
+
+    let mut base_url = Url::parse(playlist_url).map_err(|e| e.to_string())?;
+
+    // If master playlist (`#EXT-X-STREAM-INF`), pick highest/last variant playlist
+    if text.contains("#EXT-X-STREAM-INF") {
+        let variant = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .last()
+            .ok_or("No variant stream found in master m3u8")?;
+        let variant_url = base_url.join(variant).map_err(|e| e.to_string())?;
+        base_url = variant_url.clone();
+        stream_url_to_file(variant_url.as_str(), None, &tmp_m3u8, &dummy, None)?;
+        text = fs::read_to_string(&tmp_m3u8).unwrap_or_default();
+        let _ = fs::remove_file(&tmp_m3u8);
+        if text.contains("#EXT-X-KEY") && !text.contains("METHOD=NONE") {
+            return Err("Encrypted DRM HLS variant — skipped.".into());
+        }
+    }
+
+    let segments: Vec<String> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| base_url.join(l).ok().map(Into::into))
+        .collect();
+
+    if segments.is_empty() {
+        return Err("No downloadable .ts segments found in playlist.".into());
+    }
+
+    let seg_tmp = save_path.with_extension("seg.tmp");
+    let merge_tmp = save_path.with_extension("hls.tmp");
+    let mut out = File::create(&merge_tmp).map_err(|e| format!("Cannot create output: {e}"))?;
+    let total_segs = segments.len();
+
+    for (idx, seg_url) in segments.iter().enumerate() {
+        stream_url_to_file(seg_url, None, &seg_tmp, dl_counter, None)?;
+        if let Ok(bytes) = fs::read(&seg_tmp) {
+            out.write_all(&bytes)
+                .map_err(|e| format!("Segment write failed: {e}"))?;
+        }
+        let _ = fs::remove_file(&seg_tmp);
+
+        let pct = (((idx + 1) * 99) / total_segs.max(1)) as u8;
+        if let Ok(mut list) = jobs_ref.lock() {
+            if let Some(j) = list.iter_mut().find(|x| x.id == job_id) {
+                j.progress_override = Some(pct);
+            }
+        }
+    }
+    out.flush().ok();
+    let _ = fs::remove_file(save_path);
+    fs::rename(&merge_tmp, save_path).map_err(|e| format!("Finalize HLS failed: {e}"))?;
+    Ok(())
+}
+
+fn parse_ytdlp_percent(line: &str) -> Option<u8> {
+    if !line.contains("[download]") || !line.contains('%') {
+        return None;
+    }
+    let before_pct = line.split('%').next()?;
+    let token = before_pct.split_whitespace().last()?;
+    let val: f64 = token.parse().ok()?;
+    Some(val.round().clamp(0.0, 100.0) as u8)
+}
+
+fn guess_extension(raw_url: &str) -> &'static str {
+    let lower = Url::parse(raw_url)
+        .ok()
+        .map(|u| u.path().to_ascii_lowercase())
+        .unwrap_or_else(|| raw_url.to_ascii_lowercase());
+    for ext in [
+        "mp4", "webm", "mkv", "mov", "mp3", "m4a", "aac", "wav", "ogg", "flac", "zip", "pdf", "exe",
+    ] {
+        if lower.ends_with(&format!(".{ext}")) {
+            return ext;
+        }
+    }
+    "mp4"
+}
+
+fn derive_display_name_from_url(raw_url: &str, format: &str) -> String {
+    if let Ok(parsed) = Url::parse(raw_url) {
+        if let Some(seg) = parsed
+            .path_segments()
+            .and_then(|s| s.filter(|x| !x.is_empty()).last())
+        {
+            let decoded = url::form_urlencoded::parse(seg.as_bytes())
+                .map(|(k, v)| if v.is_empty() { k.into_owned() } else { format!("{k}={v}") })
+                .next()
+                .unwrap_or_else(|| seg.to_string());
+            if !decoded.is_empty() {
+                return decoded;
+            }
+        }
+    }
+    format!("Media Stream ({format})")
+}
+
+pub fn build_safe_output_filename(title_hint: Option<&str>, raw_url: &str, default_ext: &str) -> String {
+    let url_stem = Url::parse(raw_url)
+        .ok()
+        .and_then(|u| {
+            u.path_segments()
+                .and_then(|s| s.filter(|x| !x.is_empty()).last())
+                .map(|s| s.to_string())
+        })
+        .unwrap_or_default();
+
+    let base = title_hint
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or(&url_stem);
+
+    let sanitized: String = base
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect::<String>()
+        .trim()
+        .trim_matches('.')
+        .chars()
+        .take(85)
+        .collect();
+
+    let clean_base = if sanitized.is_empty() {
+        "banana_media_download".to_string()
+    } else {
+        sanitized
+    };
+
+    let lower = clean_base.to_ascii_lowercase();
+    if lower.ends_with(&format!(".{default_ext}")) {
+        clean_base
+    } else {
+        // Strip `.m3u8` if converting to `.ts`
+        let stripped = clean_base
+            .strip_suffix(".m3u8")
+            .or_else(|| clean_base.strip_suffix(".M3U8"))
+            .unwrap_or(&clean_base);
+        format!("{stripped}.{default_ext}")
+    }
+}
+
+fn unique_destination_path(dir: &Path, filename: &str) -> PathBuf {
+    let candidate = dir.join(filename);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let stem = Path::new(filename)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("download");
+    let ext = Path::new(filename)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    for i in 1..1000 {
+        let next_name = if ext.is_empty() {
+            format!("{stem} ({i})")
+        } else {
+            format!("{stem} ({i}).{ext}")
+        };
+        let p = dir.join(next_name);
+        if !p.exists() {
+            return p;
+        }
+    }
+    candidate
+}
+
+fn short_url_host(raw_url: &str) -> String {
+    Url::parse(raw_url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string()))
+        .unwrap_or_else(|| "web".to_string())
+}
+
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}

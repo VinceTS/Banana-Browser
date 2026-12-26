@@ -20,7 +20,7 @@ jobs:
       - name: Cache Cargo registry & build artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Run Deterministic 8-Stage Engine Self-Test
+      - name: Run Deterministic 9-Stage Engine Self-Test
         run: cargo run -- --self-test
 
       - name: Build LTO-Optimized Release Executable & 1-Click Setup Installer

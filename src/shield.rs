@@ -423,11 +423,14 @@ impl ShieldEngine {
 }
 
 /// Attaches native WebView2 network-layer request interception (`WebResourceRequested`)
-/// directly to a tab's COM `ICoreWebView2Controller`.
-pub fn attach_webview2_network_shield(
+/// directly to a tab's COM `ICoreWebView2Controller`, plus zero-overhead open media stream sniffing.
+pub fn attach_webview2_network_shield<F>(
     controller: &ICoreWebView2Controller,
     shield: Rc<ShieldEngine>,
-) {
+    on_media_url: F,
+) where
+    F: Fn(&str, bool) + 'static,
+{
     unsafe {
         let Ok(webview) = controller.CoreWebView2() else {
             return;
@@ -510,6 +513,8 @@ pub fn attach_webview2_network_shield(
                     ) {
                         let _ = args.SetResponse(&resp);
                     }
+                } else {
+                    on_media_url(&uri, ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA);
                 }
 
                 Ok(())
@@ -823,5 +828,35 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
       }));
     }
   };
+  // 6. Zero-Overhead Open HTML5 Media Sniffer (100% DRM-Respecting)
+  const reportedMedia = new Set();
+  const scanHtml5MediaElements = () => {
+    if (!window.ipc) return;
+    document.querySelectorAll('video, audio').forEach(el => {
+      // Strictly skip EME / DRM-protected streams (Netflix, Spotify, etc.)
+      if (el.mediaKeys) return;
+      const candidates = [];
+      if (el.currentSrc) candidates.push(el.currentSrc);
+      if (el.src) candidates.push(el.src);
+      el.querySelectorAll('source').forEach(s => { if (s.src) candidates.push(s.src); });
+
+      const res = (el.tagName === 'VIDEO' && el.videoHeight > 0) ? (el.videoHeight + 'p') : '';
+      for (const u of candidates) {
+        if ((u.startsWith('http://') || u.startsWith('https://')) && !reportedMedia.has(u)) {
+          reportedMedia.add(u);
+          window.ipc.postMessage(JSON.stringify({
+            type: 'media_detected',
+            url: u,
+            title: document.title || '',
+            resolution: res,
+            is_media: true
+          }));
+        }
+      }
+    });
+  };
+  document.addEventListener('loadedmetadata', scanHtml5MediaElements, true);
+  document.addEventListener('play', scanHtml5MediaElements, true);
+  window.addEventListener('load', () => setTimeout(scanHtml5MediaElements, 900));
 })();
 "#;

@@ -573,6 +573,12 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
       <span>PiP</span>
     </button>
 
+    <button class="pill-btn" id="media-pill" onclick="sendCmd({type:'toggle_deck', tab:'media'})" title="HTML5 Video/Audio Sniffer & 4-Thread Turbo Downloader">
+      <span>⬇️</span>
+      <span id="lbl-media">Media</span>
+      <span class="mono-num" id="media-count">0</span>
+    </button>
+
     <button class="pill-btn" onclick="sendCmd({type:'trigger_translate'})" title="Inline Bilingual Paragraph Translation (Alt+A)">
       <span>🌐</span>
       <span id="lbl-trans">Translate</span>
@@ -599,6 +605,7 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
     <div class="deck-header">
       <div class="deck-tabs">
         <button class="pill-btn" id="dtab-containers" onclick="switchDeckTab('containers')">🗂️ <span data-i18n="deck_containers">Isolated Containers</span></button>
+        <button class="pill-btn" id="dtab-media" onclick="switchDeckTab('media')">⬇️ <span data-i18n="deck_media">Media & Turbo Downloads</span></button>
         <button class="pill-btn" id="dtab-ram" onclick="switchDeckTab('ram')">⚡ <span data-i18n="deck_ram">RAM & Gaming Limiter</span></button>
         <button class="pill-btn" id="dtab-shield" onclick="switchDeckTab('shield')">🛡️ <span data-i18n="deck_shield">Banana Shield (Adblock + Anti-Scam)</span></button>
         <button class="pill-btn" id="dtab-digest" onclick="switchDeckTab('digest')">✨ <span data-i18n="deck_digest">Instant Page Digest</span></button>
@@ -610,6 +617,31 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
     <!-- DECK PANE 1: MULTI-ACCOUNT CONTAINERS -->
     <div id="pane-containers" style="display:none">
       <div class="container-cards" id="container-cards-grid"></div>
+    </div>
+
+    <!-- DECK PANE 1B: MEDIA SNIFFER & 4-THREAD TURBO DOWNLOADER -->
+    <div id="pane-media" style="display:none">
+      <div style="display:grid;grid-template-columns: 1.05fr 1fr;gap:12px">
+        <div class="deck-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:7px;gap:6px">
+            <span style="font-weight:700" data-i18n="media_detected_hdr">Detected Video / Audio on Tab</span>
+            <div style="display:flex;gap:5px" id="ytdlp-controls"></div>
+          </div>
+          <div class="log-list" id="detected-media-list" style="max-height:92px;margin-bottom:7px"></div>
+          <div style="display:flex;gap:6px">
+            <input id="direct-dl-input" type="text" style="flex:1;height:28px;border-radius:6px;border:1px solid var(--border-strong);background:var(--bg-void);color:var(--text-main);padding:0 9px;font-size:12px;outline:none;user-select:text" placeholder="Paste direct MP4 / MP3 / ZIP / EXE URL for 4-Thread Turbo..." />
+            <button class="pill-btn active-gold" onclick="submitDirectTurboDownload()">⚡ 4x Turbo</button>
+          </div>
+        </div>
+
+        <div class="deck-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:7px">
+            <span style="font-weight:700" data-i18n="dl_queue_hdr">4-Thread Turbo Download Queue</span>
+            <button class="pill-btn" onclick="sendCmd({type:'open_downloads_folder'})">📂 <span data-i18n="btn_open_dl">Downloads Folder</span></button>
+          </div>
+          <div class="log-list" id="download-jobs-list" style="max-height:126px"></div>
+        </div>
+      </div>
     </div>
 
     <!-- DECK PANE 2: RAM & GAMING OPTIMIZER -->
@@ -793,6 +825,7 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
       digest: 'Digest',
       sleep: 'Sleep BG',
       deck_containers: 'Isolated Containers',
+      deck_media: 'Media & Turbo Downloads',
       deck_ram: 'RAM & Gaming Limiter',
       deck_shield: 'Banana Shield (Adblock + Anti-Scam)',
       deck_digest: 'Instant Page Digest',
@@ -821,6 +854,9 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
       btn_install_restart: 'Install & Restart (1s)',
       btn_view_gh: 'View GitHub Releases',
       btn_pin_desktop: 'Create Desktop Icon',
+      media_detected_hdr: 'Detected Video / Audio Streams',
+      dl_queue_hdr: '4-Thread Turbo Download Queue',
+      btn_open_dl: 'Downloads Folder',
       sleep_desc: "100% of this tab's V8/Blink memory has been returned to Windows while keeping your Container login session intact.",
       sleep_wake: '⚡ Wake This Tab Now',
       shield_empty: 'No ad or tracker requests blocked yet in this session. Open YouTube or a news site to watch Banana Shield work live!',
@@ -832,6 +868,7 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
       digest: 'Tóm tắt',
       sleep: 'Ngủ đông',
       deck_containers: 'Đa Tài Khoản Cô Lập',
+      deck_media: 'Tải Video / Nhạc Đa Luồng',
       deck_ram: 'Tối Ưu RAM & Gaming Cap',
       deck_shield: 'Banana Shield (Adblock + Anti-Scam)',
       deck_digest: 'Tóm Tắt Trang Nhanh',
@@ -860,6 +897,9 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
       btn_install_restart: 'Cập Nhật & Khởi Động Lại (1s)',
       btn_view_gh: 'Xem Trang GitHub Releases',
       btn_pin_desktop: 'Tạo Icon Màn Hình Desktop',
+      media_detected_hdr: 'Luồng Video / Nhạc Phát Hiện Trên Tab',
+      dl_queue_hdr: 'Tiến Trình Tải Đa Luồng (4x IDM)',
+      btn_open_dl: 'Mở Thư Mục Tải Về',
       sleep_desc: 'Toàn bộ bộ nhớ V8/Blink của tab này đã được trả lại 100% cho Windows nhưng phiên đăng nhập Container vẫn được giữ nguyên.',
       sleep_wake: '⚡ Đánh thức Tab này ngay',
       shield_empty: 'Chưa có request quảng cáo/tracker nào bị chặn trong phiên này. Hãy thử mở VnExpress hoặc YouTube!',
@@ -966,9 +1006,22 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
     renderSpeedCards();
   }
 
+  function submitDirectTurboDownload() {
+    const inp = document.getElementById('direct-dl-input');
+    const url = (inp.value || '').trim();
+    if (url) {
+      sendCmd({ type: 'start_media_download', url, title: null });
+      inp.value = '';
+    }
+  }
+
+  document.getElementById('direct-dl-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') submitDirectTurboDownload();
+  });
+
   function switchDeckTab(tab) {
     currentDeckTab = tab;
-    ['containers', 'ram', 'shield', 'digest', 'updates'].forEach(t => {
+    ['containers', 'media', 'ram', 'shield', 'digest', 'updates'].forEach(t => {
       document.getElementById('pane-' + t).style.display = (t === tab) ? 'block' : 'none';
       document.getElementById('dtab-' + t).classList.toggle('active-gold', t === tab);
     });
@@ -1167,6 +1220,154 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
       const val = Number(btn.getAttribute('data-cap'));
       btn.classList.toggle('active-gold', val === mem.gaming_ram_cap_mb);
     });
+
+    // Media Sniffer & 4-Thread Turbo Downloader
+    if (state.media) {
+      const m = state.media;
+      const detectedCount = (m.active_tab_media || []).length;
+      const activeDl = m.active_downloads_count || 0;
+      const mediaPill = document.getElementById('media-pill');
+      document.getElementById('media-count').textContent = activeDl > 0 ? `${activeDl}↓` : String(detectedCount);
+      mediaPill.classList.toggle('active-gold', detectedCount > 0 || activeDl > 0);
+      document.getElementById('lbl-media').textContent = isEn ? 'Media' : 'Tải về';
+      document.getElementById('direct-dl-input').placeholder = isEn
+        ? 'Paste direct MP4 / MP3 / ZIP / EXE URL for 4-Thread Turbo...'
+        : 'Dán link trực tiếp MP4 / MP3 / ZIP / EXE để tải nhanh 4 luồng...';
+
+      // External yt-dlp optional bridge controls
+      const ytBox = document.getElementById('ytdlp-controls');
+      if (m.ytdlp_available) {
+        ytBox.innerHTML = `
+          <button class="pill-btn active-gold" style="height:24px;font-size:11px" onclick="sendCmd({type:'ytdlp_extract', audio_only:false})">🎬 ${isEn ? 'Page Video (MP4)' : 'Tải Video Trang'}</button>
+          <button class="pill-btn active-green" style="height:24px;font-size:11px" onclick="sendCmd({type:'ytdlp_extract', audio_only:true})">🎵 ${isEn ? 'Audio (MP3/M4A)' : 'Tách Nhạc'}</button>
+        `;
+      } else {
+        ytBox.innerHTML = `
+          <button class="pill-btn" style="height:24px;font-size:11px" onclick="sendCmd({type:'install_ytdlp'})">⚙️ ${isEn ? 'Enable yt-dlp Plugin' : 'Bật Plugin yt-dlp'}</button>
+        `;
+      }
+
+      // Detected HTML5 streams list
+      const detBox = document.getElementById('detected-media-list');
+      if (!m.active_tab_media || m.active_tab_media.length === 0) {
+        detBox.innerHTML = `<div style="color:var(--text-dim);padding:4px 0">${
+          isEn
+            ? 'Play any open HTML5 video/audio to auto-capture streams, or use yt-dlp / paste a URL below.'
+            : 'Phát video/nhạc HTML5 trên web để tự bắt link, hoặc dùng plugin yt-dlp / dán link bên dưới.'
+        }</div>`;
+      } else {
+        detBox.innerHTML = '';
+        m.active_tab_media.forEach(item => {
+          const row = document.createElement('div');
+          row.className = 'log-row';
+          row.style.alignItems = 'center';
+          row.style.justifyContent = 'space-between';
+
+          const left = document.createElement('div');
+          left.style.overflow = 'hidden';
+          left.style.textOverflow = 'ellipsis';
+          const badgeCol = item.kind === 'audio' ? '#34D399' : '#F5C518';
+          const resTxt = item.resolution ? ` ${item.resolution}` : '';
+          left.innerHTML = `<span style="color:${badgeCol};font-weight:700">[${item.format}${resTxt}]</span> <span style="color:#E5E7EB">${item.title}</span>`;
+
+          const btn = document.createElement('button');
+          btn.className = 'pill-btn active-gold';
+          btn.style.height = '22px';
+          btn.style.fontSize = '11px';
+          btn.style.padding = '0 8px';
+          btn.textContent = isEn ? '⬇️ 4x Turbo' : '⬇️ Tải 4x';
+          btn.onclick = () => sendCmd({ type: 'start_media_download', url: item.url, title: item.title });
+
+          row.appendChild(left);
+          row.appendChild(btn);
+          detBox.appendChild(row);
+        });
+      }
+
+      // Download jobs queue
+      const jobsBox = document.getElementById('download-jobs-list');
+      if (!m.jobs || m.jobs.length === 0) {
+        jobsBox.innerHTML = `<div style="color:var(--text-dim);padding:4px 0">${
+          isEn
+            ? 'No downloads in this session yet. Files save directly to your Windows Downloads folder.'
+            : 'Chưa có tiến trình tải nào. File sẽ lưu thẳng vào thư mục Downloads của Windows.'
+        }</div>`;
+      } else {
+        jobsBox.innerHTML = '';
+        m.jobs.forEach(j => {
+          const wrap = document.createElement('div');
+          wrap.style.padding = '5px 0';
+          wrap.style.borderBottom = '1px solid #171B24';
+
+          const top = document.createElement('div');
+          top.style.display = 'flex';
+          top.style.justifyContent = 'space-between';
+          top.style.alignItems = 'center';
+          top.style.gap = '8px';
+
+          const nameSpan = document.createElement('span');
+          nameSpan.style.color = '#F3F4F6';
+          nameSpan.style.fontWeight = '600';
+          nameSpan.style.overflow = 'hidden';
+          nameSpan.style.textOverflow = 'ellipsis';
+          nameSpan.style.whiteSpace = 'nowrap';
+          nameSpan.textContent = j.filename;
+          top.appendChild(nameSpan);
+
+          const right = document.createElement('div');
+          right.style.display = 'flex';
+          right.style.alignItems = 'center';
+          right.style.gap = '6px';
+          right.style.flexShrink = '0';
+
+          const statusCol = j.status === 'completed' ? '#34D399' : (j.status === 'error' ? '#F87171' : '#F5C518');
+          const sizeTxt = j.total_mb > 0 ? `${j.downloaded_mb}/${j.total_mb} MB` : `${j.downloaded_mb} MB`;
+          const meta = document.createElement('span');
+          meta.style.color = statusCol;
+          meta.textContent = j.status === 'completed'
+            ? `✓ ${j.downloaded_mb} MB (${j.mode_label})`
+            : (j.status === 'error' ? `✕ Error` : `${j.progress_pct}% · ${sizeTxt} · ${j.mode_label}`);
+          right.appendChild(meta);
+
+          if (j.status === 'completed') {
+            const openBtn = document.createElement('button');
+            openBtn.className = 'pill-btn';
+            openBtn.style.height = '20px';
+            openBtn.style.fontSize = '10px';
+            openBtn.style.padding = '0 6px';
+            openBtn.textContent = isEn ? 'Show' : 'Mở';
+            openBtn.onclick = () => sendCmd({ type: 'reveal_downloaded_file', path: j.save_path });
+            right.appendChild(openBtn);
+          }
+
+          top.appendChild(right);
+          wrap.appendChild(top);
+
+          if (j.status === 'downloading') {
+            const barBg = document.createElement('div');
+            barBg.style.height = '4px';
+            barBg.style.background = '#1F2430';
+            barBg.style.borderRadius = '2px';
+            barBg.style.marginTop = '4px';
+            const barFill = document.createElement('div');
+            barFill.style.height = '100%';
+            barFill.style.width = `${j.progress_pct}%`;
+            barFill.style.background = '#F5C518';
+            barFill.style.borderRadius = '2px';
+            barBg.appendChild(barFill);
+            wrap.appendChild(barBg);
+          } else if (j.error) {
+            const errDiv = document.createElement('div');
+            errDiv.style.color = '#FCA5A5';
+            errDiv.style.fontSize = '10px';
+            errDiv.textContent = j.error;
+            wrap.appendChild(errDiv);
+          }
+
+          jobsBox.appendChild(wrap);
+        });
+      }
+    }
 
     // Software Update Badge & Deck Pane
     if (state.update) {
