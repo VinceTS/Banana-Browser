@@ -93,6 +93,38 @@ function packPngsIntoIco(entries) {
   return out;
 }
 
+/**
+ * Packs PNG buffers into a standard Apple Retina `.icns` container (Big-Endian FourCC chunks):
+ * icp4 (16px), icp5 (32px), icp6 (64px), ic07 (128px), ic08 (256px), ic09 (512px), ic10 (1024px).
+ */
+function packPngsIntoIcns(entries) {
+  const typeMap = {
+    16: 'icp4',
+    32: 'icp5',
+    64: 'icp6',
+    128: 'ic07',
+    256: 'ic08',
+    512: 'ic09',
+    1024: 'ic10',
+  };
+  const valid = entries.filter((e) => typeMap[e.size]);
+  const totalLen = 8 + valid.reduce((acc, e) => acc + 8 + e.png.length, 0);
+  const out = Buffer.alloc(totalLen);
+  out.write('icns', 0, 4, 'ascii');
+  out.writeUInt32BE(totalLen, 4);
+
+  let offset = 8;
+  for (const e of valid) {
+    const fourCC = typeMap[e.size];
+    const chunkLen = 8 + e.png.length;
+    out.write(fourCC, offset, 4, 'ascii');
+    out.writeUInt32BE(chunkLen, offset + 4);
+    e.png.copy(out, offset + 8);
+    offset += chunkLen;
+  }
+  return out;
+}
+
 async function main() {
   const userDataDir = path.join(ROOT, 'scripts', '.tmp_frames', 'icon_profile');
   fs.mkdirSync(userDataDir, { recursive: true });
@@ -153,11 +185,12 @@ async function main() {
       color: { r: 0, g: 0, b: 0, a: 0 },
     });
 
-    const sizes = [16, 32, 48, 64, 128, 256];
+    const icoSizes = [16, 32, 48, 64, 128, 256];
+    const allSizes = [16, 32, 48, 64, 128, 256, 512, 1024];
     const entries = [];
     let png64Base64 = null;
 
-    for (const size of sizes) {
+    for (const size of allSizes) {
       await send('Emulation.setDeviceMetricsOverride', {
         width: size,
         height: size,
@@ -181,9 +214,14 @@ async function main() {
       entries.push({ size, png: Buffer.from(data, 'base64') });
     }
 
-    // Write multi-size Windows .ICO
-    const icoBuf = packPngsIntoIco(entries);
+    // Write multi-size Windows .ICO (16..256px)
+    const icoEntries = entries.filter((e) => icoSizes.includes(e.size));
+    const icoBuf = packPngsIntoIco(icoEntries);
     fs.writeFileSync(path.join(ASSETS_DIR, 'banana.ico'), icoBuf);
+
+    // Write multi-size Apple Retina macOS .ICNS (16..1024px)
+    const icnsBuf = packPngsIntoIcns(entries);
+    fs.writeFileSync(path.join(ASSETS_DIR, 'BananaBrowser.icns'), icnsBuf);
 
     // Decode 64x64 PNG into raw RGBA bytes inside Chrome Canvas for tao::window::Icon::from_rgba
     const rgbaRes = await send('Runtime.evaluate', {
@@ -210,7 +248,9 @@ async function main() {
     fs.writeFileSync(path.join(ASSETS_DIR, 'icon_64.rgba'), rawRgba);
 
     ws.close();
-    console.log(`Generated assets/banana.ico (${icoBuf.length} bytes, 6 resolutions) & assets/icon_64.rgba (${rawRgba.length} bytes)`);
+    console.log(
+      `Generated assets/banana.ico (${icoBuf.length} B), assets/BananaBrowser.icns (${icnsBuf.length} B), & assets/icon_64.rgba (${rawRgba.length} B)`
+    );
   } finally {
     proc.kill();
     try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}

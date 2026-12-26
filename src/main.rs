@@ -15,15 +15,21 @@ use downloader::{
     normalize_social_video_url, MediaDownloadManager, MediaDownloaderSnapshot,
 };
 use installer::{
-    create_desktop_shortcut_for_current_exe, create_windows_shortcut, installed_exe_path,
-    register_uninstall_entry, run_one_click_install, run_uninstall, should_run_installer_mode,
+    create_desktop_shortcut_for_current_exe, installed_exe_path, register_uninstall_entry,
+    run_one_click_install, run_uninstall, should_run_installer_mode,
+    verify_shortcut_creation_in_temp,
 };
-use memory::{sample_memory_telemetry, trim_all_browser_memory, MemoryTelemetry};
+use memory::{
+    register_extra_tracked_pids, sample_memory_telemetry, trim_all_browser_memory, MemoryTelemetry,
+};
 use serde::{Deserialize, Serialize};
 use settings::AppSettings;
+#[cfg(target_os = "windows")]
+use shield::attach_webview2_network_shield;
+#[cfg(target_os = "macos")]
+use shield::{query_macos_wkwebview_pid, sync_macos_webkit_shield};
 use shield::{
-    attach_webview2_network_shield, render_phishing_warning_html, ShieldEngine,
-    ShieldStatsSnapshot, CONTENT_ENHANCER_JS,
+    render_phishing_warning_html, ShieldEngine, ShieldStatsSnapshot, CONTENT_ENHANCER_JS,
 };
 use std::collections::HashSet;
 use std::env;
@@ -34,14 +40,21 @@ use std::time::{Duration, Instant};
 use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+#[cfg(target_os = "macos")]
+use tao::platform::macos::WindowBuilderExtMacOS;
 use tao::window::{Icon, ResizeDirection, Window, WindowBuilder};
 use updater::{
     apply_staged_update_and_restart, check_and_stage_github_update, cleanup_old_update_files,
-    is_newer_version, parse_semver, verify_windows_pe_executable, UpdateStateSnapshot,
+    is_newer_version, parse_semver, verify_macos_macho_executable,
+    verify_native_platform_executable, verify_windows_pe_executable, UpdateStateSnapshot,
     CURRENT_VERSION, GITHUB_RELEASES_PAGE,
 };
 use url::Url;
-use wry::{PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder, WebViewExtWindows};
+#[cfg(target_os = "macos")]
+use wry::WebViewBuilderExtDarwin;
+#[cfg(target_os = "windows")]
+use wry::WebViewExtWindows;
+use wry::{PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
 const TOP_BAR_HEIGHT: f64 = 82.0;
 const DECK_OPEN_HEIGHT: f64 = 308.0;
@@ -57,6 +70,7 @@ enum AppEvent {
     PhishingBlocked { tab_id: u64, blocked_url: String },
     TrackerCleanedRedirect { tab_id: u64, clean_url: String },
     UpdateCheckCompleted { snapshot: UpdateStateSnapshot, manual: bool },
+    #[allow(dead_code)]
     MediaSniffedFromNetwork { tab_id: u64, url: String, is_media_ctx: bool },
     DownloaderStateUpdated,
     YtDlpInstallFinished(Result<(), String>),
@@ -182,6 +196,7 @@ struct TabSnapshot {
 
 #[derive(Clone, Serialize)]
 struct UiStateSnapshot {
+    platform: String,
     language: String,
     auto_check_updates: bool,
     is_maximized: bool,
@@ -402,11 +417,13 @@ impl BrowserApp {
         let proxy_newwin = self.proxy.clone();
         let proxy_ipc = self.proxy.clone();
         let proxy_dl = self.proxy.clone();
+        #[cfg(target_os = "windows")]
         let proxy_media_net = self.proxy.clone();
         let shield_nav = self.shield.clone();
         let shield_popup = self.shield.clone();
         let cid_owned = container_id.to_string();
 
+        #[cfg(target_os = "windows")]
         let builder = if profile.incognito {
             WebViewBuilder::new().with_incognito(true)
         } else {
@@ -414,12 +431,33 @@ impl BrowserApp {
             WebViewBuilder::with_web_context(ctx)
         };
 
+        #[cfg(target_os = "macos")]
+        let builder = if profile.incognito {
+            WebViewBuilder::new().with_incognito(true)
+        } else {
+            WebViewBuilder::new().with_data_store_identifier(profile.macos_datastore_uuid())
+        };
+
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        let builder = if profile.incognito {
+            WebViewBuilder::new().with_incognito(true)
+        } else {
+            let ctx = self.containers.context_mut(container_id);
+            WebViewBuilder::with_web_context(ctx)
+        };
+
+        let last_dl_target = std::sync::Arc::new(std::sync::Mutex::new(None::<PathBuf>));
+        let last_dl_for_start = last_dl_target.clone();
+        let last_dl_for_end = last_dl_target;
+
         let built = builder
             .with_bounds(bounds)
             .with_visible(false)
             .with_clipboard(true)
-            .with_devtools(true)
+            .with_devtools(cfg!(debug_assertions))
             .with_hotkeys_zoom(true)
+            .with_accept_first_mouse(true)
+            .with_back_forward_navigation_gestures(true)
             .with_initialization_script(&lang_init)
             .with_url(target_url)
             .with_ipc_handler(move |req| {
@@ -470,18 +508,28 @@ impl BrowserApp {
                     .and_then(|s| s.to_str())
                     .map(|s| s.to_string())
                 {
-                    *default_path = dl_dir.join(fname);
+                    let target = dl_dir.join(fname);
+                    if let Ok(mut slot) = last_dl_for_start.lock() {
+                        *slot = Some(target.clone());
+                    }
+                    *default_path = target;
                 }
                 true
             })
             .with_download_completed_handler(move |url, path, success| {
-                let filename = path
+                let resolved_path = path.or_else(|| {
+                    last_dl_for_end
+                        .lock()
+                        .ok()
+                        .and_then(|mut slot| slot.take())
+                });
+                let filename = resolved_path
                     .as_ref()
                     .and_then(|p| p.file_name().and_then(|s| s.to_str()).map(String::from))
                     .unwrap_or_else(|| BrowserApp::short_host_label(&url));
                 let _ = proxy_dl.send_event(AppEvent::NativeDownloadCompleted {
                     filename,
-                    save_path: path,
+                    save_path: resolved_path,
                     success,
                 });
             })
@@ -489,6 +537,7 @@ impl BrowserApp {
 
         match built {
             Ok(wv) => {
+                #[cfg(target_os = "windows")]
                 attach_webview2_network_shield(
                     &wv.controller(),
                     self.shield.clone(),
@@ -502,13 +551,20 @@ impl BrowserApp {
                         }
                     },
                 );
+                #[cfg(target_os = "macos")]
+                sync_macos_webkit_shield(&wv, &self.shield);
                 Some(wv)
             }
             Err(err) => {
-                let msg = if self.is_en() {
-                    format!("Failed to initialize WebView2 engine: {err}")
+                let engine_lbl = if cfg!(target_os = "macos") {
+                    "Apple WKWebView"
                 } else {
-                    format!("Không thể khởi tạo nhân WebView2: {err}")
+                    "WebView2"
+                };
+                let msg = if self.is_en() {
+                    format!("Failed to initialize {engine_lbl} engine: {err}")
+                } else {
+                    format!("Không thể khởi tạo nhân {engine_lbl}: {err}")
                 };
                 self.show_toast(&msg);
                 None
@@ -782,6 +838,24 @@ impl BrowserApp {
     }
 
     fn compute_memory_snapshot(&self) -> MemoryTelemetry {
+        #[cfg(target_os = "macos")]
+        {
+            let mut xpc_pids: Vec<u32> = Vec::new();
+            if let Some(p) = query_macos_wkwebview_pid(&self.shell_webview) {
+                xpc_pids.push(p);
+            }
+            for t in &self.tabs {
+                if let Some(ref wv) = t.webview {
+                    if let Some(p) = query_macos_wkwebview_pid(wv) {
+                        xpc_pids.push(p);
+                    }
+                }
+            }
+            register_extra_tracked_pids(&xpc_pids);
+        }
+        #[cfg(not(target_os = "macos"))]
+        register_extra_tracked_pids(&[]);
+
         let live_tabs = self
             .tabs
             .iter()
@@ -819,6 +893,7 @@ impl BrowserApp {
             .set_title(&format!("{active_title} — Banana Browser"));
 
         let snapshot = UiStateSnapshot {
+            platform: std::env::consts::OS.to_string(),
             language: self.settings.language.clone(),
             auto_check_updates: self.settings.auto_check_updates,
             is_maximized: self.window.is_maximized(),
@@ -885,8 +960,11 @@ impl BrowserApp {
             return;
         }
         self.update_state.status = "checking".to_string();
-        self.update_state.message_en =
-            "Checking GitHub Releases via WinHTTP TLS 1.3...".to_string();
+        self.update_state.message_en = if cfg!(target_os = "macos") {
+            "Checking GitHub Releases via macOS Native TLS 1.3...".to_string()
+        } else {
+            "Checking GitHub Releases via WinHTTP TLS 1.3...".to_string()
+        };
         self.update_state.message_vi =
             "Đang kiểm tra phiên bản mới từ GitHub Releases...".to_string();
         self.push_state_to_shell();
@@ -977,12 +1055,17 @@ impl BrowserApp {
                     return;
                 }
 
-                // 1. Close and release all live child WebViews belonging to this profile FIRST so file locks drop
+                // 1. Wipe browsing data & release all live child WebViews belonging to this profile FIRST
                 let removed_tab_ids: Vec<u64> = self
                     .tabs
                     .iter()
                     .filter(|t| t.container_id == id)
-                    .map(|t| t.id)
+                    .map(|t| {
+                        if let Some(ref wv) = t.webview {
+                            let _ = wv.clear_all_browsing_data();
+                        }
+                        t.id
+                    })
                     .collect();
                 for tid in removed_tab_ids {
                     self.downloader.clear_tab_media(tid);
@@ -1024,11 +1107,14 @@ impl BrowserApp {
                 }
             }
             ShellCommand::ClearContainerData { id } => {
-                // Drop active WebViews in this profile back to New Tab so WebView2 releases Cookies file handles
+                // Wipe active WebViews in this profile back to New Tab so OS releases Cookies handles / WKWebsiteDataStore
                 let new_tab_lbl = self.new_tab_label();
                 for tab in &mut self.tabs {
                     if tab.container_id == id {
                         self.downloader.clear_tab_media(tab.id);
+                        if let Some(ref wv) = tab.webview {
+                            let _ = wv.clear_all_browsing_data();
+                        }
                         tab.webview = None;
                         tab.url = "banana://newtab".to_string();
                         tab.favicon_url.clear();
@@ -1103,6 +1189,12 @@ impl BrowserApp {
             ShellCommand::ToggleShield => {
                 let cur = self.shield.enabled.load(Ordering::Relaxed);
                 self.shield.enabled.store(!cur, Ordering::Relaxed);
+                #[cfg(target_os = "macos")]
+                for tab in &self.tabs {
+                    if let Some(ref wv) = tab.webview {
+                        sync_macos_webkit_shield(wv, &self.shield);
+                    }
+                }
                 self.push_state_to_shell();
                 let msg = if !cur {
                     if self.is_en() {
@@ -1254,18 +1346,36 @@ impl BrowserApp {
                 self.create_tab(&cid, GITHUB_RELEASES_PAGE, true);
             }
             ShellCommand::OpenMicrosoftStorePage => {
-                let _ = std::process::Command::new("explorer.exe")
-                    .arg("ms-windows-store://pdp/?productid=9NZ64GDP0GJP")
-                    .spawn();
+                #[cfg(target_os = "windows")]
+                {
+                    let _ = std::process::Command::new("explorer.exe")
+                        .arg("ms-windows-store://pdp/?productid=9NZ64GDP0GJP")
+                        .spawn();
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let cid = self.settings.default_container_id.clone();
+                    self.deck_open = false;
+                    self.create_tab(&cid, GITHUB_RELEASES_PAGE, true);
+                }
             }
             ShellCommand::CreateDesktopShortcut => {
                 match create_desktop_shortcut_for_current_exe() {
-                    Ok(_) => {
-                        self.show_toast(if self.is_en() {
+                    Ok(dest) => {
+                        let msg = if cfg!(target_os = "macos") {
+                            if self.is_en() {
+                                format!("📌 Installed Banana Browser shortcut at {}!", dest.display())
+                            } else {
+                                format!("📌 Đã tạo lối tắt Banana Browser tại {}!", dest.display())
+                            }
+                        } else if self.is_en() {
                             "📌 Created 'Banana Browser' shortcut icon on your Windows Desktop!"
+                                .to_string()
                         } else {
                             "📌 Đã tạo biểu tượng 'Banana Browser' ngoài màn hình Desktop!"
-                        });
+                                .to_string()
+                        };
+                        self.show_toast(&msg);
                     }
                     Err(err) => {
                         self.show_toast(&err);
@@ -1295,17 +1405,41 @@ impl BrowserApp {
             ShellCommand::OpenDownloadsFolder => {
                 let dir = MediaDownloadManager::downloads_folder();
                 let _ = std::fs::create_dir_all(&dir);
+                #[cfg(target_os = "windows")]
                 let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+                #[cfg(target_os = "macos")]
+                let _ = std::process::Command::new("open").arg(dir).spawn();
+                #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
             }
             ShellCommand::RevealDownloadedFile { path } => {
                 let p = PathBuf::from(&path);
-                if p.is_file() {
-                    let _ = std::process::Command::new("explorer.exe")
-                        .arg(format!("/select,{}", p.display()))
-                        .spawn();
-                } else {
+                #[cfg(target_os = "windows")]
+                {
+                    if p.is_file() {
+                        let _ = std::process::Command::new("explorer.exe")
+                            .arg(format!("/select,{}", p.display()))
+                            .spawn();
+                    } else {
+                        let dir = MediaDownloadManager::downloads_folder();
+                        let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    if p.exists() {
+                        let _ = std::process::Command::new("open")
+                            .args(["-R", &p.to_string_lossy()])
+                            .spawn();
+                    } else {
+                        let dir = MediaDownloadManager::downloads_folder();
+                        let _ = std::process::Command::new("open").arg(dir).spawn();
+                    }
+                }
+                #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                {
                     let dir = MediaDownloadManager::downloads_folder();
-                    let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+                    let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
                 }
             }
             ShellCommand::InstallYtDlp => {
@@ -1313,9 +1447,9 @@ impl BrowserApp {
                     return;
                 }
                 self.show_toast(if self.is_en() {
-                    "⚙️ Downloading official open-source yt-dlp.exe from GitHub..."
+                    "⚙️ Downloading official open-source yt-dlp plugin from GitHub..."
                 } else {
-                    "⚙️ Đang tải plugin mã nguồn mở yt-dlp.exe chính thức từ GitHub..."
+                    "⚙️ Đang tải plugin mã nguồn mở yt-dlp chính thức từ GitHub..."
                 });
                 let proxy = self.proxy.clone();
                 self.downloader.install_external_ytdlp(move |res| {
@@ -1411,9 +1545,9 @@ impl BrowserApp {
         if self.downloader.locate_ytdlp().is_none() {
             self.pending_ytdlp_request = Some((target_url, audio_only));
             self.show_toast(if self.is_en() {
-                "⚙️ Auto-enabling official yt-dlp.exe plugin (~2s), download will start automatically..."
+                "⚙️ Auto-enabling official yt-dlp plugin (~2s), download will start automatically..."
             } else {
-                "⚙️ Đang tự động kích hoạt yt-dlp.exe (~2s) và tải video ngay..."
+                "⚙️ Đang tự động kích hoạt plugin yt-dlp (~2s) và tải video ngay..."
             });
             let proxy = self.proxy.clone();
             self.downloader.install_external_ytdlp(move |res| {
@@ -1594,6 +1728,15 @@ impl BrowserApp {
                     }
                 }
             }
+            "shield_blocked" => {
+                let kind = val.get("kind").and_then(|v| v.as_str()).unwrap_or("AD");
+                let url = val.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                let kb = val.get("kb").and_then(|v| v.as_u64()).unwrap_or(120);
+                if !url.is_empty() {
+                    self.shield.record_dom_ad_blocked(kind, url, kb);
+                    self.push_state_to_shell();
+                }
+            }
             _ => {}
         }
     }
@@ -1637,10 +1780,111 @@ fn detect_msix_store_environment(args: &[String]) -> bool {
 }
 
 fn resolve_app_data_dir() -> PathBuf {
-    env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(env::temp_dir)
-        .join("BananaBrowser")
+    #[cfg(target_os = "windows")]
+    {
+        env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(env::temp_dir)
+            .join("BananaBrowser")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(env::temp_dir)
+            .join("Library")
+            .join("Application Support")
+            .join("BananaBrowser")
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(env::temp_dir)
+            .join(".local")
+            .join("share")
+            .join("BananaBrowser")
+    }
+}
+
+/// Installs standard macOS AppKit Menu Bar accelerators (`⌘Q`, `⌘H`, `⌘Z`, `⌘X`, `⌘C`, `⌘V`, `⌘A`)
+/// so `WKWebView` Omnibox & webpage clipboard operations respond natively on macOS.
+#[cfg(target_os = "macos")]
+fn install_macos_native_app_menu() {
+    use objc2::{
+        msg_send, msg_send_id,
+        rc::Retained,
+        runtime::{AnyClass, AnyObject},
+        sel,
+    };
+    use objc2_foundation::NSString;
+
+    unsafe {
+        let Some(app_cls) = AnyClass::get("NSApplication") else {
+            return;
+        };
+        let Some(menu_cls) = AnyClass::get("NSMenu") else {
+            return;
+        };
+        let Some(item_cls) = AnyClass::get("NSMenuItem") else {
+            return;
+        };
+
+        let app: Retained<AnyObject> = msg_send_id![app_cls, sharedApplication];
+        let menubar: Retained<AnyObject> = msg_send_id![menu_cls, new];
+
+        // 1. Application Menu (Hide ⌘H, Quit ⌘Q)
+        let app_menu_item: Retained<AnyObject> = msg_send_id![item_cls, new];
+        let _: () = msg_send![&menubar, addItem: &*app_menu_item];
+        let app_menu: Retained<AnyObject> = msg_send_id![menu_cls, new];
+
+        let hide_title = NSString::from_str("Hide Banana Browser");
+        let hide_key = NSString::from_str("h");
+        let _: Retained<AnyObject> = msg_send_id![
+            &app_menu,
+            addItemWithTitle: &*hide_title,
+            action: Some(sel!(hide:)),
+            keyEquivalent: &*hide_key
+        ];
+
+        let quit_title = NSString::from_str("Quit Banana Browser");
+        let quit_key = NSString::from_str("q");
+        let _: Retained<AnyObject> = msg_send_id![
+            &app_menu,
+            addItemWithTitle: &*quit_title,
+            action: Some(sel!(terminate:)),
+            keyEquivalent: &*quit_key
+        ];
+        let _: () = msg_send![&app_menu_item, setSubmenu: Some(&*app_menu)];
+
+        // 2. Edit Menu (Undo ⌘Z, Redo ⇧⌘Z, Cut ⌘X, Copy ⌘C, Paste ⌘V, Select All ⌘A)
+        let edit_menu_item: Retained<AnyObject> = msg_send_id![item_cls, new];
+        let _: () = msg_send![&menubar, addItem: &*edit_menu_item];
+        let edit_menu: Retained<AnyObject> = msg_send_id![menu_cls, new];
+        let edit_hdr = NSString::from_str("Edit");
+        let _: () = msg_send![&edit_menu, setTitle: &*edit_hdr];
+
+        for (label, selector, key) in [
+            ("Undo", sel!(undo:), "z"),
+            ("Redo", sel!(redo:), "Z"),
+            ("Cut", sel!(cut:), "x"),
+            ("Copy", sel!(copy:), "c"),
+            ("Paste", sel!(paste:), "v"),
+            ("Select All", sel!(selectAll:), "a"),
+        ] {
+            let t = NSString::from_str(label);
+            let k = NSString::from_str(key);
+            let _: Retained<AnyObject> = msg_send_id![
+                &edit_menu,
+                addItemWithTitle: &*t,
+                action: Some(selector),
+                keyEquivalent: &*k
+            ];
+        }
+        let _: () = msg_send![&edit_menu_item, setSubmenu: Some(&*edit_menu)];
+
+        let _: () = msg_send![&app, setMainMenu: Some(&*menubar)];
+    }
 }
 
 /// Deterministic 7-stage CLI verification (`banana-browser.exe --self-test`).
@@ -1649,8 +1893,16 @@ fn run_headless_self_test() -> i32 {
     let shield = ShieldEngine::new(&data_dir);
 
     println!("=== Banana Browser v{CURRENT_VERSION} Engine Self-Test ===");
-    println!("[1/7] Loaded adblock-rust rules: {}", shield.rules_loaded);
+    println!(
+        "[1/10] Loaded adblock-rust rules: {} (WebKit ContentBlocker JSON={} bytes)",
+        shield.rules_loaded,
+        shield.webkit_content_rules_json.len()
+    );
     assert!(shield.rules_loaded >= 70, "Expected >= 70 built-in filter rules");
+    assert!(
+        shield.webkit_content_rules_json.contains("block"),
+        "Expected compiled Apple WKContentRuleList JSON rules"
+    );
 
     let blocked_google_ad = shield.should_block_request(
         "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
@@ -1707,48 +1959,44 @@ fn run_headless_self_test() -> i32 {
     );
     assert!(mem.rust_shell_mb > 0.05 && mem.rust_shell_mb < 80.0);
 
-    // Stage 6: OTA SemVer & PE/MZ Integrity Verification
+    // Stage 6: OTA SemVer & Native Executable Integrity Verification (PE64 on Windows · Mach-O on macOS)
     assert_eq!(parse_semver("v0.2.0"), Some((0, 2, 0)));
     assert!(is_newer_version("0.2.0", "v0.2.1"));
     assert!(is_newer_version("0.2.0", "v1.0.0"));
     assert!(!is_newer_version("0.2.0", "v0.2.0"));
     assert!(!is_newer_version("0.2.0", "v0.1.0"));
     assert!(!verify_windows_pe_executable(b"<html>404 Not Found</html>"));
+    assert!(!verify_macos_macho_executable(b"<html>404 Not Found</html>"));
+    let mut mock_universal_macho = vec![0u8; 420_000];
+    mock_universal_macho[..4].copy_from_slice(&[0xCA, 0xFE, 0xBA, 0xBE]);
+    assert!(verify_macos_macho_executable(&mock_universal_macho));
+    assert!(!verify_native_platform_executable(b"<html>404 Not Found</html>"));
     let self_exe_bytes = std::fs::read(env::current_exe().unwrap()).unwrap();
-    let self_pe_valid = verify_windows_pe_executable(&self_exe_bytes);
+    let self_bin_valid = verify_native_platform_executable(&self_exe_bytes);
     cleanup_old_update_files();
     println!(
-        "[6/7] OTA Updater Engine -> SemVer OK, Fake HTML rejected=true, Current PE64 verified={self_pe_valid}"
+        "[6/10] OTA Updater Engine -> SemVer OK, Fake HTML rejected=true, Current Native Binary ({}) verified={self_bin_valid}",
+        std::env::consts::OS
     );
-    assert!(self_pe_valid);
+    assert!(self_bin_valid);
 
     // Stage 7: Default English & Persistent Settings
     let def_settings = AppSettings::default();
     println!(
-        "[7/8] International Localization -> Default language='{}', Auto-Check Updates={}",
+        "[7/10] International Localization -> Default language='{}', Auto-Check Updates={}",
         def_settings.language, def_settings.auto_check_updates
     );
     assert_eq!(def_settings.language, "en");
     assert!(def_settings.auto_check_updates);
 
-    // Stage 8: App Icon RGBA & Win32 COM Desktop Shortcut (.lnk) Creation
+    // Stage 8: App Icon RGBA & Native Installer / Shortcut Verification
     let icon_bytes = include_bytes!("../assets/icon_64.rgba");
     assert_eq!(icon_bytes.len(), 64 * 64 * 4);
-    let tmp_lnk = env::temp_dir().join("BananaBrowser_SelfTest.lnk");
-    let cur_exe = env::current_exe().unwrap();
-    create_windows_shortcut(
-        &tmp_lnk,
-        &cur_exe,
-        cur_exe.parent().unwrap(),
-        "Banana Browser Self-Test Shortcut",
-    )
-    .expect("COM IShellLinkW .lnk creation failed");
-    let lnk_size = std::fs::metadata(&tmp_lnk).map(|m| m.len()).unwrap_or(0);
-    let _ = std::fs::remove_file(&tmp_lnk);
+    let shortcut_size = verify_shortcut_creation_in_temp();
     println!(
-        "[8/9] Win32 Installer & App Icon -> 64x64 RGBA icon OK, COM .lnk shortcut verified ({lnk_size} bytes)"
+        "[8/10] Native Installer & App Icon -> 64x64 RGBA icon OK, OS shortcut/bundle verified ({shortcut_size} bytes)"
     );
-    assert!(lnk_size > 100);
+    assert!(shortcut_size > 100);
 
     // Stage 9: Open HTML5 Media Sniffer (DRM-Safe) & Filename Sanitizer
     let mp4_det = classify_open_media_url("https://cdn.example.com/lectures/rust-intro.mp4", true);
@@ -1898,17 +2146,35 @@ fn main() {
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
+    #[cfg(target_os = "macos")]
+    install_macos_native_app_menu();
+
     let window_icon = Icon::from_rgba(include_bytes!("../assets/icon_64.rgba").to_vec(), 64, 64).ok();
 
+    #[cfg(target_os = "macos")]
+    let win_builder = WindowBuilder::new()
+        .with_title("Banana Browser — Ultra-Light Rust Browser")
+        .with_titlebar_transparent(true)
+        .with_title_hidden(true)
+        .with_fullsize_content_view(true)
+        .with_traffic_light_inset(LogicalPosition::new(13.0, 12.0))
+        .with_automatic_window_tabbing(false)
+        .with_window_icon(window_icon)
+        .with_inner_size(LogicalSize::new(1280.0, 820.0))
+        .with_min_inner_size(LogicalSize::new(760.0, 480.0));
+
+    #[cfg(not(target_os = "macos"))]
+    let win_builder = WindowBuilder::new()
+        .with_title("Banana Browser — Ultra-Light Rust Browser")
+        .with_decorations(false)
+        .with_window_icon(window_icon)
+        .with_inner_size(LogicalSize::new(1280.0, 820.0))
+        .with_min_inner_size(LogicalSize::new(760.0, 480.0));
+
     let window = Rc::new(
-        WindowBuilder::new()
-            .with_title("Banana Browser — Ultra-Light Rust Browser")
-            .with_decorations(false)
-            .with_window_icon(window_icon)
-            .with_inner_size(LogicalSize::new(1280.0, 820.0))
-            .with_min_inner_size(LogicalSize::new(760.0, 480.0))
+        win_builder
             .build(&event_loop)
-            .expect("Failed to create Banana Browser Win32 window"),
+            .expect("Failed to create Banana Browser native window"),
     );
 
     let shell_data_dir = data_dir.join("shell_ui");
@@ -2126,9 +2392,9 @@ fn main() {
                                 app.launch_or_queue_ytdlp(pending_url, pending_audio);
                             } else {
                                 app.show_toast(if app.is_en() {
-                                    "✅ Official yt-dlp.exe plugin enabled! You can now extract page Video & Audio."
+                                    "✅ Official yt-dlp plugin enabled! You can now extract page Video & Audio."
                                 } else {
-                                    "✅ Đã bật plugin yt-dlp.exe! Bạn có thể tải Video & tách Nhạc trên trang ngay."
+                                    "✅ Đã bật plugin yt-dlp! Bạn có thể tải Video & tách Nhạc trên trang ngay."
                                 });
                             }
                         }

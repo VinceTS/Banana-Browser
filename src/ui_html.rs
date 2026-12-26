@@ -62,7 +62,21 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   body.is-maximized .resize-nw,
   body.is-maximized .resize-ne,
   body.is-maximized .resize-w,
-  body.is-maximized .resize-e { display: none; }
+  body.is-maximized .resize-e,
+  body.is-macos .resize-n,
+  body.is-macos .resize-nw,
+  body.is-macos .resize-ne,
+  body.is-macos .resize-w,
+  body.is-macos .resize-e,
+  body.is-macos .win-controls { display: none !important; }
+
+  /* macOS Native Traffic Lights (🔴 🟡 🟢) Left Inset inside 38px Tab Strip */
+  body.is-macos .tab-row {
+    padding-left: 78px;
+  }
+  body.is-macos .tabs-strip {
+    max-width: calc(100vw - 165px);
+  }
 
   /* ================= ROW 1: FRAMELESS CHROME TAB STRIP (38px) ================= */
   .tab-row {
@@ -1145,7 +1159,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
             <button class="pill-btn cta-gold" onclick="sendCmd({type:'trim_memory'})"><span data-i18n="btn_trim">Trim WorkingSet</span></button>
             <button class="pill-btn" onclick="sendCmd({type:'hibernate_background_tabs'})"><span data-i18n="btn_hib_bg">Sleep BG Tabs</span></button>
           </div>
-          <div class="sub-metric" style="margin-top:8px">Win32 EmptyWorkingSet + EcoQoS E-Core</div>
+          <div class="sub-metric" id="mem-engine-sub" style="margin-top:8px">Win32 EmptyWorkingSet + EcoQoS E-Core</div>
         </div>
         <div class="deck-card">
           <h4 data-i18n="gaming_cap">Hard Gaming RAM Cap</h4>
@@ -1497,14 +1511,23 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     if (e.key === 'Enter') submitHeroSearch();
   });
 
+  let isMacPlatform = /Mac|iPhone|iPod|iPad/i.test(navigator.platform || navigator.userAgent || '');
+  if (isMacPlatform) {
+    document.body.classList.add('is-macos');
+  }
+
   window.addEventListener('keydown', (e) => {
-    if (e.ctrlKey && (e.key === 't' || e.key === 'T')) {
+    const primaryMod = isMacPlatform ? e.metaKey : e.ctrlKey;
+    if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyA' || e.key === 'a' || e.key === 'A')) {
+      e.preventDefault();
+      sendCmd({ type: 'trigger_translate' });
+    } else if (primaryMod && (e.code === 'KeyT' || e.key === 't' || e.key === 'T')) {
       e.preventDefault();
       sendCmd({ type: 'new_tab' });
-    } else if (e.ctrlKey && (e.key === 'w' || e.key === 'W')) {
+    } else if (primaryMod && (e.code === 'KeyW' || e.key === 'w' || e.key === 'W')) {
       e.preventDefault();
       if (lastState) sendCmd({ type: 'close_tab', id: lastState.active_tab_id });
-    } else if (e.ctrlKey && (e.key === 'l' || e.key === 'L')) {
+    } else if (primaryMod && (e.code === 'KeyL' || e.key === 'l' || e.key === 'L')) {
       e.preventDefault();
       const inp = document.getElementById('url-input');
       inp.focus();
@@ -1525,14 +1548,24 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     document.documentElement.lang = currentLang;
     document.getElementById('lang-btn').textContent = isEn ? 'EN' : 'VI';
     document.getElementById('url-input').placeholder = dict.url_ph;
-    document.getElementById('lbl-trans').textContent = dict.trans;
+    document.getElementById('lbl-trans').textContent = isMacPlatform
+      ? (isEn ? 'Translate (⌥A)' : 'Dịch (⌥A)')
+      : dict.trans;
     document.getElementById('lbl-digest').textContent = dict.digest;
     document.getElementById('lbl-sleep').textContent = dict.sleep;
-    document.getElementById('hero-sub').textContent = dict.hero_sub;
+    document.getElementById('hero-sub').textContent = isMacPlatform
+      ? (isEn
+          ? 'Apple WKWebView · Native Brave adblock-rust · Single-Window Multi-Account Isolation'
+          : 'Nhân Apple WKWebView · Chặn Quảng Cáo Brave adblock-rust · Đa Tài Khoản Cô Lập 1 Cửa Sổ')
+      : dict.hero_sub;
     document.getElementById('hero-go-btn').textContent = dict.hero_go;
     document.getElementById('cap-off-btn').textContent = isEn ? 'Off' : 'Tắt';
     document.getElementById('btn-test-phishing').textContent = isEn ? 'Test Phishing Blocker' : 'Thử Chặn Web Lừa Đảo';
-    document.getElementById('sleep-desc').textContent = dict.sleep_desc;
+    document.getElementById('sleep-desc').textContent = isMacPlatform
+      ? (isEn
+          ? "100% of this tab's WebKit WebContent memory has been returned to macOS while keeping your Container login intact."
+          : 'Toàn bộ bộ nhớ WebKit WebContent của tab này đã trả lại 100% cho macOS nhưng phiên đăng nhập Container vẫn giữ nguyên.')
+      : dict.sleep_desc;
     document.getElementById('sleep-wake-btn').textContent = dict.sleep_wake;
     const emptyLog = document.getElementById('shield-empty-msg');
     if (emptyLog) emptyLog.textContent = dict.shield_empty;
@@ -1542,8 +1575,39 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     document.getElementById('hero-search-input').placeholder = dict.url_ph;
     document.querySelectorAll('[data-i18n]').forEach(el => {
       const k = el.getAttribute('data-i18n');
-      if (dict[k]) el.textContent = dict[k];
+      if (!dict[k]) return;
+      let val = dict[k];
+      if (isMacPlatform) {
+        if (k === 'upd_channel') {
+          val = isEn
+            ? 'Channel: GitHub Open-Source Releases (macOS Native TLS 1.3)'
+            : 'Kênh: GitHub Open-Source Releases (macOS Native TLS 1.3)';
+        } else if (k === 'btn_pin_desktop') {
+          val = isEn ? 'Install to /Applications' : 'Cài vào /Applications';
+        } else if (k === 'btn_trim') {
+          val = isEn ? 'Trim Memory' : 'Dọn Bộ Nhớ';
+        }
+      }
+      el.textContent = val;
     });
+    const memSub = document.getElementById('mem-engine-sub');
+    if (memSub) {
+      memSub.textContent = isMacPlatform
+        ? 'Mach PhysFootprint + Apple Silicon E-Core QoS'
+        : 'Win32 EmptyWorkingSet + EcoQoS E-Core';
+    }
+    const newTabBtn = document.getElementById('btn-new-tab');
+    if (newTabBtn) {
+      newTabBtn.title = isMacPlatform
+        ? (isEn ? 'New Tab (⌘T)' : 'Tab mới (⌘T)')
+        : (isEn ? 'New Tab (Ctrl+T)' : 'Tab mới (Ctrl+T)');
+    }
+    const transOmniBtn = document.getElementById('trans-omni-btn');
+    if (transOmniBtn) {
+      transOmniBtn.title = isMacPlatform
+        ? 'Inline Bilingual Translate EN ↔ VI (⌥A)'
+        : 'Inline Bilingual Translate EN ↔ VI (Alt+A)';
+    }
     renderSpeedCards();
   }
 
@@ -1719,6 +1783,14 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
   window.__bananaApplyState = function(state) {
     lastState = state;
+    if (state.platform) {
+      const nextMac = state.platform === 'macos';
+      if (nextMac !== isMacPlatform) {
+        isMacPlatform = nextMac;
+        document.body.classList.toggle('is-macos', isMacPlatform);
+        applyI18n();
+      }
+    }
     if (state.language && state.language !== currentLang) {
       currentLang = state.language;
       applyI18n();
@@ -2030,8 +2102,8 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       if (!m.jobs || m.jobs.length === 0) {
         jobsBox.innerHTML = `<div style="color:var(--text-dim);padding:4px 0">${
           isEn
-            ? 'No downloads in this session yet. Files save directly to your Windows Downloads folder.'
-            : 'Chưa có tiến trình tải nào. File lưu thẳng vào thư mục Downloads của Windows.'
+            ? `No downloads in this session yet. Files save directly to your ${isMacPlatform ? 'macOS' : 'Windows'} Downloads folder.`
+            : `Chưa có tiến trình tải nào. File lưu thẳng vào thư mục Downloads của ${isMacPlatform ? 'macOS' : 'Windows'}.`
         }</div>`;
       } else {
         jobsBox.innerHTML = '';

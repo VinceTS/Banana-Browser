@@ -2,16 +2,19 @@ use adblock::lists::{FilterSet, ParseOptions};
 use adblock::request::Request as AdblockRequest;
 use adblock::Engine;
 use serde::Serialize;
+use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use url::Url;
+#[cfg(target_os = "windows")]
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
+#[cfg(target_os = "windows")]
 use webview2_com::WebResourceRequestedEventHandler;
+#[cfg(target_os = "windows")]
 use windows::core::{Interface, HSTRING, PWSTR};
 
 /// Built-in high-impact EasyList + EasyPrivacy + YouTube + Vietnam ABPVN filter rules.
@@ -181,6 +184,9 @@ pub struct ShieldEngine {
     pub stripped_params: Arc<AtomicU64>,
     pub saved_kb: Arc<AtomicU64>,
     pub rules_loaded: usize,
+    /// Pre-compiled Apple WebKit `WKContentRuleList` JSON generated from Brave's `adblock-rust`
+    /// (`content-blocking` feature) for native zero-overhead C++ network blocking on macOS!
+    pub webkit_content_rules_json: String,
     pub recent_logs: Rc<RefCell<VecDeque<BlockedEntry>>>,
 }
 
@@ -208,8 +214,19 @@ impl ShieldEngine {
         }
 
         let rules_loaded = all_rules.len();
+        let joined_rules = all_rules.join("\n");
+
+        // Compile Apple WebKit `WKContentRuleList` JSON directly via Brave `adblock-rust`
+        let mut cb_filter_set = FilterSet::new(true);
+        cb_filter_set.add_filter_list(joined_rules.clone(), ParseOptions::default());
+        let webkit_content_rules_json = cb_filter_set
+            .into_content_blocking()
+            .ok()
+            .and_then(|(cb_rules, _)| serde_json::to_string(&cb_rules).ok())
+            .unwrap_or_else(|| "[]".to_string());
+
         let mut filter_set = FilterSet::new(false);
-        filter_set.add_filter_list(all_rules.join("\n"), ParseOptions::default());
+        filter_set.add_filter_list(joined_rules, ParseOptions::default());
         let engine = Engine::new_with_filter_set(filter_set);
 
         let mut phishing_domains = HashSet::new();
@@ -227,6 +244,7 @@ impl ShieldEngine {
             stripped_params: Arc::new(AtomicU64::new(0)),
             saved_kb: Arc::new(AtomicU64::new(0)),
             rules_loaded,
+            webkit_content_rules_json,
             recent_logs: Rc::new(RefCell::new(VecDeque::with_capacity(30))),
         }
     }
@@ -243,6 +261,19 @@ impl ShieldEngine {
             rules_loaded: self.rules_loaded,
             recent_logs: self.recent_logs.borrow().iter().cloned().collect(),
         }
+    }
+
+    pub fn record_dom_ad_blocked(&self, kind: &str, host_or_url: &str, saved_kb_est: u64) {
+        if !self.enabled.load(Ordering::Relaxed) {
+            return;
+        }
+        if kind == "TRACKER" {
+            self.blocked_trackers.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.blocked_ads.fetch_add(1, Ordering::Relaxed);
+        }
+        self.saved_kb.fetch_add(saved_kb_est, Ordering::Relaxed);
+        self.push_log(kind, host_or_url);
     }
 
     fn push_log(&self, kind: &str, url_str: &str) {
@@ -424,6 +455,7 @@ impl ShieldEngine {
 
 /// Attaches native WebView2 network-layer request interception (`WebResourceRequested`)
 /// directly to a tab's COM `ICoreWebView2Controller`, plus zero-overhead open media stream sniffing.
+#[cfg(target_os = "windows")]
 pub fn attach_webview2_network_shield<F>(
     controller: &ICoreWebView2Controller,
     shield: Rc<ShieldEngine>,
@@ -524,6 +556,7 @@ pub fn attach_webview2_network_shield<F>(
     }
 }
 
+#[cfg(target_os = "windows")]
 unsafe fn pwstr_to_string_and_free(pw: PWSTR) -> String {
     if pw.is_null() {
         return String::new();
@@ -533,6 +566,70 @@ unsafe fn pwstr_to_string_and_free(pw: PWSTR) -> String {
     let s = String::from_utf16_lossy(slice);
     windows::Win32::System::Com::CoTaskMemFree(Some(pw.0 as *const _));
     s
+}
+
+/// Compiles and attaches Brave's `adblock-rust` rules directly into Apple WebKit's C++ bytecode
+/// Content Blocker (`WKContentRuleListStore` -> `WKUserContentController`) on macOS!
+#[cfg(target_os = "macos")]
+pub fn sync_macos_webkit_shield(wv: &wry::WebView, shield: &ShieldEngine) {
+    use objc2::{
+        msg_send, msg_send_id,
+        rc::Retained,
+        runtime::{AnyClass, AnyObject},
+    };
+    use objc2_foundation::{NSError, NSString};
+    use wry::WebViewExtMacOS;
+
+    let manager = wv.manager();
+    unsafe {
+        if !shield.enabled.load(Ordering::Relaxed) {
+            let _: () = msg_send![&manager, removeAllContentRuleLists];
+            return;
+        }
+        if shield.webkit_content_rules_json.len() <= 4 {
+            return;
+        }
+        let Some(store_cls) = AnyClass::get("WKContentRuleListStore") else {
+            return;
+        };
+        let store: Retained<AnyObject> = msg_send_id![store_cls, defaultStore];
+        let id_ns = NSString::from_str("BananaShieldRulesV070");
+        let json_ns = NSString::from_str(&shield.webkit_content_rules_json);
+        let mgr_clone = manager.clone();
+
+        let handler = block2::RcBlock::new(move |rule_list: *mut AnyObject, _err: *mut NSError| {
+            if !rule_list.is_null() {
+                let _: () = msg_send![&mgr_clone, addContentRuleList: rule_list];
+            }
+        });
+
+        let _: () = msg_send![
+            &store,
+            compileContentRuleListForIdentifier: &*id_ns,
+            encodedContentRuleList: &*json_ns,
+            completionHandler: &*handler
+        ];
+    }
+}
+
+/// Queries the underlying `com.apple.WebKit.WebContent` XPC PID for a live `WKWebView` on macOS
+/// so `memory.rs` tracks Banana Browser's exact XNU `phys_footprint` without counting Safari.
+#[cfg(target_os = "macos")]
+pub fn query_macos_wkwebview_pid(wv: &wry::WebView) -> Option<u32> {
+    use objc2::{msg_send, sel};
+    use wry::WebViewExtMacOS;
+
+    unsafe {
+        let raw_wv = wv.webview();
+        let has_sel: bool = msg_send![&raw_wv, respondsToSelector: sel!(_webProcessIdentifier)];
+        if has_sel {
+            let pid: i32 = msg_send![&raw_wv, _webProcessIdentifier];
+            if pid > 1 {
+                return Some(pid as u32);
+            }
+        }
+    }
+    None
 }
 
 /// HTML Warning Page displayed when `PhishingShield` blocks a malicious/scam domain.
@@ -659,14 +756,25 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
   document.addEventListener('DOMContentLoaded', injectCosmeticShield);
 
   // Non-intrusive YouTube skippable-ad fast-forward helper
+  let lastYtAdReportedAt = 0;
   setInterval(() => {
     if (!location.hostname.includes('youtube.com')) return;
     const skipBtn = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
-    if (skipBtn) skipBtn.click();
+    if (skipBtn) {
+      skipBtn.click();
+      if (window.ipc && Date.now() - lastYtAdReportedAt > 2500) {
+        lastYtAdReportedAt = Date.now();
+        window.ipc.postMessage(JSON.stringify({ type: 'shield_blocked', kind: 'AD', url: 'https://www.youtube.com/pagead/instream-skip', kb: 160 }));
+      }
+    }
     const adShowing = document.querySelector('.ad-showing video');
     if (adShowing && isFinite(adShowing.duration) && adShowing.duration > 0 && adShowing.duration < 120) {
       adShowing.muted = true;
       adShowing.currentTime = adShowing.duration;
+      if (window.ipc && Date.now() - lastYtAdReportedAt > 2500) {
+        lastYtAdReportedAt = Date.now();
+        window.ipc.postMessage(JSON.stringify({ type: 'shield_blocked', kind: 'AD', url: 'https://www.youtube.com/api/stats/ads', kb: 220 }));
+      }
     }
   }, 900);
 
@@ -786,18 +894,20 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
     }
   };
 
-  // Keyboard shortcuts inside content tab (Alt+A bilingual translate, Ctrl+T new tab, Ctrl+W close tab)
+  // Keyboard shortcuts inside content tab (Alt+A / Option+A bilingual translate, Ctrl/Cmd+T new tab, Ctrl/Cmd+W close tab, Ctrl/Cmd+L focus Omnibox)
+  const IS_MAC_TAB = /Mac|iPhone|iPod|iPad/i.test(navigator.platform || navigator.userAgent || '');
   window.addEventListener('keydown', (e) => {
-    if (e.altKey && (e.key === 'a' || e.key === 'A')) {
+    const primaryMod = IS_MAC_TAB ? e.metaKey : e.ctrlKey;
+    if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyA' || e.key === 'a' || e.key === 'A')) {
       e.preventDefault();
       window.__bananaToggleTranslate();
-    } else if (e.ctrlKey && (e.key === 't' || e.key === 'T')) {
+    } else if (primaryMod && (e.code === 'KeyT' || e.key === 't' || e.key === 'T')) {
       e.preventDefault();
       if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'hotkey', action: 'new_tab' }));
-    } else if (e.ctrlKey && (e.key === 'w' || e.key === 'W')) {
+    } else if (primaryMod && (e.code === 'KeyW' || e.key === 'w' || e.key === 'W')) {
       e.preventDefault();
       if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'hotkey', action: 'close_tab' }));
-    } else if (e.ctrlKey && (e.key === 'l' || e.key === 'L')) {
+    } else if (primaryMod && (e.code === 'KeyL' || e.key === 'l' || e.key === 'L')) {
       e.preventDefault();
       if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'hotkey', action: 'focus_url' }));
     }

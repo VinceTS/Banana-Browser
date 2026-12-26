@@ -1,18 +1,24 @@
-use crate::installer::resolve_known_folder;
+use crate::installer::resolve_downloads_dir;
+#[cfg(not(target_os = "windows"))]
+use crate::updater::verify_macos_macho_executable;
+#[cfg(target_os = "windows")]
 use crate::updater::verify_windows_pe_executable;
 use serde::Serialize;
 use std::collections::HashMap;
-use std::env;
+#[cfg(target_os = "windows")]
 use std::ffi::c_void;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use url::Url;
+#[cfg(target_os = "windows")]
 use windows::core::{HSTRING, PCWSTR};
+#[cfg(target_os = "windows")]
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
@@ -20,14 +26,23 @@ use windows::Win32::Networking::WinHttp::{
     WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_CONTENT_RANGE, WINHTTP_QUERY_FLAG_NUMBER,
     WINHTTP_QUERY_STATUS_CODE,
 };
-use windows::Win32::UI::Shell::FOLDERID_Downloads;
 
+#[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(target_os = "windows")]
 const OFFICIAL_YTDLP_RELEASE_URL: &str =
     "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
+#[cfg(target_os = "macos")]
+const OFFICIAL_YTDLP_RELEASE_URL: &str =
+    "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos";
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+const OFFICIAL_YTDLP_RELEASE_URL: &str =
+    "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp";
 
+#[cfg(target_os = "windows")]
 struct WinHttpHandle(*mut c_void);
 
+#[cfg(target_os = "windows")]
 impl Drop for WinHttpHandle {
     fn drop(&mut self) {
         if !self.0.is_null() {
@@ -114,16 +129,18 @@ impl MediaDownloadManager {
     }
 
     pub fn downloads_folder() -> PathBuf {
-        resolve_known_folder(&FOLDERID_Downloads).unwrap_or_else(|| {
-            env::var_os("USERPROFILE")
-                .map(PathBuf::from)
-                .unwrap_or_else(env::temp_dir)
-                .join("Downloads")
-        })
+        resolve_downloads_dir()
     }
 
     pub fn tools_ytdlp_path(&self) -> PathBuf {
-        self.data_dir.join("tools").join("yt-dlp.exe")
+        #[cfg(target_os = "windows")]
+        {
+            self.data_dir.join("tools").join("yt-dlp.exe")
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            self.data_dir.join("tools").join("yt-dlp")
+        }
     }
 
     pub fn locate_ytdlp(&self) -> Option<PathBuf> {
@@ -421,8 +438,8 @@ impl MediaDownloadManager {
         job_id
     }
 
-    /// Downloads official open-source `yt-dlp.exe` from GitHub Releases on explicit user consent
-    /// into `%LOCALAPPDATA%\BananaBrowser\tools\yt-dlp.exe` (PE64 verified).
+    /// Downloads official open-source `yt-dlp` (`yt-dlp.exe` on Windows, `yt-dlp_macos` Universal on macOS)
+    /// from GitHub Releases on explicit user consent and verifies binary integrity.
     pub fn install_external_ytdlp<F>(self: &Arc<Self>, on_done: F)
     where
         F: Fn(Result<(), String>) + Send + 'static,
@@ -432,7 +449,7 @@ impl MediaDownloadManager {
             if let Some(parent) = target.parent() {
                 let _ = fs::create_dir_all(parent);
             }
-            let part = target.with_extension("exe.part");
+            let part = target.with_extension("part");
             let dl_counter = AtomicU64::new(0);
             let tot_counter = AtomicU64::new(0);
             let res = stream_url_to_file(
@@ -445,19 +462,42 @@ impl MediaDownloadManager {
             match res {
                 Ok(_) => {
                     let valid = fs::read(&part)
-                        .map(|b| verify_windows_pe_executable(&b))
+                        .map(|b| {
+                            #[cfg(target_os = "windows")]
+                            {
+                                verify_windows_pe_executable(&b)
+                            }
+                            #[cfg(not(target_os = "windows"))]
+                            {
+                                b.len() >= 1_000_000
+                                    && (verify_macos_macho_executable(&b)
+                                        || b.starts_with(b"#!/")
+                                        || b.starts_with(b"PK\x03\x04"))
+                            }
+                        })
                         .unwrap_or(false);
                     if !valid {
                         let _ = fs::remove_file(&part);
                         on_done(Err(
-                            "Downloaded yt-dlp.exe failed PE/MZ verification.".to_string()
+                            "Downloaded yt-dlp binary failed integrity verification.".to_string(),
                         ));
                         return;
                     }
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = fs::set_permissions(&part, fs::Permissions::from_mode(0o755));
+                    }
                     let _ = fs::remove_file(&target);
                     if let Err(e) = fs::rename(&part, &target) {
-                        on_done(Err(format!("Could not finalize yt-dlp.exe: {e}")));
+                        on_done(Err(format!("Could not finalize yt-dlp binary: {e}")));
                     } else {
+                        #[cfg(target_os = "macos")]
+                        {
+                            let _ = Command::new("xattr")
+                                .args(["-d", "com.apple.quarantine", &target.to_string_lossy()])
+                                .status();
+                        }
                         on_done(Ok(()));
                     }
                 }
@@ -520,30 +560,59 @@ impl MediaDownloadManager {
             let out_template = dl_dir.join("%(title).90s.%(ext)s");
             let out_str = out_template.to_string_lossy().into_owned();
 
-            let has_node = Command::new("where.exe")
-                .arg("node.exe")
-                .stdin(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false);
+            #[cfg(target_os = "windows")]
+            let (has_node, has_ffmpeg, enriched_path) = {
+                let n = Command::new("where.exe")
+                    .arg("node.exe")
+                    .stdin(Stdio::null())
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false);
+                let f = Command::new("where.exe")
+                    .arg("ffmpeg.exe")
+                    .stdin(Stdio::null())
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false);
+                (n, f, None::<String>)
+            };
 
-            let has_ffmpeg = Command::new("where.exe")
-                .arg("ffmpeg.exe")
-                .stdin(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false);
+            #[cfg(not(target_os = "windows"))]
+            let (has_node, has_ffmpeg, enriched_path) = {
+                // macOS GUI .app bundles launched from Finder only inherit `/usr/bin:/bin:/usr/sbin:/sbin`,
+                // so prepend Apple Silicon (`/opt/homebrew/bin`) & Intel (`/usr/local/bin`) Homebrew paths!
+                let cur_path = std::env::var("PATH").unwrap_or_default();
+                let full_path = format!("/opt/homebrew/bin:/usr/local/bin:{cur_path}");
+                let n = Command::new("/usr/bin/which")
+                    .arg("node")
+                    .env("PATH", &full_path)
+                    .stdin(Stdio::null())
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false);
+                let f = Command::new("/usr/bin/which")
+                    .arg("ffmpeg")
+                    .env("PATH", &full_path)
+                    .stdin(Stdio::null())
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false);
+                (n, f, Some(full_path))
+            };
 
             let mut cmd = Command::new(&ytdlp_exe);
-            // CRITICAL ON WINDOWS GUI SUBSYSTEM: explicit Stdio::null() stdin + UTF-8 IO prevents
-            // Python 3.12 / PyInstaller `OSError: [Errno 22] Invalid argument` when no console is attached!
+            // Explicit Stdio::null() stdin + UTF-8 IO prevents PyInstaller Errno 22 when no console is attached
             cmd.stdin(Stdio::null());
             cmd.stdout(Stdio::piped());
             cmd.stderr(Stdio::piped());
             cmd.env("PYTHONIOENCODING", "utf-8");
             cmd.env("PYTHONUTF8", "1");
+            if let Some(ref p) = enriched_path {
+                cmd.env("PATH", p);
+            }
+            #[cfg(target_os = "windows")]
             cmd.creation_flags(CREATE_NO_WINDOW);
 
             cmd.args([
@@ -792,6 +861,7 @@ pub fn classify_open_media_url(raw_url: &str, is_media_ctx: bool) -> Option<(Str
 
 /// Probes whether the remote HTTP/HTTPS server supports `206 Partial Content` byte ranges
 /// and determines exact total file size.
+#[cfg(target_os = "windows")]
 fn probe_range_support(raw_url: &str) -> Result<(bool, u64), String> {
     let parsed = Url::parse(raw_url).map_err(|e| format!("Invalid URL: {e}"))?;
     let host = parsed.host_str().ok_or("Missing URL host")?;
@@ -885,6 +955,7 @@ fn probe_range_support(raw_url: &str) -> Result<(bool, u64), String> {
     }
 }
 
+#[cfg(target_os = "windows")]
 unsafe fn query_winhttp_string_header(h_req: *mut c_void, query_id: u32) -> Option<String> {
     let mut byte_len: u32 = 0;
     let mut idx: u32 = 0;
@@ -908,6 +979,7 @@ unsafe fn query_winhttp_string_header(h_req: *mut c_void, query_id: u32) -> Opti
 }
 
 /// Streams a URL (optionally with a `Range: bytes=start-end` header) directly to a file on disk.
+#[cfg(target_os = "windows")]
 fn stream_url_to_file(
     raw_url: &str,
     byte_range: Option<(u64, u64)>,
@@ -1041,6 +1113,141 @@ fn stream_url_to_file(
         out_file.flush().ok();
         Ok(written_total)
     }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn probe_range_support(raw_url: &str) -> Result<(bool, u64), String> {
+    let output = Command::new("/usr/bin/curl")
+        .args([
+            "-sSL",
+            "--max-time",
+            "15",
+            "-A",
+            "BananaBrowser/0.7 (Macintosh; Apple Mac OS X 14_0) AppleWebKit/605.1.15",
+            "-r",
+            "0-0",
+            "-D",
+            "-",
+            "-o",
+            "/dev/null",
+            raw_url,
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("curl probe failed: {e}"))?;
+
+    let headers_raw = String::from_utf8_lossy(&output.stdout);
+    let mut last_status: u32 = 0;
+    let mut content_range_total: Option<u64> = None;
+    let mut content_length: u64 = 0;
+
+    for line in headers_raw.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("HTTP/") {
+            // New HTTP response block (handles 301/302 redirects cleanly by resetting per hop)
+            if let Some(code_tok) = rest.split_whitespace().nth(1) {
+                if let Ok(code) = code_tok.parse::<u32>() {
+                    last_status = code;
+                    content_range_total = None;
+                    content_length = 0;
+                }
+            }
+        } else {
+            let lower = trimmed.to_ascii_lowercase();
+            if let Some(val) = lower.strip_prefix("content-range:") {
+                if let Some(tot_s) = val.split('/').nth(1) {
+                    if let Ok(tot) = tot_s.trim().parse::<u64>() {
+                        if tot > 0 {
+                            content_range_total = Some(tot);
+                        }
+                    }
+                }
+            } else if let Some(val) = lower.strip_prefix("content-length:") {
+                if let Ok(cl) = val.trim().parse::<u64>() {
+                    content_length = cl;
+                }
+            }
+        }
+    }
+
+    if last_status == 206 {
+        if let Some(total) = content_range_total {
+            return Ok((true, total));
+        }
+    }
+    if (200..300).contains(&last_status) {
+        return Ok((false, content_length));
+    }
+    Err(format!("Server returned HTTP {last_status}"))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn stream_url_to_file(
+    raw_url: &str,
+    byte_range: Option<(u64, u64)>,
+    dest_file: &Path,
+    progress_counter: &AtomicU64,
+    total_out: Option<&AtomicU64>,
+) -> Result<u64, String> {
+    if let Some(tot_atomic) = total_out {
+        if tot_atomic.load(Ordering::Relaxed) == 0 && byte_range.is_none() {
+            if let Ok((_, probed)) = probe_range_support(raw_url) {
+                if probed > 0 {
+                    tot_atomic.store(probed, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    let mut cmd = Command::new("/usr/bin/curl");
+    cmd.args([
+        "-fsSL",
+        "--max-time",
+        "3600",
+        "-A",
+        "BananaBrowser/0.7 (Macintosh; Apple Mac OS X 14_0) AppleWebKit/605.1.15",
+    ]);
+    if let Some((start, end)) = byte_range {
+        cmd.args(["-r", &format!("{start}-{end}")]);
+    }
+    cmd.arg(raw_url);
+    cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed spawning /usr/bin/curl: {e}"))?;
+
+    let mut out_file =
+        File::create(dest_file).map_err(|e| format!("Cannot write destination file: {e}"))?;
+    let mut written_total = 0u64;
+
+    if let Some(mut stdout) = child.stdout.take() {
+        let mut chunk = vec![0u8; 65_536];
+        loop {
+            let read = stdout
+                .read(&mut chunk)
+                .map_err(|e| format!("Network stream read error: {e}"))?;
+            if read == 0 {
+                break;
+            }
+            out_file
+                .write_all(&chunk[..read])
+                .map_err(|e| format!("Disk write error: {e}"))?;
+            written_total += read as u64;
+            progress_counter.fetch_add(read as u64, Ordering::Relaxed);
+        }
+    }
+    out_file.flush().ok();
+
+    let status = child
+        .wait()
+        .map_err(|e| format!("curl process wait error: {e}"))?;
+    if !status.success() {
+        return Err(format!("HTTP stream exited with {status}"));
+    }
+    Ok(written_total)
 }
 
 /// Executes a 4-Thread Parallel Chunked `WinHTTP` Range Download when supported (`>= 512 KB`),

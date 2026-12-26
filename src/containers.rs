@@ -23,6 +23,45 @@ pub struct ContainerProfile {
     /// one standard profile and one ephemeral incognito profile always exist.
     #[serde(default)]
     pub builtin_locked: bool,
+    /// Monotonic data-store generation counter used on macOS (`WKWebsiteDataStore`) to rotate
+    /// into a pristine 128-bit UUID cookie store instantaneously when clearing profile data.
+    #[serde(default)]
+    pub store_nonce: u64,
+}
+
+impl ContainerProfile {
+    /// Derives a deterministic, RFC-4122-compliant 128-bit UUID (`[u8; 16]`) for macOS 14+
+    /// `WKWebsiteDataStore::dataStoreForIdentifier`, guaranteeing hardware-isolated cookie jars per tab.
+    pub fn macos_datastore_uuid(&self) -> [u8; 16] {
+        fn splitmix64(mut x: u64) -> u64 {
+            x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            x ^ (x >> 31)
+        }
+
+        let mut h1: u64 = 0xCBF2_9CE4_8422_2325 ^ self.store_nonce.wrapping_mul(0x9E37_79B9);
+        let mut h2: u64 = 0x8422_2325_CBF2_9CE4 ^ self.store_nonce.rotate_left(17);
+        for &b in b"banana.browser.wkdatastore.v1:" {
+            h1 ^= b as u64;
+            h1 = h1.wrapping_mul(0x0100_0000_01B3);
+        }
+        for &b in self.id.as_bytes() {
+            h1 ^= b as u64;
+            h1 = h1.wrapping_mul(0x0100_0000_01B3);
+            h2 = h2.wrapping_add((b as u64).wrapping_mul(0x517C_C1B7_2722_0A95));
+            h2 = h2.rotate_left(13);
+        }
+        let lo = splitmix64(h1);
+        let hi = splitmix64(h2 ^ lo);
+        let mut out = [0u8; 16];
+        out[..8].copy_from_slice(&lo.to_be_bytes());
+        out[8..].copy_from_slice(&hi.to_be_bytes());
+        // RFC 4122 Version 4 / Variant 1 bits so NSUUID accepts canonical formatting
+        out[6] = (out[6] & 0x0F) | 0x40;
+        out[8] = (out[8] & 0x3F) | 0x80;
+        out
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -51,6 +90,7 @@ impl ContainerManager {
                 icon: String::new(),
                 incognito: false,
                 builtin_locked: true,
+                store_nonce: 0,
             },
             ContainerProfile {
                 id: "shop1".into(),
@@ -61,6 +101,7 @@ impl ContainerManager {
                 icon: String::new(),
                 incognito: false,
                 builtin_locked: false,
+                store_nonce: 0,
             },
             ContainerProfile {
                 id: "shop2".into(),
@@ -71,6 +112,7 @@ impl ContainerManager {
                 icon: String::new(),
                 incognito: false,
                 builtin_locked: false,
+                store_nonce: 0,
             },
             ContainerProfile {
                 id: "work".into(),
@@ -81,6 +123,7 @@ impl ContainerManager {
                 icon: String::new(),
                 incognito: false,
                 builtin_locked: false,
+                store_nonce: 0,
             },
             ContainerProfile {
                 id: "private".into(),
@@ -91,6 +134,7 @@ impl ContainerManager {
                 icon: String::new(),
                 incognito: true,
                 builtin_locked: true,
+                store_nonce: 0,
             },
         ]
     }
@@ -200,6 +244,7 @@ impl ContainerManager {
             icon: String::new(),
             incognito: false,
             builtin_locked: false,
+            store_nonce: 0,
         };
 
         // Insert right before `private` (so Private Incognito always stays last on the right)
@@ -256,13 +301,14 @@ impl ContainerManager {
 
     /// Clears all cookies, localStorage, IndexedDB, and cached logins for `id` while keeping the profile card.
     pub fn clear_profile_data(&mut self, id: &str) -> Result<String, String> {
-        let Some(p) = self.profiles.iter().find(|p| p.id == id) else {
+        let Some(idx) = self.profiles.iter().position(|p| p.id == id) else {
             return Err("Profile not found.".to_string());
         };
-        let label = p.name_en.clone();
-        if p.incognito {
+        let label = self.profiles[idx].name_en.clone();
+        if self.profiles[idx].incognito {
             return Ok(label);
         }
+        self.profiles[idx].store_nonce = self.profiles[idx].store_nonce.wrapping_add(1);
         self.drop_context_and_wipe_dir(id);
         self.save();
         Ok(label)
@@ -393,7 +439,15 @@ pub fn verify_profile_crud_in_temp(temp_root: &Path) {
     assert!(mgr2.delete_profile("personal").is_err());
     assert!(mgr2.delete_profile("private").is_err());
 
-    // 5. Delete custom profile & Shop 2
+    // 5. Verify macOS WKWebsiteDataStore UUID isolation & rotation on clear_profile_data
+    let uuid_personal = mgr2.get_profile("personal").macos_datastore_uuid();
+    let uuid_shop1_before = mgr2.get_profile("shop1").macos_datastore_uuid();
+    assert_ne!(uuid_personal, uuid_shop1_before);
+    assert!(mgr2.clear_profile_data("shop1").is_ok());
+    let uuid_shop1_after = mgr2.get_profile("shop1").macos_datastore_uuid();
+    assert_ne!(uuid_shop1_before, uuid_shop1_after);
+
+    // 6. Delete custom profile & Shop 2
     assert!(mgr2.delete_profile(&created.id).is_ok());
     assert!(mgr2.delete_profile("shop2").is_ok());
     assert_eq!(mgr2.profiles.len(), 4);

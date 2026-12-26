@@ -1,4 +1,4 @@
-# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.6.2`)
+# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.7.0`)
 
 ![Banana Browser Open-Source Rust Engine](docs/media/banana_brand_banner.png)
 
@@ -6,7 +6,23 @@
 
 ---
 
-## `v0.6.2` *(Latest Release — Full Chrome-Style Multi-Account Profile CRUD Manager: Create, Edit, Clear & Delete)*
+## `v0.7.0` *(Latest Release — Official macOS Universal `Apple Silicon + Intel` `.DMG` & Cross-Platform Engine)*
+
+- **Cross-Platform Editions**:
+  - **🍎 `BananaBrowser-macOS-Universal.dmg` *(Recommended for all Macs — Apple Silicon M1/M2/M3/M4 & Intel x86_64)***: Drag-and-drop Retina `Banana Browser.app` disk image powered by Apple's OS-shared `WKWebView` engine (`~3.5 MB` download, maximum MacBook battery life).
+  - **🍎 `BananaBrowser-macOS-AppleSilicon-arm64.dmg` *(Ultra-Light M1/M2/M3/M4 Native Edition)***: Pure `arm64` native build (`~2.7 MB`) for Apple Silicon MacBooks, Mac mini, and Mac Studio.
+  - **🪟 `BananaBrowser-Setup-x64.exe` (`~2.96 MB` — Recommended for Windows 10/11)**: 1-Click Zero-UAC Windows installer (`< 0.25s`), automatically creates **Desktop** and **Start Menu** shortcuts and registers in *Windows Installed Apps*.
+  - **🪟 `BananaBrowser-Portable-x64.exe` (`~2.96 MB`)**: Zero-install standalone Windows executable.
+- **What's New in `v0.7.0` (🇬🇧 English & 🇻🇳 Tiếng Việt)**:
+  1. **Native macOS `WKWebView` Engine + Native Traffic Lights (`🔴 🟡 🟢`) & AppKit Menu Bar**: Integrates native macOS window traffic lights directly into the `38px` Chrome Material tab strip, supports two-finger trackpad Back/Forward swipe gestures, and installs standard AppKit Menu Bar responders (`⌘C`, `⌘V`, `⌘X`, `⌘A`, `⌘Z`, `⌘H`, `⌘Q`) alongside `⌘T`, `⌘W`, `⌘L`, and **`⌥A` (`Option + A`)** inline bilingual translation.
+  2. **Zero-Cost Apple WebKit `WKContentRuleList` C++ Bytecode Adblocking**: Uses Brave `adblock-rust` (`content-blocking`) to compile EasyList + ABPVN + custom filter rules directly into Apple WebKit's native `WKContentRuleListStore` bytecode—delivering built-in ad & tracker blocking on macOS without purchasing paid Mac App Store extensions.
+  3. **Hardware-Isolated Multi-Account Containers on macOS (`WKWebsiteDataStore` UUIDs)**: Assigns each container (`Personal`, `Shop 1`, `Shop 2`, `Work`, plus up to 24 custom profiles) a dedicated RFC-4122 128-bit `WKWebsiteDataStore` identifier on macOS 14+, keeping 5+ seller/creator accounts isolated side-by-side in a single Mac window.
+  4. **Fixes MacBook `WebContent` RAM Bloat (`0-MB` Tab Hibernation + XNU `phys_footprint` Cap)**: Tracks Banana Browser's exact XNU kernel `ri_phys_footprint` + child `WKWebView` XPC processes, invokes Libsystem `malloc_zone_pressure_relief`, and completely tears down idle background `WKWebView` tabs to **`0 MB` RAM** when exceeding your configured RAM Cap—ideal for `8 GB / 16 GB` MacBooks.
+  5. **IDM-Style 4-Thread Turbo Media Downloader on macOS (`yt-dlp_macos` + `4x HTTP 206`)**: Brings 1-click TikTok, YouTube 1080p MP4/Audio, open HLS `.m3u8`, and 4-connection byte-range accelerated downloading natively to macOS (automatically detecting Homebrew `/opt/homebrew/bin/ffmpeg` & `node` and revealing completed files in Finder via `open -R`).
+
+---
+
+## `v0.6.2` *(Full Chrome-Style Multi-Account Profile CRUD Manager: Create, Edit, Clear & Delete)*
 
 - **Editions**:
   - **`BananaBrowser-Setup-x64.exe` (`~2.90 MB` — Recommended)**: 1-Click Zero-UAC Windows installer (`< 0.25s`), automatically creates **Desktop** and **Start Menu** shortcuts and registers in *Windows Installed Apps*.

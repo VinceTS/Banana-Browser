@@ -2,6 +2,15 @@
 
 All notable changes to **Banana Browser** are documented in this file.
 
+## [0.7.0] - 2026-12-26
+
+### Added
+- **Native macOS Universal (`Apple Silicon arm64` + `Intel x86_64`) Support & `.DMG` Packaging (`scripts/package_macos_dmg.sh` + `assets/BananaBrowser.icns`)**: Full cross-platform architecture targeting both Windows (`WebView2`) and macOS (`Apple WKWebView`), shipping Universal `.DMG`, Apple Silicon `.DMG`, and `.app.zip` bundles with 7-layer Retina `.ICNS` (`16px → 1024px`) and deep ad-hoc Apple Silicon codesigning.
+- **Native Apple WebKit `WKContentRuleList` Bytecode Adblocker (`src/shield.rs`)**: Compiles Brave `adblock-rust` (`content-blocking`) filter lists into Apple WebKit's C++ `WKContentRuleListStore` rules attached directly to `WKUserContentController`, paired with YouTube instream ad skipping, `fbclid`/`utm_*` stripping, and anti-phishing protection.
+- **macOS `WKWebsiteDataStore` Multi-Account Cookie Isolation (`src/containers.rs`)**: Deterministic RFC-4122 128-bit UUID per profile (`with_data_store_identifier` on macOS 14+) with instant `store_nonce` rotation & `WKWebsiteDataStore` wipe on profile logout.
+- **XNU `proc_pid_rusage` Memory Telemetry & True `0-MB` WebKit Hibernation (`src/memory.rs`)**: Tracks Banana's exact `ri_phys_footprint` + live `WKWebView` XPC `WebContent` PIDs, invokes Libsystem `malloc_zone_pressure_relief`, applies `PRIO_PROCESS` E-core background QoS, and tears down sleeping `WKWebView` instances to `0 MB`.
+- **macOS 4-Thread Turbo Downloader, `yt-dlp_macos` & Native AppKit UX (`src/downloader.rs`, `src/updater.rs`, `src/main.rs`, `src/ui_html.rs`)**: 4-thread parallel HTTP 206 byte-range downloading over macOS native TLS 1.3, auto-managed `yt-dlp_macos` with `/opt/homebrew/bin` `ffmpeg`/`node` discovery, Finder `open -R` file reveal, Mach-O magic-byte verified 1-second OTA hot-swap, native macOS Traffic Lights (`🔴 🟡 🟢`) inset inside the 38px tab strip, and AppKit Menu Bar accelerators (`⌘C`, `⌘V`, `⌘X`, `⌘A`, `⌘T`, `⌘W`, `⌘L`, `⌥A`, `⌘Q`).
+
 ## [0.6.2] - 2026-12-26
 
 ### Added

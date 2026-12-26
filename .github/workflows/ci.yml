@@ -1,14 +1,19 @@
-name: Rust CI & Windows Native Build
+name: Cross-Platform Rust CI & Release (Windows + macOS)
 
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
-  build-and-test:
-    name: Build & Engine Self-Test (Windows x64)
+  build-windows:
+    name: Build & Self-Test (Windows x64)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -20,19 +25,108 @@ jobs:
       - name: Cache Cargo registry & build artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Run Deterministic 9-Stage Engine Self-Test
+      - name: Run Deterministic 10-Stage Engine Self-Test (Windows)
         run: cargo run -- --self-test
 
-      - name: Build LTO-Optimized Release Executable & 1-Click Setup Installer
+      - name: Build LTO-Optimized Windows Release & 1-Click Setup
         run: |
           cargo build --release
-          Copy-Item target/release/banana-browser.exe target/release/BananaBrowser-Setup-x64.exe
-          Copy-Item target/release/banana-browser.exe target/release/BananaBrowser-Portable-x64.exe
+          New-Item -ItemType Directory -Force -Path dist/windows | Out-Null
+          Copy-Item target/release/banana-browser.exe dist/windows/BananaBrowser-Setup-x64.exe
+          Copy-Item target/release/banana-browser.exe dist/windows/BananaBrowser-Portable-x64.exe
+          Copy-Item target/release/banana-browser.exe dist/windows/BananaBrowser-Windows-x64.exe
 
-      - name: Upload Windows x64 Setup & Portable Artifacts
+      - name: Upload Windows x64 Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: BananaBrowser-Windows-x64
-          path: |
-            target/release/BananaBrowser-Setup-x64.exe
-            target/release/BananaBrowser-Portable-x64.exe
+          path: dist/windows/*
+
+  build-macos:
+    name: Build & Self-Test (macOS Universal Apple Silicon + Intel)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable toolchain (Apple Silicon arm64 + Intel x86_64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Deterministic 10-Stage Engine Self-Test (macOS)
+        run: cargo run -- --self-test
+
+      - name: Build Apple Silicon (arm64) & Intel (x86_64) Release Binaries
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "12.0"
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          mkdir -p dist/macos
+
+          # Create Universal Fat Mach-O Binary (Apple Silicon + Intel)
+          lipo -create \
+            target/aarch64-apple-darwin/release/banana-browser \
+            target/x86_64-apple-darwin/release/banana-browser \
+            -output dist/macos/BananaBrowser-macOS-Universal-bin
+          chmod +x dist/macos/BananaBrowser-macOS-Universal-bin
+          codesign --force --sign - dist/macos/BananaBrowser-macOS-Universal-bin
+          lipo -info dist/macos/BananaBrowser-macOS-Universal-bin
+
+      - name: Package macOS Universal & Apple Silicon .DMG + .app.zip Installers
+        run: |
+          sed -i '' 's/\r$//' scripts/package_macos_dmg.sh
+          chmod +x scripts/package_macos_dmg.sh
+
+          BANANA_ZIP_OUT="dist/macos/BananaBrowser-macOS-Universal.app.zip" \
+            bash scripts/package_macos_dmg.sh \
+            "dist/macos/BananaBrowser-macOS-Universal-bin" \
+            "dist/macos/BananaBrowser-macOS-Universal.dmg"
+
+          bash scripts/package_macos_dmg.sh \
+            "target/aarch64-apple-darwin/release/banana-browser" \
+            "dist/macos/BananaBrowser-macOS-AppleSilicon-arm64.dmg"
+
+          ls -lh dist/macos/
+
+      - name: Upload macOS Universal & Apple Silicon Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: BananaBrowser-macOS-Universal
+          path: dist/macos/*
+
+  publish-release:
+    name: Attach Windows & macOS Installers to GitHub Release
+    needs: [build-windows, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Built Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
+      - name: Create or Update GitHub Release with Windows & macOS Binaries
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" \
+              release-assets/BananaBrowser-Windows-x64/* \
+              release-assets/BananaBrowser-macOS-Universal/* \
+              --clobber
+          else
+            gh release create "${TAG}" \
+              release-assets/BananaBrowser-Windows-x64/* \
+              release-assets/BananaBrowser-macOS-Universal/* \
+              --title "Banana Browser ${TAG} — Cross-Platform Windows & macOS Universal Release" \
+              --notes-file RELEASE_NOTES.md
+          fi
