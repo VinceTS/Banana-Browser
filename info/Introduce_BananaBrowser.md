@@ -59,6 +59,8 @@ Banana Browser takes the exact opposite stance:
 | **Inline Bilingual Translation** | `Alt + A` or 1-click side-by-side paragraph translation | Zero-extension DOM paragraph extractor with inline golden callout rendering | Read foreign technical articles & news seamlessly without losing original phrasing |
 | **1-Click Quick Page Digest** | Instant key-point extraction & reading-time estimator | Offline Rust-IPC DOM content distiller (`window.__bananaExtractDigest`) | Grasp the 6 core takeaways of long articles in under 50 milliseconds |
 | **Privacy & Anti-Phishing Guard** | Automatic URL cleaner & offline scam blocker | Strips `fbclid`, `gclid`, `ttclid`, `utm_*`; sub-millisecond domain + brand-impersonation heuristics | Prevents cross-site link tracking and stops banking/e-wallet phishing pages cold |
+| **Silent WinHTTP OTA Self-Updater** | Non-intrusive GitHub Release notifier & 1-click hot-swap | Native Win32 `WinHTTP` (OS TLS 1.3), PE64 `MZ`/`PE\0\0` signature check, and two-phase temp GC | Zero background update daemons; updates & restarts in 1 second when you choose |
+| **English-Default Persistent UI** | 100% English out of the box + saved `EN / VI` preference | `%LOCALAPPDATA%\BananaBrowser\settings.json` synced across Rust host, WebView shell & warning cards | Seamless international UX with persistent language, RAM cap & container defaults |
 
 ---
 
@@ -188,9 +190,9 @@ Measured on Windows x64 (`rustc 1.94.1`, WebView2 Runtime `159.0`):
 
 ### Open-Source Roadmap
 - [x] `v0.1` — Native Rust + WebView2 Multi-Container Shell, `adblock-rust` `v0.14` COM Network Blocker, Win32 `EmptyWorkingSet` + `EcoQoS`, Hard Gaming RAM Cap, `0% GPU` Audio-Only Mode, Inline Bilingual Translator & Page Digest.
-- [ ] `v0.2` — Automatic background EasyList / EasyPrivacy / regional filter list updater + Custom Per-Container HTTP/SOCKS5 Proxy selector UI.
-- [ ] `v0.3` — Built-in multi-threaded Rust download manager & HLS/MP4 media stream sniffer.
-- [ ] `v0.4` — Cross-platform macOS (`WKWebView`) and Linux (`WebKitGTK`) targets.
+- [x] `v0.2` — Silent `WinHTTP` TLS 1.3 GitHub Releases OTA Self-Updater (with PE64 magic-byte integrity verification, 1-click atomic hot-swap & two-phase GC) + 100% English-Default International Localization & Persistent Settings (`settings.json`).
+- [ ] `v0.3` — Automatic background EasyList / EasyPrivacy filter list updater + Custom Per-Container HTTP/SOCKS5 Proxy selector UI.
+- [ ] `v0.4` — Built-in multi-threaded Rust download manager & cross-platform macOS (`WKWebView`) / Linux (`WebKitGTK`) targets.
 
 ### Author & Contact
 

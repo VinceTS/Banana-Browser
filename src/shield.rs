@@ -531,17 +531,38 @@ unsafe fn pwstr_to_string_and_free(pw: PWSTR) -> String {
 }
 
 /// HTML Warning Page displayed when `PhishingShield` blocks a malicious/scam domain.
-pub fn render_phishing_warning_html(blocked_url: &str) -> String {
+pub fn render_phishing_warning_html(blocked_url: &str, is_en: bool) -> String {
     let safe_url = blocked_url
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;");
+    let (html_lang, title, badge, heading, desc1, desc2, btn_text) = if is_en {
+        (
+            "en",
+            "Banana Shield — Phishing & Scam Protection",
+            "🛡️ BANANA ANTI-PHISHING SHIELD",
+            "Deceptive / Phishing Website Blocked!",
+            "Banana Browser detected that this domain matches known banking, e-wallet, or credential-harvesting phishing signatures:",
+            "To protect your credentials and financial security, this connection was terminated natively in Rust before any malicious scripts could execute.",
+            "← Back to Safety",
+        )
+    } else {
+        (
+            "vi",
+            "Banana Shield — Cảnh báo Lừa Đảo",
+            "🛡️ BANANA ANTI-PHISHING SHIELD (CHỐNG LỪA ĐẢO VN)",
+            "Đã chặn trang web có dấu hiệu giả mạo / lừa đảo!",
+            "Banana Browser phát hiện tên miền này nằm trong danh sách cảnh báo giả mạo ngân hàng, ví điện tử hoặc đánh cắp tài khoản:",
+            "Vì an toàn tài sản và mật khẩu của bạn, kết nối đã được ngắt ngay từ tầng Rust trước khi trang kịp tải mã độc.",
+            "← Quay lại trang an toàn",
+        )
+    };
     format!(
         r#"<!DOCTYPE html>
-<html lang="vi">
+<html lang="{html_lang}">
 <head>
 <meta charset="UTF-8">
-<title>Banana Shield — Cảnh báo Lừa Đảo</title>
+<title>{title}</title>
 <style>
   body {{ margin:0; background:#0D0F13; color:#F3F4F6; font-family:'Segoe UI',system-ui,sans-serif; display:flex; align-items:center; justify-content:center; height:100vh; }}
   .card {{ max-width:600px; background:#151820; border:2px solid #EF4444; border-radius:14px; padding:32px; box-shadow:0 20px 50px rgba(0,0,0,0.6); }}
@@ -554,12 +575,12 @@ pub fn render_phishing_warning_html(blocked_url: &str) -> String {
 </head>
 <body>
   <div class="card">
-    <div class="badge">🛡️ BANANA ANTI-PHISHING SHIELD (CHỐNG LỪA ĐẢO VN)</div>
-    <h1>Đã chặn trang web có dấu hiệu giả mạo / lừa đảo!</h1>
-    <p>Banana Browser phát hiện tên miền này nằm trong danh sách cảnh báo giả mạo ngân hàng, ví điện tử hoặc đánh cắp tài khoản:</p>
+    <div class="badge">{badge}</div>
+    <h1>{heading}</h1>
+    <p>{desc1}</p>
     <div class="url-box">{safe_url}</div>
-    <p>Vì an toàn tài sản và mật khẩu của bạn, kết nối đã được ngắt ngay từ tầng Rust trước khi trang kịp tải mã độc.</p>
-    <button onclick="history.length > 1 ? history.back() : location.href='https://duckduckgo.com'">← Quay lại trang an toàn</button>
+    <p>{desc2}</p>
+    <button onclick="history.length > 1 ? history.back() : location.href='https://duckduckgo.com'">{btn_text}</button>
   </div>
 </body>
 </html>"#
@@ -668,6 +689,7 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
 
   // 3. Picture-in-Picture Always-on-Top Launcher
   window.__bananaTogglePiP = async function() {
+    const isEn = (window.__bananaLang || 'en') !== 'vi';
     try {
       if (document.pictureInPictureElement) {
         await document.exitPictureInPicture();
@@ -679,11 +701,17 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
         target.removeAttribute('disablePictureInPicture');
         await target.requestPictureInPicture();
       } else if (window.ipc) {
-        window.ipc.postMessage(JSON.stringify({ type: 'toast', message: 'Không tìm thấy khung Video nào trên trang này để ghim PiP.' }));
+        window.ipc.postMessage(JSON.stringify({
+          type: 'toast',
+          message: isEn ? 'No HTML5 video found on this page for Picture-in-Picture.' : 'Không tìm thấy khung Video nào trên trang này để ghim PiP.'
+        }));
       }
     } catch (err) {
       if (window.ipc) {
-        window.ipc.postMessage(JSON.stringify({ type: 'toast', message: 'Không thể bật PiP: ' + err.message }));
+        window.ipc.postMessage(JSON.stringify({
+          type: 'toast',
+          message: (isEn ? 'Could not start PiP: ' : 'Không thể bật PiP: ') + err.message
+        }));
       }
     }
   };
@@ -691,12 +719,16 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
   // 4. Bilingual Inline Translator (Alt + A or Toolbar)
   let bilingualEnabled = false;
   window.__bananaToggleTranslate = async function(targetLang) {
-    const lang = targetLang || 'vi';
+    const isEn = (window.__bananaLang || 'en') !== 'vi';
+    const lang = targetLang || (isEn ? 'en' : 'vi');
     if (bilingualEnabled) {
       document.querySelectorAll('.banana-bilingual-trans').forEach(el => el.remove());
       document.querySelectorAll('[data-banana-translated]').forEach(el => el.removeAttribute('data-banana-translated'));
       bilingualEnabled = false;
-      if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'toast', message: 'Đã tắt bản dịch song ngữ.' }));
+      if (window.ipc) window.ipc.postMessage(JSON.stringify({
+        type: 'toast',
+        message: isEn ? 'Inline bilingual translation hidden.' : 'Đã tắt bản dịch song ngữ.'
+      }));
       return;
     }
     bilingualEnabled = true;
@@ -710,11 +742,19 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
 
     if (candidates.length === 0) {
       bilingualEnabled = false;
-      if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'toast', message: 'Không tìm thấy đoạn văn bản ngoại ngữ để dịch.' }));
+      if (window.ipc) window.ipc.postMessage(JSON.stringify({
+        type: 'toast',
+        message: isEn ? 'No readable paragraphs found on this page to translate.' : 'Không tìm thấy đoạn văn bản ngoại ngữ để dịch.'
+      }));
       return;
     }
 
-    if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'toast', message: '🌐 Đang dịch song ngữ ' + candidates.length + ' đoạn chính...' }));
+    if (window.ipc) window.ipc.postMessage(JSON.stringify({
+      type: 'toast',
+      message: isEn
+        ? ('🌐 Translating ' + candidates.length + ' paragraphs inline...')
+        : ('🌐 Đang dịch song ngữ ' + candidates.length + ' đoạn chính...')
+    }));
 
     for (const el of candidates) {
       if (!bilingualEnabled) break;

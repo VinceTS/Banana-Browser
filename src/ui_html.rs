@@ -1,11 +1,8 @@
 /// Embedded zero-blur (0% GPU idle) HTML/CSS/JS shell for Banana Browser.
-/// Renders:
-/// - Row 1 (42px): Brand + Container selector + Isolated Multi-Container Tab Strip + 5s Undo + VI/EN
-/// - Row 2 (44px): Back/Fwd/Reload/Home + Smart URL/Search Bar + Shield/Audio-0%GPU/PiP/Translate/RAM Pills
-/// - Optional Command Deck (224px -> total 310px height, zero HWND overlap): Containers, RAM/Gaming Cap, Shield Logs, Page Digest
-/// - Full-Viewport Canvas when active tab is `banana://newtab` or hibernated (`0 MB` renderer state)
+/// Defaults to 100% English (`en`) out of the box with instant persistent `EN <-> VI` switching,
+/// plus a non-intrusive Silent GitHub Release Update Badge & 1-Click Self-Updater pane.
 pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
-<html lang="vi">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -46,7 +43,7 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
     font-size: 13px;
   }
 
-  /* Row 1: Tab Strip & Multi-Container Selector (42px) */
+  /* Row 1: Tab Strip, Multi-Container Selector & Silent Update Pill (42px) */
   .tab-row {
     height: 42px;
     display: flex;
@@ -216,6 +213,15 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
     border-color: rgba(16, 185, 129, 0.5);
     color: #34D399;
   }
+  .update-ready-pill {
+    background: linear-gradient(180deg, #FFE054 0%, #F5C518 100%);
+    border-color: #F5C518;
+    color: #0B0D11 !important;
+    font-weight: 800;
+  }
+  .update-ready-pill:hover {
+    background: #FFD43B;
+  }
   .undo-pill {
     background: #2A1F0D;
     border-color: var(--banana);
@@ -297,7 +303,7 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
     margin-bottom: 10px;
     gap: 10px;
   }
-  .deck-tabs { display: flex; gap: 6px; }
+  .deck-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
 
   .deck-grid {
     display: grid;
@@ -508,75 +514,81 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
 </style>
 </head>
 <body>
-  <!-- ROW 1: BRAND + CONTAINER SELECTOR + TABS + UNDO + LANG -->
+  <!-- ROW 1: BRAND + CONTAINER SELECTOR + TABS + UPDATE PILL + UNDO + LANG -->
   <div class="tab-row">
-    <div class="brand-pill" onclick="sendCmd({type:'toggle_deck', tab:'ram'})" title="Banana Browser Engine">
+    <div class="brand-pill" onclick="sendCmd({type:'toggle_deck', tab:'updates'})" title="Banana Browser Engine & Software Updates">
       <span>🍌</span>
       <span>BANANA</span>
     </div>
 
-    <button class="container-Cycle-btn" id="container-picker-btn" onclick="sendCmd({type:'toggle_deck', tab:'containers'})" title="Chọn Container cô lập Cookie/Tài khoản cho Tab mới">
+    <button class="container-Cycle-btn" id="container-picker-btn" onclick="sendCmd({type:'toggle_deck', tab:'containers'})" title="Select isolated Multi-Account Container for new tabs">
       <span class="c-dot" id="default-c-dot" style="background:#3B82F6"></span>
-      <span id="default-c-name">👤 Cá nhân</span>
+      <span id="default-c-name">👤 Personal</span>
       <span style="color:var(--text-dim);font-size:10px">▾</span>
     </button>
 
     <div class="tabs-strip" id="tabs-strip"></div>
 
-    <button class="pill-btn" onclick="sendCmd({type:'new_tab'})" id="btn-new-tab" title="Mở Tab mới trong Container đang chọn (Ctrl+T)">+ Tab</button>
+    <button class="pill-btn" onclick="sendCmd({type:'new_tab'})" id="btn-new-tab" title="New Tab in selected Container (Ctrl+T)">+ Tab</button>
+
+    <button class="pill-btn update-ready-pill" id="update-pill" style="display:none" onclick="sendCmd({type:'toggle_deck', tab:'updates'})" title="New Banana Browser release ready!">
+      ⬆️ Update
+    </button>
 
     <button class="pill-btn undo-pill" id="undo-btn" style="display:none" onclick="sendCmd({type:'undo_close_tab'})"></button>
 
-    <button class="pill-btn" onclick="toggleLang()" id="lang-btn" title="Switch Language VI / EN">🇻🇳 VI</button>
+    <button class="pill-btn" onclick="sendCmd({type:'toggle_deck', tab:'updates'})" id="check-upd-icon" title="Software Update Status">🔄</button>
+
+    <button class="pill-btn" onclick="toggleLang()" id="lang-btn" title="Switch Language EN / VI">🇬🇧 EN</button>
   </div>
 
   <!-- ROW 2: NAVIGATION + SMART URL BAR + POWER PILLS -->
   <div class="nav-row">
-    <button class="icon-btn" onclick="sendCmd({type:'nav_back'})" title="Quay lại">←</button>
-    <button class="icon-btn" onclick="sendCmd({type:'nav_forward'})" title="Tiến tới">→</button>
-    <button class="icon-btn" onclick="sendCmd({type:'nav_reload'})" title="Tải lại (F5)">↻</button>
-    <button class="icon-btn" onclick="sendCmd({type:'navigate', url:'banana://newtab'})" title="Trang chủ Tốc độ (0 MB)">🏠</button>
+    <button class="icon-btn" onclick="sendCmd({type:'nav_back'})" title="Back">←</button>
+    <button class="icon-btn" onclick="sendCmd({type:'nav_forward'})" title="Forward">→</button>
+    <button class="icon-btn" onclick="sendCmd({type:'nav_reload'})" title="Reload (F5)">↻</button>
+    <button class="icon-btn" onclick="sendCmd({type:'navigate', url:'banana://newtab'})" title="Speed Dial Home (0 MB)">🏠</button>
 
     <div class="url-wrap">
       <span class="url-container-tag" id="active-c-tag">
         <span class="c-dot" id="active-c-dot" style="background:#3B82F6"></span>
-        <span id="active-c-label">Cá nhân</span>
+        <span id="active-c-label">Personal</span>
       </span>
       <input id="url-input" type="text" spellcheck="false" autocomplete="off"
-        placeholder="Nhập địa chỉ web hoặc từ khóa tìm kiếm (tự động xóa mã theo dõi fbclid/utm)..." />
+        placeholder="Enter URL or search query (auto-strips fbclid/utm tracking params)..." />
     </div>
 
-    <button class="pill-btn active-green" id="shield-pill" onclick="sendCmd({type:'toggle_deck', tab:'shield'})" title="Lá chắn Quảng cáo adblock-rust + Chống lừa đảo VN">
+    <button class="pill-btn active-green" id="shield-pill" onclick="sendCmd({type:'toggle_deck', tab:'shield'})" title="Banana Shield (Native adblock-rust + Anti-Phishing)">
       <span>🛡️</span>
       <span class="mono-num" id="shield-count">0</span>
     </button>
 
-    <button class="pill-btn" id="audio-pill" onclick="sendCmd({type:'toggle_audio_only'})" title="Chế độ Nghe YouTube Tắt Hình (0% GPU Render cho Gamer)">
+    <button class="pill-btn" id="audio-pill" onclick="sendCmd({type:'toggle_audio_only'})" title="Audio-Only Video Mode (0% GPU Paint for Gaming)">
       <span>🎧</span>
       <span id="lbl-audio">0% GPU</span>
     </button>
 
-    <button class="pill-btn" onclick="sendCmd({type:'trigger_pip'})" title="Ghim cửa sổ Video nổi (Picture-in-Picture)">
+    <button class="pill-btn" onclick="sendCmd({type:'trigger_pip'})" title="Float video in Picture-in-Picture">
       <span>📺</span>
       <span>PiP</span>
     </button>
 
-    <button class="pill-btn" onclick="sendCmd({type:'trigger_translate'})" title="Dịch Song Ngữ trực tiếp trên trang (Alt+A)">
+    <button class="pill-btn" onclick="sendCmd({type:'trigger_translate'})" title="Inline Bilingual Paragraph Translation (Alt+A)">
       <span>🌐</span>
-      <span id="lbl-trans">Dịch</span>
+      <span id="lbl-trans">Translate</span>
     </button>
 
-    <button class="pill-btn" onclick="sendCmd({type:'extract_digest'})" title="Tóm tắt nhanh nội dung bài viết / video">
+    <button class="pill-btn" onclick="sendCmd({type:'extract_digest'})" title="Instant Article & Video Key-Point Digest">
       <span>✨</span>
-      <span id="lbl-digest">Tóm tắt</span>
+      <span id="lbl-digest">Digest</span>
     </button>
 
-    <button class="pill-btn" onclick="sendCmd({type:'hibernate_background_tabs'})" title="Đóng băng toàn bộ Tab chạy nền về 0 MB RAM">
+    <button class="pill-btn" onclick="sendCmd({type:'hibernate_background_tabs'})" title="Hibernate background tabs to 0 MB RAM">
       <span>💤</span>
-      <span id="lbl-sleep">Ngủ đông</span>
+      <span id="lbl-sleep">Sleep BG</span>
     </button>
 
-    <button class="pill-btn active-gold" id="ram-pill" onclick="sendCmd({type:'toggle_deck', tab:'ram'})" title="Bộ nhớ vật lý thực tế & Bảng điều khiển Khóa trần RAM">
+    <button class="pill-btn active-gold" id="ram-pill" onclick="sendCmd({type:'toggle_deck', tab:'ram'})" title="Actual Physical RAM & Hard Gaming RAM Limiter">
       <span>⚡</span>
       <span class="mono-num" id="ram-mb">-- MB</span>
     </button>
@@ -586,12 +598,13 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
   <div class="command-deck" id="command-deck">
     <div class="deck-header">
       <div class="deck-tabs">
-        <button class="pill-btn" id="dtab-containers" onclick="switchDeckTab('containers')">🗂️ <span data-i18n="deck_containers">Đa Tài Khoản Cô Lập</span></button>
-        <button class="pill-btn" id="dtab-ram" onclick="switchDeckTab('ram')">⚡ <span data-i18n="deck_ram">Tối Ưu RAM & Gaming Cap</span></button>
+        <button class="pill-btn" id="dtab-containers" onclick="switchDeckTab('containers')">🗂️ <span data-i18n="deck_containers">Isolated Containers</span></button>
+        <button class="pill-btn" id="dtab-ram" onclick="switchDeckTab('ram')">⚡ <span data-i18n="deck_ram">RAM & Gaming Limiter</span></button>
         <button class="pill-btn" id="dtab-shield" onclick="switchDeckTab('shield')">🛡️ <span data-i18n="deck_shield">Banana Shield (Adblock + Anti-Scam)</span></button>
-        <button class="pill-btn" id="dtab-digest" onclick="switchDeckTab('digest')">✨ <span data-i18n="deck_digest">Tóm Tắt Trang Nhanh</span></button>
+        <button class="pill-btn" id="dtab-digest" onclick="switchDeckTab('digest')">✨ <span data-i18n="deck_digest">Instant Page Digest</span></button>
+        <button class="pill-btn" id="dtab-updates" onclick="switchDeckTab('updates')">🔄 <span data-i18n="deck_updates">Software Update</span></button>
       </div>
-      <button class="pill-btn" onclick="sendCmd({type:'close_deck'})">✕ <span data-i18n="close">Đóng</span></button>
+      <button class="pill-btn" onclick="sendCmd({type:'close_deck'})">✕ <span data-i18n="close">Close</span></button>
     </div>
 
     <!-- DECK PANE 1: MULTI-ACCOUNT CONTAINERS -->
@@ -603,32 +616,32 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
     <div id="pane-ram" style="display:none">
       <div class="deck-grid">
         <div class="deck-card">
-          <h4 data-i18n="ram_actual">RAM Thực Tế Toàn Trình Duyệt</h4>
+          <h4 data-i18n="ram_actual">Actual Physical Browser RAM</h4>
           <div class="big-metric" id="deck-total-ram">-- MB</div>
-          <div class="sub-metric" id="deck-rust-ram">Lõi Rust Shell: -- MB · -- tiến trình</div>
+          <div class="sub-metric" id="deck-rust-ram">Rust Native Host: -- MB · -- OS processes</div>
         </div>
         <div class="deck-card">
-          <h4 data-i18n="ram_vs_chrome">So Với Chrome (Cùng Số Tab & Profile)</h4>
+          <h4 data-i18n="ram_vs_chrome">Saved vs Chrome Multi-Profile</h4>
           <div class="big-metric" style="color:var(--emerald)" id="deck-saved-ram">-0 MB</div>
-          <div class="sub-metric" id="deck-chrome-est">Ước tính Chrome: -- MB</div>
+          <div class="sub-metric" id="deck-chrome-est">Equivalent Chrome Multi-Profile: -- MB</div>
         </div>
         <div class="deck-card">
-          <h4 data-i18n="ram_actions">Giải Phóng Bộ Nhớ Tức Thì</h4>
+          <h4 data-i18n="ram_actions">Instant Memory Reclamation</h4>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
-            <button class="pill-btn active-gold" onclick="sendCmd({type:'trim_memory'})">⚡ <span data-i18n="btn_trim">Dọn WorkingSet Ngay</span></button>
-            <button class="pill-btn" onclick="sendCmd({type:'hibernate_background_tabs'})">💤 <span data-i18n="btn_hib_bg">Ngủ Đông Tab Nền</span></button>
+            <button class="pill-btn active-gold" onclick="sendCmd({type:'trim_memory'})">⚡ <span data-i18n="btn_trim">Trim WorkingSet Now</span></button>
+            <button class="pill-btn" onclick="sendCmd({type:'hibernate_background_tabs'})">💤 <span data-i18n="btn_hib_bg">Sleep BG Tabs</span></button>
           </div>
           <div class="sub-metric" style="margin-top:8px">Win32 EmptyWorkingSet + EcoQoS E-Core</div>
         </div>
         <div class="deck-card">
-          <h4 data-i18n="gaming_cap">Khóa Trần RAM Khi Chơi Game / Stream</h4>
+          <h4 data-i18n="gaming_cap">Hard Gaming RAM Cap</h4>
           <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px" id="cap-buttons">
-            <button class="pill-btn" id="cap-off-btn" data-cap="0" onclick="sendCmd({type:'set_ram_cap', mb:0})">Tắt</button>
+            <button class="pill-btn" id="cap-off-btn" data-cap="0" onclick="sendCmd({type:'set_ram_cap', mb:0})">Off</button>
             <button class="pill-btn" data-cap="500" onclick="sendCmd({type:'set_ram_cap', mb:500})">500 MB</button>
             <button class="pill-btn" data-cap="800" onclick="sendCmd({type:'set_ram_cap', mb:800})">800 MB</button>
             <button class="pill-btn" data-cap="1200" onclick="sendCmd({type:'set_ram_cap', mb:1200})">1.2 GB</button>
           </div>
-          <div class="sub-metric" style="margin-top:8px" data-i18n="cap_hint">Tự động ngủ đông tab nền cũ khi vượt ngưỡng</div>
+          <div class="sub-metric" style="margin-top:8px" data-i18n="cap_hint">Auto-hibernates background tabs above limit</div>
         </div>
       </div>
     </div>
@@ -638,17 +651,17 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
       <div style="display:grid;grid-template-columns: 290px 1fr;gap:12px">
         <div class="deck-card">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
-            <span style="font-weight:700" data-i18n="shield_status">Trạng thái Banana Shield</span>
-            <button class="pill-btn active-green" id="btn-toggle-shield" onclick="sendCmd({type:'toggle_shield'})">BẬT</button>
+            <span style="font-weight:700" data-i18n="shield_status">Banana Shield Status</span>
+            <button class="pill-btn active-green" id="btn-toggle-shield" onclick="sendCmd({type:'toggle_shield'})">ENABLED</button>
           </div>
-          <div class="sub-metric" id="shield-summary-line">Luật lọc: -- · Quảng cáo: 0 · Tracker: 0</div>
-          <div class="sub-metric" id="shield-param-line" style="margin-top:4px">Mã theo dõi đã cắt: 0 · Lừa đảo đã chặn: 0</div>
+          <div class="sub-metric" id="shield-summary-line">Rules: -- · Ads Blocked: 0 · Trackers: 0</div>
+          <div class="sub-metric" id="shield-param-line" style="margin-top:4px">Trackers Stripped: 0 · Phishing Blocked: 0</div>
           <div style="margin-top:10px">
-            <button class="pill-btn" id="btn-test-phishing" onclick="sendCmd({type:'navigate', url:'https://vietcombank-verify-login.com/login'})">🧪 Thử chặn Web Lừa Đảo</button>
+            <button class="pill-btn" id="btn-test-phishing" onclick="sendCmd({type:'navigate', url:'https://vietcombank-verify-login.com/login'})">🧪 Test Phishing Blocker</button>
           </div>
         </div>
         <div class="log-list" id="shield-logs">
-          <div style="color:var(--text-dim)">Chưa có request quảng cáo/tracker nào bị chặn trong phiên này. Hãy thử mở VnExpress hoặc YouTube!</div>
+          <div style="color:var(--text-dim)" id="shield-empty-msg">No ad or tracker requests blocked yet in this session. Open YouTube or a news site to watch Banana Shield work live!</div>
         </div>
       </div>
     </div>
@@ -656,8 +669,29 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
     <!-- DECK PANE 4: QUICK PAGE DIGEST -->
     <div id="pane-digest" style="display:none">
       <div class="deck-card" id="digest-box">
-        <h4 id="digest-title">Nhấn nút "✨ Tóm tắt" trên thanh công cụ khi đang mở bài báo hoặc trang web để rút trích ý chính tức thì (0 MB AI Extension).</h4>
+        <h4 id="digest-title">Click "✨ Digest" on the toolbar while reading any article or webpage to extract key bullet points instantly (0 MB AI Extension).</h4>
         <div id="digest-bullets" style="font-size:12px;color:var(--text-main);line-height:1.55"></div>
+      </div>
+    </div>
+
+    <!-- DECK PANE 5: SILENT GITHUB OTA SOFTWARE UPDATE -->
+    <div id="pane-updates" style="display:none">
+      <div class="deck-grid">
+        <div class="deck-card">
+          <h4 data-i18n="upd_current_lbl">Installed Version</h4>
+          <div class="big-metric" id="upd-cur-ver">v0.2.0</div>
+          <div class="sub-metric" data-i18n="upd_channel">Channel: GitHub Open-Source Releases (WinHTTP TLS 1.3)</div>
+        </div>
+        <div class="deck-card" style="grid-column: span 2">
+          <h4 data-i18n="upd_status_lbl">Update Status</h4>
+          <div style="font-weight:700;font-size:14px;color:var(--banana);margin-bottom:6px" id="upd-status-msg">Checking for updates...</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+            <button class="pill-btn active-gold" id="btn-check-upd" onclick="sendCmd({type:'check_updates_now'})">🔄 <span data-i18n="btn_check_now">Check for Updates Now</span></button>
+            <button class="pill-btn update-ready-pill" id="btn-apply-upd" style="display:none" onclick="sendCmd({type:'apply_update'})">⚡ <span data-i18n="btn_install_restart">Install & Restart (1s)</span></button>
+            <button class="pill-btn" onclick="sendCmd({type:'open_releases_page'})">🌐 <span data-i18n="btn_view_gh">View GitHub Releases</span></button>
+            <button class="pill-btn" id="btn-auto-upd" onclick="sendCmd({type:'toggle_auto_update'})">Auto-Check: ON</button>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -670,82 +704,41 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
           <div class="hero-logo">🍌</div>
           <div>
             <h1>Banana Browser <span style="font-size:12px;color:var(--banana);font-family:var(--mono);font-weight:600">RUST NATIVE</span></h1>
-            <p id="hero-sub">Nhân WebView2 Hệ Thống · Chặn Quảng Cáo Brave adblock-rust · Đa Tài Khoản Cô Lập Siêu Nhẹ</p>
+            <p id="hero-sub">OS WebView2 Engine · Native Brave adblock-rust · Multi-Account Zero-Bloat Isolation</p>
           </div>
         </div>
         <div class="pill-btn" onclick="sendCmd({type:'toggle_deck', tab:'containers'})">
-          <span data-i18n="isolated_space">Không gian Tab này:</span>
+          <span data-i18n="isolated_space">Isolated Container:</span>
           <span class="c-dot" id="hero-c-dot" style="background:#3B82F6"></span>
-          <strong id="hero-c-name">Cá nhân</strong>
+          <strong id="hero-c-name">Personal</strong>
         </div>
       </div>
 
       <div class="hero-search">
-        <input id="hero-search-input" type="text" placeholder="Tìm kiếm DuckDuckGo / Google hoặc dán link YouTube, báo chí, Shopee, Zalo..." />
-        <button class="hero-go" onclick="submitHeroSearch()" id="hero-go-btn">Truy cập ngay →</button>
+        <input id="hero-search-input" type="text" placeholder="Search DuckDuckGo / Google or paste any YouTube, news, GitHub, or store URL..." />
+        <button class="hero-go" onclick="submitHeroSearch()" id="hero-go-btn">Launch →</button>
       </div>
 
       <div class="metrics-strip">
         <div class="m-tile">
-          <div class="m-label" data-i18n="tile_ram">RAM Thực Tế Đang Dùng</div>
+          <div class="m-label" data-i18n="tile_ram">Actual Browser RAM</div>
           <div class="m-val" style="color:var(--banana)" id="tile-ram">-- MB</div>
         </div>
         <div class="m-tile">
-          <div class="m-label" data-i18n="tile_saved">RAM Tiết Kiệm So Với Chrome</div>
+          <div class="m-label" data-i18n="tile_saved">RAM Saved vs Chrome</div>
           <div class="m-val" style="color:var(--emerald)" id="tile-saved">-- MB</div>
         </div>
         <div class="m-tile">
-          <div class="m-label" data-i18n="tile_blocked">Quảng Cáo & Tracker Đã Cắt</div>
+          <div class="m-label" data-i18n="tile_blocked">Ads & Trackers Blocked</div>
           <div class="m-val" id="tile-blocked">0</div>
         </div>
         <div class="m-tile">
-          <div class="m-label" data-i18n="tile_containers">Container Cô Lập Sẵn Sàng</div>
+          <div class="m-label" data-i18n="tile_containers">Isolated Containers Ready</div>
           <div class="m-val" id="tile-containers">5 Profiles</div>
         </div>
       </div>
 
-      <div class="speed-grid">
-        <div class="speed-card" onclick="openQuick('https://www.youtube.com')">
-          <div class="speed-top"><span class="speed-icon">▶️</span><span class="speed-tag">GPU Decode · 0 Ads</span></div>
-          <div class="speed-name">YouTube</div>
-          <div class="speed-url">youtube.com</div>
-        </div>
-        <div class="speed-card" onclick="openQuick('https://vnexpress.net')">
-          <div class="speed-top"><span class="speed-icon">📰</span><span class="speed-tag">Test ABPVN Shield</span></div>
-          <div class="speed-name">VnExpress</div>
-          <div class="speed-url">vnexpress.net</div>
-        </div>
-        <div class="speed-card" onclick="openQuick('https://chat.zalo.me')">
-          <div class="speed-top"><span class="speed-icon">💬</span><span class="speed-tag">Đa Nick Cô Lập</span></div>
-          <div class="speed-name">Zalo Web</div>
-          <div class="speed-url">chat.zalo.me</div>
-        </div>
-        <div class="speed-card" onclick="openQuick('https://banhang.shopee.vn')">
-          <div class="speed-top"><span class="speed-icon">🛍️</span><span class="speed-tag">Multi-Shop</span></div>
-          <div class="speed-name">Shopee Kênh Người Bán</div>
-          <div class="speed-url">banhang.shopee.vn</div>
-        </div>
-        <div class="speed-card" onclick="openQuick('https://en.wikipedia.org/wiki/Rust_(programming_language)')">
-          <div class="speed-top"><span class="speed-icon">🌐</span><span class="speed-tag">Thử Alt+A Dịch</span></div>
-          <div class="speed-name">Wikipedia (Test Dịch)</div>
-          <div class="speed-url">en.wikipedia.org</div>
-        </div>
-        <div class="speed-card" onclick="openQuick('https://www.facebook.com')">
-          <div class="speed-top"><span class="speed-icon">📘</span><span class="speed-tag">Xoá mã fbclid</span></div>
-          <div class="speed-name">Facebook</div>
-          <div class="speed-url">facebook.com</div>
-        </div>
-        <div class="speed-card" onclick="openQuick('https://github.com')">
-          <div class="speed-top"><span class="speed-icon">🐙</span><span class="speed-tag">Developer</span></div>
-          <div class="speed-name">GitHub</div>
-          <div class="speed-url">github.com</div>
-        </div>
-        <div class="speed-card" onclick="openQuick('https://vietcombank-verify-login.com/xac-minh')">
-          <div class="speed-top"><span class="speed-icon">🛡️</span><span class="speed-tag" style="color:#FCA5A5">Demo Chống Lừa Đảo</span></div>
-          <div class="speed-name">Thử Cảnh Báo Phishing</div>
-          <div class="speed-url">ChongLuaDao Guard</div>
-        </div>
-      </div>
+      <div class="speed-grid" id="speed-grid"></div>
     </div>
   </div>
 
@@ -753,50 +746,46 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
   <div class="canvas-stage" id="hibernated-stage">
     <div class="sleep-card">
       <div style="font-size:38px;margin-bottom:10px">💤</div>
-      <h2 style="margin:0 0 8px;color:var(--banana)" id="sleep-title">Tab đang ngủ đông (0 MB Renderer RAM)</h2>
+      <h2 style="margin:0 0 8px;color:var(--banana)" id="sleep-title">Tab Hibernated (0 MB Renderer RAM)</h2>
       <p style="color:var(--text-muted);font-size:13px;line-height:1.5;word-break:break-all" id="sleep-url"></p>
-      <p style="color:var(--emerald);font-size:12px;margin-bottom:18px">Toàn bộ bộ nhớ V8/Blink của tab này đã được trả lại 100% cho Windows nhưng phiên đăng nhập Container vẫn được giữ nguyên.</p>
-      <button class="hero-go" onclick="sendCmd({type:'wake_active_tab'})">⚡ Đánh thức Tab này ngay</button>
+      <p style="color:var(--emerald);font-size:12px;margin-bottom:18px" id="sleep-desc">100% of this tab's V8/Blink memory has been returned to Windows while keeping your Container login session intact.</p>
+      <button class="hero-go" id="sleep-wake-btn" onclick="sendCmd({type:'wake_active_tab'})">⚡ Wake This Tab Now</button>
     </div>
   </div>
 
   <div class="toast-bar" id="toast-bar"></div>
 
 <script>
-  let currentLang = 'vi';
+  let currentLang = 'en';
   let currentDeckTab = 'ram';
   let lastState = null;
   let undoTimer = null;
   let undoRemaining = 0;
 
+  const SPEED_CARDS = {
+    en: [
+      { url: 'https://www.youtube.com', icon: '▶️', tag: 'GPU Decode · 0 Ads', name: 'YouTube 4K60', host: 'youtube.com' },
+      { url: 'https://news.ycombinator.com', icon: '📰', tag: 'Tech & Startup', name: 'Hacker News', host: 'news.ycombinator.com' },
+      { url: 'https://github.com/duongbirken2510/Banana-Browser', icon: '🐙', tag: 'MIT Open Source', name: 'Banana GitHub Repo', host: 'github.com' },
+      { url: 'https://en.wikipedia.org/wiki/Rust_(programming_language)', icon: '🌐', tag: 'Try Alt+A Translate', name: 'Wikipedia (Rust)', host: 'en.wikipedia.org' },
+      { url: 'https://www.reddit.com/r/rust/', icon: '🦀', tag: 'Strips utm/trackers', name: 'Reddit r/rust', host: 'reddit.com' },
+      { url: 'https://vnexpress.net', icon: '🛡️', tag: 'Live Adblock Test', name: 'News Portal Test', host: 'vnexpress.net' },
+      { url: 'https://duckduckgo.com', icon: '🔍', tag: 'Private Search', name: 'DuckDuckGo', host: 'duckduckgo.com' },
+      { url: 'https://vietcombank-verify-login.com/auth', icon: '🚨', tag: 'Offline Anti-Scam', name: 'Phishing Shield Demo', host: 'Zero-Latency Guard' }
+    ],
+    vi: [
+      { url: 'https://www.youtube.com', icon: '▶️', tag: 'GPU Decode · 0 Ads', name: 'YouTube 4K60', host: 'youtube.com' },
+      { url: 'https://vnexpress.net', icon: '📰', tag: 'Test ABPVN Shield', name: 'VnExpress', host: 'vnexpress.net' },
+      { url: 'https://chat.zalo.me', icon: '💬', tag: 'Đa Nick Cô Lập', name: 'Zalo Web', host: 'chat.zalo.me' },
+      { url: 'https://banhang.shopee.vn', icon: '🛍️', tag: 'Multi-Shop', name: 'Shopee Kênh Người Bán', host: 'banhang.shopee.vn' },
+      { url: 'https://en.wikipedia.org/wiki/Rust_(programming_language)', icon: '🌐', tag: 'Thử Alt+A Dịch', name: 'Wikipedia (Test Dịch)', host: 'en.wikipedia.org' },
+      { url: 'https://www.facebook.com', icon: '📘', tag: 'Xóa mã fbclid', name: 'Facebook', host: 'facebook.com' },
+      { url: 'https://github.com/duongbirken2510/Banana-Browser', icon: '🐙', tag: 'Mã Nguồn Mở', name: 'Banana GitHub', host: 'github.com' },
+      { url: 'https://vietcombank-verify-login.com/xac-minh', icon: '🚨', tag: 'ChongLuaDao Guard', name: 'Thử Cảnh Báo Phishing', host: 'Chặn < 0.01ms' }
+    ]
+  };
+
   const I18N = {
-    vi: {
-      url_ph: 'Nhập địa chỉ web hoặc từ khóa tìm kiếm (tự động xóa mã theo dõi fbclid/utm)...',
-      trans: 'Dịch',
-      digest: 'Tóm tắt',
-      sleep: 'Ngủ đông',
-      deck_containers: 'Đa Tài Khoản Cô Lập',
-      deck_ram: 'Tối Ưu RAM & Gaming Cap',
-      deck_shield: 'Banana Shield (Adblock + Anti-Scam)',
-      deck_digest: 'Tóm Tắt Trang Nhanh',
-      close: 'Đóng',
-      ram_actual: 'RAM Thực Tế Toàn Trình Duyệt',
-      ram_vs_chrome: 'So Với Chrome (Cùng Số Tab & Profile)',
-      ram_actions: 'Giải Phóng Bộ Nhớ Tức Thì',
-      btn_trim: 'Dọn WorkingSet Ngay',
-      btn_hib_bg: 'Ngủ Đông Tab Nền',
-      gaming_cap: 'Khóa Trần RAM Khi Chơi Game / Stream',
-      cap_hint: 'Tự động ngủ đông tab nền cũ khi vượt ngưỡng',
-      shield_status: 'Trạng thái Banana Shield',
-      isolated_space: 'Không gian Tab này:',
-      hero_sub: 'Nhân WebView2 Hệ Thống · Chặn Quảng Cáo Brave adblock-rust · Đa Tài Khoản Cô Lập Siêu Nhẹ',
-      hero_go: 'Truy cập ngay →',
-      tile_ram: 'RAM Thực Tế Đang Dùng',
-      tile_saved: 'RAM Tiết Kiệm So Với Chrome',
-      tile_blocked: 'Quảng Cáo & Tracker Đã Cắt',
-      tile_containers: 'Container Cô Lập Sẵn Sàng',
-      undo_prefix: '↺ Hoàn tác đóng tab'
-    },
     en: {
       url_ph: 'Enter URL or search query (auto-strips fbclid/utm tracking params)...',
       trans: 'Translate',
@@ -806,6 +795,7 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
       deck_ram: 'RAM & Gaming Limiter',
       deck_shield: 'Banana Shield (Adblock + Anti-Scam)',
       deck_digest: 'Instant Page Digest',
+      deck_updates: 'Software Update',
       close: 'Close',
       ram_actual: 'Actual Physical Browser RAM',
       ram_vs_chrome: 'Saved vs Chrome Multi-Profile',
@@ -822,9 +812,69 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
       tile_saved: 'RAM Saved vs Chrome',
       tile_blocked: 'Ads & Trackers Blocked',
       tile_containers: 'Isolated Containers Ready',
-      undo_prefix: '↺ Undo close tab'
+      undo_prefix: '↺ Undo close tab',
+      upd_current_lbl: 'Installed Version',
+      upd_channel: 'Channel: GitHub Open-Source Releases (WinHTTP TLS 1.3)',
+      upd_status_lbl: 'Update Status',
+      btn_check_now: 'Check for Updates Now',
+      btn_install_restart: 'Install & Restart (1s)',
+      btn_view_gh: 'View GitHub Releases',
+      sleep_desc: "100% of this tab's V8/Blink memory has been returned to Windows while keeping your Container login session intact.",
+      sleep_wake: '⚡ Wake This Tab Now',
+      shield_empty: 'No ad or tracker requests blocked yet in this session. Open YouTube or a news site to watch Banana Shield work live!',
+      digest_hint: 'Click "✨ Digest" on the toolbar while reading any article or webpage to extract key bullet points instantly (0 MB AI Extension).'
+    },
+    vi: {
+      url_ph: 'Nhập địa chỉ web hoặc từ khóa tìm kiếm (tự động xóa mã theo dõi fbclid/utm)...',
+      trans: 'Dịch',
+      digest: 'Tóm tắt',
+      sleep: 'Ngủ đông',
+      deck_containers: 'Đa Tài Khoản Cô Lập',
+      deck_ram: 'Tối Ưu RAM & Gaming Cap',
+      deck_shield: 'Banana Shield (Adblock + Anti-Scam)',
+      deck_digest: 'Tóm Tắt Trang Nhanh',
+      deck_updates: 'Cập Nhật Phần Mềm',
+      close: 'Đóng',
+      ram_actual: 'RAM Thực Tế Toàn Trình Duyệt',
+      ram_vs_chrome: 'So Với Chrome (Cùng Số Tab & Profile)',
+      ram_actions: 'Giải Phóng Bộ Nhớ Tức Thì',
+      btn_trim: 'Dọn WorkingSet Ngay',
+      btn_hib_bg: 'Ngủ Đông Tab Nền',
+      gaming_cap: 'Khóa Trần RAM Khi Chơi Game / Stream',
+      cap_hint: 'Tự động ngủ đông tab nền cũ khi vượt ngưỡng',
+      shield_status: 'Trạng thái Banana Shield',
+      isolated_space: 'Không gian Tab này:',
+      hero_sub: 'Nhân WebView2 Hệ Thống · Chặn Quảng Cáo Brave adblock-rust · Đa Tài Khoản Cô Lập Siêu Nhẹ',
+      hero_go: 'Truy cập ngay →',
+      tile_ram: 'RAM Thực Tế Đang Dùng',
+      tile_saved: 'RAM Tiết Kiệm So Với Chrome',
+      tile_blocked: 'Quảng Cáo & Tracker Đã Cắt',
+      tile_containers: 'Container Cô Lập Sẵn Sàng',
+      undo_prefix: '↺ Hoàn tác đóng tab',
+      upd_current_lbl: 'Phiên Bản Đang Chạy',
+      upd_channel: 'Kênh: GitHub Open-Source Releases (WinHTTP TLS 1.3)',
+      upd_status_lbl: 'Trạng Thái Cập Nhật',
+      btn_check_now: 'Kiểm Tra Bản Mới Ngay',
+      btn_install_restart: 'Cập Nhật & Khởi Động Lại (1s)',
+      btn_view_gh: 'Xem Trang GitHub Releases',
+      sleep_desc: 'Toàn bộ bộ nhớ V8/Blink của tab này đã được trả lại 100% cho Windows nhưng phiên đăng nhập Container vẫn được giữ nguyên.',
+      sleep_wake: '⚡ Đánh thức Tab này ngay',
+      shield_empty: 'Chưa có request quảng cáo/tracker nào bị chặn trong phiên này. Hãy thử mở VnExpress hoặc YouTube!',
+      digest_hint: 'Nhấn nút "✨ Tóm tắt" trên thanh công cụ khi đang mở bài báo hoặc trang web để rút trích ý chính tức thì (0 MB AI Extension).'
     }
   };
+
+  function renderSpeedCards() {
+    const grid = document.getElementById('speed-grid');
+    const list = SPEED_CARDS[currentLang] || SPEED_CARDS.en;
+    grid.innerHTML = list.map(item => `
+      <div class="speed-card" onclick="openQuick('${item.url}')">
+        <div class="speed-top"><span class="speed-icon">${item.icon}</span><span class="speed-tag">${item.tag}</span></div>
+        <div class="speed-name">${item.name}</div>
+        <div class="speed-url">${item.host}</div>
+      </div>
+    `).join('');
+  }
 
   function sendCmd(payload) {
     if (window.ipc) {
@@ -877,23 +927,32 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
   });
 
   function toggleLang() {
-    currentLang = currentLang === 'vi' ? 'en' : 'vi';
-    document.getElementById('lang-btn').textContent = currentLang === 'vi' ? '🇻🇳 VI' : '🇬🇧 EN';
+    const next = currentLang === 'en' ? 'vi' : 'en';
+    currentLang = next;
     applyI18n();
-    if (lastState) window.__bananaApplyState(lastState);
+    sendCmd({ type: 'set_language', lang: next });
   }
 
   function applyI18n() {
-    const dict = I18N[currentLang];
+    const isEn = currentLang === 'en';
+    const dict = I18N[currentLang] || I18N.en;
+    document.documentElement.lang = currentLang;
+    document.getElementById('lang-btn').textContent = isEn ? '🇬🇧 EN' : '🇻🇳 VI';
     document.getElementById('url-input').placeholder = dict.url_ph;
     document.getElementById('lbl-trans').textContent = dict.trans;
     document.getElementById('lbl-digest').textContent = dict.digest;
     document.getElementById('lbl-sleep').textContent = dict.sleep;
     document.getElementById('hero-sub').textContent = dict.hero_sub;
-    const isEn = currentLang === 'en';
     document.getElementById('hero-go-btn').textContent = dict.hero_go;
     document.getElementById('cap-off-btn').textContent = isEn ? 'Off' : 'Tắt';
     document.getElementById('btn-test-phishing').textContent = isEn ? '🧪 Test Phishing Blocker' : '🧪 Thử chặn Web Lừa Đảo';
+    document.getElementById('sleep-desc').textContent = dict.sleep_desc;
+    document.getElementById('sleep-wake-btn').textContent = dict.sleep_wake;
+    const emptyLog = document.getElementById('shield-empty-msg');
+    if (emptyLog) emptyLog.textContent = dict.shield_empty;
+    if (!document.getElementById('digest-bullets').innerHTML.trim()) {
+      document.getElementById('digest-title').textContent = dict.digest_hint;
+    }
     document.getElementById('hero-search-input').placeholder = isEn
       ? 'Search DuckDuckGo / Google or paste any YouTube, news, GitHub, or store URL...'
       : 'Tìm kiếm DuckDuckGo / Google hoặc dán link YouTube, báo chí, Shopee, Zalo...';
@@ -901,11 +960,12 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
       const k = el.getAttribute('data-i18n');
       if (dict[k]) el.textContent = dict[k];
     });
+    renderSpeedCards();
   }
 
   function switchDeckTab(tab) {
     currentDeckTab = tab;
-    ['containers', 'ram', 'shield', 'digest'].forEach(t => {
+    ['containers', 'ram', 'shield', 'digest', 'updates'].forEach(t => {
       document.getElementById('pane-' + t).style.display = (t === tab) ? 'block' : 'none';
       document.getElementById('dtab-' + t).classList.toggle('active-gold', t === tab);
     });
@@ -922,7 +982,7 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
     bar.textContent = msg;
     bar.style.display = 'block';
     clearTimeout(window.__toastTimer);
-    window.__toastTimer = setTimeout(() => { bar.style.display = 'none'; }, 3400);
+    window.__toastTimer = setTimeout(() => { bar.style.display = 'none'; }, 3600);
   };
 
   window.__bananaTriggerUndoCountdown = function() {
@@ -946,13 +1006,17 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
   };
 
   window.__bananaShowDigest = function(digest) {
+    const isEn = currentLang === 'en';
     switchDeckTab('digest');
-    document.getElementById('digest-title').textContent =
-      `📄 ${digest.title} (~${digest.read_minutes} phút đọc · ${digest.word_count} từ)`;
+    document.getElementById('digest-title').textContent = isEn
+      ? `📄 ${digest.title} (~${digest.read_minutes} min read · ${digest.word_count} words)`
+      : `📄 ${digest.title} (~${digest.read_minutes} phút đọc · ${digest.word_count} từ)`;
     const box = document.getElementById('digest-bullets');
     box.innerHTML = '';
     if (!digest.bullets || digest.bullets.length === 0) {
-      box.textContent = 'Trang này ít văn bản hoặc là ứng dụng tương tác.';
+      box.textContent = isEn
+        ? 'This page contains minimal article text or is an interactive web application.'
+        : 'Trang này ít văn bản hoặc là ứng dụng tương tác.';
       return;
     }
     const ul = document.createElement('ul');
@@ -969,6 +1033,11 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
 
   window.__bananaApplyState = function(state) {
     lastState = state;
+    if (state.language && state.language !== currentLang) {
+      currentLang = state.language;
+      applyI18n();
+    }
+    const isEn = currentLang === 'en';
 
     // Deck visibility
     const deck = document.getElementById('command-deck');
@@ -980,7 +1049,7 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
     const defC = state.containers.find(c => c.id === state.default_container_id) || state.containers[0];
     document.getElementById('default-c-dot').style.background = defC.color;
     document.getElementById('default-c-name').textContent =
-      `${defC.icon} ${currentLang === 'vi' ? defC.name_vi : defC.name_en}`;
+      `${defC.icon} ${isEn ? defC.name_en : defC.name_vi}`;
 
     // Render Tab Strip
     const strip = document.getElementById('tabs-strip');
@@ -998,7 +1067,8 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
 
       const title = document.createElement('span');
       title.className = 'tab-title';
-      title.textContent = (t.hibernated ? '💤 ' : (t.audio_only ? '🎧 ' : '')) + (t.title || 'Tab mới');
+      const fallbackTitle = isEn ? 'New Tab' : 'Tab mới';
+      title.textContent = (t.hibernated ? '💤 ' : (t.audio_only ? '🎧 ' : '')) + (t.title || fallbackTitle);
       div.appendChild(title);
 
       if (t.hibernated) {
@@ -1030,11 +1100,9 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
     if (activeTab) {
       const actC = state.containers.find(x => x.id === activeTab.container_id) || defC;
       document.getElementById('active-c-dot').style.background = actC.color;
-      document.getElementById('active-c-label').textContent =
-        currentLang === 'vi' ? actC.name_vi : actC.name_en;
+      document.getElementById('active-c-label').textContent = isEn ? actC.name_en : actC.name_vi;
       document.getElementById('hero-c-dot').style.background = actC.color;
-      document.getElementById('hero-c-name').textContent =
-        `${actC.icon} ${currentLang === 'vi' ? actC.name_vi : actC.name_en}`;
+      document.getElementById('hero-c-name').textContent = `${actC.icon} ${isEn ? actC.name_en : actC.name_vi}`;
 
       const urlInput = document.getElementById('url-input');
       if (document.activeElement !== urlInput) {
@@ -1043,13 +1111,14 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
 
       document.getElementById('audio-pill').classList.toggle('active-gold', !!activeTab.audio_only);
 
-      // Stage visibility
       const isNewTab = activeTab.url === 'banana://newtab' && !activeTab.hibernated;
       const isHib = !!activeTab.hibernated;
       document.getElementById('newtab-stage').classList.toggle('visible', isNewTab);
       document.getElementById('hibernated-stage').classList.toggle('visible', isHib);
       if (isHib) {
-        document.getElementById('sleep-title').textContent = `💤 ${activeTab.title} (0 MB RAM)`;
+        document.getElementById('sleep-title').textContent = isEn
+          ? `💤 ${activeTab.title} (0 MB RAM)`
+          : `💤 ${activeTab.title} (0 MB RAM)`;
         document.getElementById('sleep-url').textContent = activeTab.url;
       }
     }
@@ -1059,7 +1128,6 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
     document.getElementById('shield-count').textContent = totalBlocked;
     document.getElementById('shield-pill').classList.toggle('active-green', state.shield.enabled);
     document.getElementById('tile-blocked').textContent = totalBlocked;
-    const isEn = currentLang === 'en';
     const shieldToggle = document.getElementById('btn-toggle-shield');
     shieldToggle.textContent = state.shield.enabled ? (isEn ? 'ENABLED' : 'BẬT') : (isEn ? 'PAUSED' : 'TẮT');
     shieldToggle.classList.toggle('active-green', state.shield.enabled);
@@ -1097,6 +1165,34 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
       btn.classList.toggle('active-gold', val === mem.gaming_ram_cap_mb);
     });
 
+    // Software Update Badge & Deck Pane
+    if (state.update) {
+      const upd = state.update;
+      const updPill = document.getElementById('update-pill');
+      const applyBtn = document.getElementById('btn-apply-upd');
+      const isAvail = upd.status === 'update_available';
+      updPill.style.display = isAvail ? 'inline-flex' : 'none';
+      if (isAvail) {
+        updPill.textContent = isEn
+          ? `⬆️ Update v${upd.latest_version}`
+          : `⬆️ Bản mới v${upd.latest_version}`;
+      }
+      document.getElementById('upd-cur-ver').textContent = `v${upd.current_version}`;
+      document.getElementById('upd-status-msg').textContent = isEn ? upd.message_en : upd.message_vi;
+      document.getElementById('upd-status-msg').style.color =
+        isAvail ? '#F5C518' : (upd.status === 'up_to_date' ? '#34D399' : '#D1D5DB');
+      applyBtn.style.display = (isAvail && upd.staged_exe_path) ? 'inline-flex' : 'none';
+    }
+
+    const autoBtn = document.getElementById('btn-auto-upd');
+    if (autoBtn) {
+      const on = state.auto_check_updates !== false;
+      autoBtn.textContent = isEn
+        ? `Auto-Check: ${on ? 'ON' : 'OFF'}`
+        : `Tự kiểm tra: ${on ? 'BẬT' : 'TẮT'}`;
+      autoBtn.classList.toggle('active-green', on);
+    }
+
     // Container Cards inside Deck
     const cGrid = document.getElementById('container-cards-grid');
     cGrid.innerHTML = '';
@@ -1105,10 +1201,10 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
       card.className = 'c-card';
       if (c.id === state.default_container_id) card.style.borderColor = c.color;
       card.onclick = () => sendCmd({ type: 'new_tab_in_container', container_id: c.id });
-      const label = currentLang === 'vi' ? c.name_vi : c.name_en;
+      const label = isEn ? c.name_en : c.name_vi;
       const desc = c.incognito
-        ? (currentLang === 'vi' ? 'Không lưu lịch sử & cookie sau khi đóng' : 'Ephemeral session wiped on exit')
-        : (currentLang === 'vi' ? 'Cookie & phiên đăng nhập Zalo/Shopee tách biệt 100%' : '100% isolated cookies & login session');
+        ? (isEn ? 'Ephemeral session wiped on exit' : 'Không lưu lịch sử & cookie sau khi đóng')
+        : (isEn ? '100% isolated cookies & login session' : 'Cookie & phiên đăng nhập tách biệt 100%');
       const ctaLine = isEn ? '+ Open Isolated Tab →' : '+ Mở Tab mới tại đây →';
       card.innerHTML = `
         <div class="c-card-title"><span class="c-dot" style="background:${c.color}"></span><span>${c.icon} ${label}</span></div>
@@ -1118,6 +1214,8 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
       cGrid.appendChild(card);
     });
   };
+
+  renderSpeedCards();
 </script>
 </body>
 </html>

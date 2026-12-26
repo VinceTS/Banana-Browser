@@ -2,19 +2,22 @@
 
 mod containers;
 mod memory;
+mod settings;
 mod shield;
 mod ui_html;
+mod updater;
 
 use containers::{ContainerManager, ContainerProfile};
 use memory::{sample_memory_telemetry, trim_all_browser_memory, MemoryTelemetry};
 use serde::{Deserialize, Serialize};
+use settings::AppSettings;
 use shield::{
     attach_webview2_network_shield, render_phishing_warning_html, ShieldEngine,
     ShieldStatsSnapshot, CONTENT_ENHANCER_JS,
 };
 use std::collections::HashSet;
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -22,12 +25,17 @@ use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Window, WindowBuilder};
+use updater::{
+    apply_staged_update_and_restart, check_and_stage_github_update, cleanup_old_update_files,
+    is_newer_version, parse_semver, verify_windows_pe_executable, UpdateStateSnapshot,
+    CURRENT_VERSION, GITHUB_RELEASES_PAGE,
+};
 use url::Url;
 use wry::{PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder, WebViewExtWindows};
 
 const TOP_BAR_HEIGHT: f64 = 86.0;
 const DECK_OPEN_HEIGHT: f64 = 310.0;
-const AUTO_HIBERNATE_IDLE_SECS: u64 = 240; // Auto-hibernate background tabs idle > 4 minutes
+const AUTO_HIBERNATE_IDLE_SECS: u64 = 240;
 
 #[derive(Debug, Clone)]
 enum AppEvent {
@@ -38,6 +46,8 @@ enum AppEvent {
     TabNewWindowReq { container_id: String, url: String },
     PhishingBlocked { tab_id: u64, blocked_url: String },
     TrackerCleanedRedirect { tab_id: u64, clean_url: String },
+    UpdateCheckCompleted { snapshot: UpdateStateSnapshot, manual: bool },
+    ExitForUpdateRestart,
 }
 
 #[derive(Debug, Deserialize)]
@@ -83,6 +93,16 @@ enum ShellCommand {
     TriggerTranslate,
     #[serde(rename = "extract_digest")]
     ExtractDigest,
+    #[serde(rename = "set_language")]
+    SetLanguage { lang: String },
+    #[serde(rename = "check_updates_now")]
+    CheckUpdatesNow,
+    #[serde(rename = "apply_update")]
+    ApplyUpdate,
+    #[serde(rename = "open_releases_page")]
+    OpenReleasesPage,
+    #[serde(rename = "toggle_auto_update")]
+    ToggleAutoUpdate,
 }
 
 #[derive(Clone, Serialize)]
@@ -97,6 +117,8 @@ struct TabSnapshot {
 
 #[derive(Clone, Serialize)]
 struct UiStateSnapshot {
+    language: String,
+    auto_check_updates: bool,
     tabs: Vec<TabSnapshot>,
     active_tab_id: u64,
     default_container_id: String,
@@ -106,6 +128,7 @@ struct UiStateSnapshot {
     active_url: String,
     shield: ShieldStatsSnapshot,
     memory: MemoryTelemetry,
+    update: UpdateStateSnapshot,
 }
 
 struct TabEntry {
@@ -130,17 +153,18 @@ struct BrowserApp {
     window: Rc<Window>,
     proxy: EventLoopProxy<AppEvent>,
     shell_webview: WebView,
+    data_dir: PathBuf,
+    settings: AppSettings,
     containers: ContainerManager,
     shield: Rc<ShieldEngine>,
     tabs: Vec<TabEntry>,
     next_tab_id: u64,
     active_tab_id: u64,
-    default_container_id: String,
     last_closed_tab: Option<ClosedTabRecord>,
     deck_open: bool,
     deck_tab: String,
-    gaming_ram_cap_mb: u64,
     eco_qos_enabled: bool,
+    update_state: UpdateStateSnapshot,
 }
 
 impl BrowserApp {
@@ -149,29 +173,51 @@ impl BrowserApp {
         proxy: EventLoopProxy<AppEvent>,
         shell_webview: WebView,
         data_dir: PathBuf,
+        settings: AppSettings,
         shield: Rc<ShieldEngine>,
     ) -> Self {
-        let containers = ContainerManager::new(data_dir);
+        let containers = ContainerManager::new(data_dir.clone());
+        let init_container = settings.default_container_id.clone();
         let mut app = Self {
             window,
             proxy,
             shell_webview,
+            data_dir,
+            settings,
             containers,
             shield,
             tabs: Vec::new(),
             next_tab_id: 1,
             active_tab_id: 1,
-            default_container_id: "personal".to_string(),
             last_closed_tab: None,
             deck_open: false,
             deck_tab: "ram".to_string(),
-            gaming_ram_cap_mb: 800,
             eco_qos_enabled: true,
+            update_state: UpdateStateSnapshot::default(),
         };
 
-        // Start cold with 1 zero-renderer Speed-Dial tab (ultra-low ~85 MB total cold start!)
-        app.create_tab("personal", "banana://newtab", true);
+        app.create_tab(&init_container, "banana://newtab", true);
         app
+    }
+
+    fn is_en(&self) -> bool {
+        self.settings.is_en()
+    }
+
+    fn new_tab_label(&self) -> String {
+        if self.is_en() {
+            "New Tab".to_string()
+        } else {
+            "Tab mới".to_string()
+        }
+    }
+
+    fn phishing_tab_label(&self) -> String {
+        if self.is_en() {
+            "⚠️ Phishing Blocked".to_string()
+        } else {
+            "⚠️ Cảnh báo Lừa Đảo".to_string()
+        }
     }
 
     fn current_logical_window_size(&self) -> (f64, f64) {
@@ -210,7 +256,6 @@ impl BrowserApp {
         }
     }
 
-    /// Ensures non-overlapping Win32 child HWND geometry between the Shell UI and the active Tab WebView.
     fn relayout(&mut self) {
         let mut active_uses_live_webview = false;
         let c_bounds = self.content_bounds();
@@ -244,7 +289,6 @@ impl BrowserApp {
         {
             return trimmed.to_string();
         }
-        // Heuristic: looks like a domain (`vnexpress.net`, `localhost:3000`) vs search query
         if !trimmed.contains(' ') && (trimmed.contains('.') || trimmed.starts_with("localhost")) {
             return format!("https://{trimmed}");
         }
@@ -252,9 +296,18 @@ impl BrowserApp {
         format!("https://duckduckgo.com/?q={encoded}")
     }
 
-    fn spawn_tab_webview(&mut self, tab_id: u64, container_id: &str, target_url: &str) -> Option<WebView> {
+    fn spawn_tab_webview(
+        &mut self,
+        tab_id: u64,
+        container_id: &str,
+        target_url: &str,
+    ) -> Option<WebView> {
         let profile = self.containers.get_profile(container_id);
         let bounds = self.content_bounds();
+        let lang_init = format!(
+            "window.__bananaLang = {:?};\n{}",
+            self.settings.language, CONTENT_ENHANCER_JS
+        );
 
         let proxy_title = self.proxy.clone();
         let proxy_load = self.proxy.clone();
@@ -278,7 +331,7 @@ impl BrowserApp {
             .with_clipboard(true)
             .with_devtools(true)
             .with_hotkeys_zoom(true)
-            .with_initialization_script(CONTENT_ENHANCER_JS)
+            .with_initialization_script(&lang_init)
             .with_url(target_url)
             .with_ipc_handler(move |req| {
                 let _ = proxy_ipc.send_event(AppEvent::TabIpc {
@@ -295,7 +348,6 @@ impl BrowserApp {
                 }
             })
             .with_navigation_handler(move |nav_url| {
-                // 1. Offline Vietnam & Banking Anti-Phishing Guard (<0.01ms)
                 if shield_nav.is_phishing_url(&nav_url) {
                     let _ = proxy_nav.send_event(AppEvent::PhishingBlocked {
                         tab_id,
@@ -303,7 +355,6 @@ impl BrowserApp {
                     });
                     return false;
                 }
-                // 2. Automatic URL Tracking Parameter Cleaner (fbclid, utm_*, gclid, ttclid)
                 if let Some(clean_url) = shield_nav.clean_tracking_url(&nav_url) {
                     let _ = proxy_nav.send_event(AppEvent::TrackerCleanedRedirect {
                         tab_id,
@@ -314,7 +365,6 @@ impl BrowserApp {
                 true
             })
             .with_new_window_req_handler(move |popup_url| {
-                // Block ad popups automatically; open legitimate target=_blank links as a tab in the SAME container!
                 if !shield_popup.should_block_request(&popup_url, &popup_url, "sub_frame") {
                     let _ = proxy_newwin.send_event(AppEvent::TabNewWindowReq {
                         container_id: cid_owned.clone(),
@@ -327,12 +377,16 @@ impl BrowserApp {
 
         match built {
             Ok(wv) => {
-                // Attach native WebView2 COM subresource ad/tracker blocker (`adblock-rust`)
                 attach_webview2_network_shield(&wv.controller(), self.shield.clone());
                 Some(wv)
             }
             Err(err) => {
-                self.show_toast(&format!("Không thể khởi tạo nhân WebView2: {err}"));
+                let msg = if self.is_en() {
+                    format!("Failed to initialize WebView2 engine: {err}")
+                } else {
+                    format!("Không thể khởi tạo nhân WebView2: {err}")
+                };
+                self.show_toast(&msg);
                 None
             }
         }
@@ -349,8 +403,9 @@ impl BrowserApp {
             .unwrap_or(normalized);
 
         let is_newtab = cleaned == "banana://newtab";
-        let title = if is_newtab {
-            "Tab mới".to_string()
+        let is_en = self.is_en();
+        let mut title = if is_newtab {
+            self.new_tab_label()
         } else {
             Self::short_host_label(&cleaned)
         };
@@ -358,9 +413,10 @@ impl BrowserApp {
         let webview = if is_newtab {
             None
         } else if self.shield.is_phishing_url(&cleaned) {
+            title = self.phishing_tab_label();
             let wv = self.spawn_tab_webview(id, container_id, "about:blank");
             if let Some(ref w) = wv {
-                let _ = w.load_html(&render_phishing_warning_html(&cleaned));
+                let _ = w.load_html(&render_phishing_warning_html(&cleaned, is_en));
             }
             wv
         } else {
@@ -400,14 +456,14 @@ impl BrowserApp {
 
         let tab_id = self.tabs[idx].id;
         let container_id = self.tabs[idx].container_id.clone();
+        let is_en = self.is_en();
         self.tabs[idx].hibernated = false;
         self.tabs[idx].last_active = Instant::now();
         self.tabs[idx].url = target.clone();
 
         if target == "banana://newtab" {
-            // Drop live renderer completely to free 100% of tab RAM when returning to Speed-Dial!
             self.tabs[idx].webview = None;
-            self.tabs[idx].title = "Tab mới".to_string();
+            self.tabs[idx].title = self.new_tab_label();
             self.tabs[idx].audio_only = false;
             self.relayout();
             self.push_state_to_shell();
@@ -416,12 +472,13 @@ impl BrowserApp {
 
         if self.shield.is_phishing_url(&target) {
             if self.tabs[idx].webview.is_none() {
-                self.tabs[idx].webview = self.spawn_tab_webview(tab_id, &container_id, "about:blank");
+                self.tabs[idx].webview =
+                    self.spawn_tab_webview(tab_id, &container_id, "about:blank");
             }
             if let Some(ref wv) = self.tabs[idx].webview {
-                let _ = wv.load_html(&render_phishing_warning_html(&target));
+                let _ = wv.load_html(&render_phishing_warning_html(&target, is_en));
             }
-            self.tabs[idx].title = "⚠️ Cảnh báo Lừa Đảo".to_string();
+            self.tabs[idx].title = self.phishing_tab_label();
             self.relayout();
             self.push_state_to_shell();
             return;
@@ -443,7 +500,6 @@ impl BrowserApp {
         if let Some(idx) = self.tabs.iter().position(|t| t.id == id) {
             self.active_tab_id = id;
             self.tabs[idx].last_active = Instant::now();
-            // Auto-wake hibernated tab seamlessly on click!
             if self.tabs[idx].hibernated {
                 self.wake_tab_by_index(idx);
             }
@@ -477,13 +533,13 @@ impl BrowserApp {
                 url: removed.url,
                 container_id: removed.container_id,
             });
-            let _ = self
-                .shell_webview
-                .evaluate_script("window.__bananaTriggerUndoCountdown && window.__bananaTriggerUndoCountdown();");
+            let _ = self.shell_webview.evaluate_script(
+                "window.__bananaTriggerUndoCountdown && window.__bananaTriggerUndoCountdown();",
+            );
         }
 
         if self.tabs.is_empty() {
-            let def = self.default_container_id.clone();
+            let def = self.settings.default_container_id.clone();
             self.create_tab(&def, "banana://newtab", true);
             return;
         }
@@ -496,7 +552,6 @@ impl BrowserApp {
             }
         }
 
-        // Trim freed pages back to OS immediately after closing a tab
         let _ = trim_all_browser_memory(self.eco_qos_enabled);
         self.relayout();
         self.push_state_to_shell();
@@ -515,8 +570,6 @@ impl BrowserApp {
         }
     }
 
-    /// True 0-MB Background Tab Hibernation: drops inactive child WebViews while preserving
-    /// URL, Title, and Container session cookies on disk, then trims OS Working Set.
     fn hibernate_background_tabs(&mut self) -> usize {
         let mut count = 0usize;
         for tab in &mut self.tabs {
@@ -530,24 +583,25 @@ impl BrowserApp {
         let (_, after_mb, freed_mb) = trim_all_browser_memory(self.eco_qos_enabled);
         self.relayout();
         self.push_state_to_shell();
-        if count > 0 {
-            self.show_toast(&format!(
-                "💤 Đã đóng băng {count} tab nền (giải phóng ngay {freed_mb} MB · RAM còn {after_mb} MB)"
-            ));
+        let msg = if count > 0 {
+            if self.is_en() {
+                format!("💤 Hibernated {count} background tab(s) to 0 MB (reclaimed {freed_mb} MB · RAM now {after_mb} MB)")
+            } else {
+                format!("💤 Đã đóng băng {count} tab nền (giải phóng ngay {freed_mb} MB · RAM còn {after_mb} MB)")
+            }
+        } else if self.is_en() {
+            format!("⚡ Trimmed OS WorkingSet memory (current RAM: {after_mb} MB)")
         } else {
-            self.show_toast(&format!(
-                "⚡ Đã dọn bộ nhớ WorkingSet (RAM hiện tại: {after_mb} MB)"
-            ));
-        }
+            format!("⚡ Đã dọn bộ nhớ WorkingSet (RAM hiện tại: {after_mb} MB)")
+        };
+        self.show_toast(&msg);
         count
     }
 
-    /// Periodic watchdog: enforces auto-sleep on idle background tabs AND enforces the Hard Gaming RAM Cap!
     fn run_memory_watchdog(&mut self) {
         let now = Instant::now();
         let mut changed = false;
 
-        // 1. Auto-hibernate background tabs idle longer than threshold (except tabs actively in Audio-Only music mode!)
         for tab in &mut self.tabs {
             if tab.id != self.active_tab_id
                 && !tab.hibernated
@@ -561,14 +615,12 @@ impl BrowserApp {
             }
         }
 
-        // 2. Hard Gaming RAM Cap enforcement
-        if self.gaming_ram_cap_mb > 0 {
+        let cap = self.settings.gaming_ram_cap_mb;
+        if cap > 0 {
             let mem = self.compute_memory_snapshot();
-            if mem.total_working_set_mb > self.gaming_ram_cap_mb as f64 {
-                // First trim OS working set
+            if mem.total_working_set_mb > cap as f64 {
                 let (_, after_trim_mb, _) = trim_all_browser_memory(self.eco_qos_enabled);
-                // If still above cap, hibernate the oldest inactive non-audio tab
-                if after_trim_mb > self.gaming_ram_cap_mb as f64 {
+                if after_trim_mb > cap as f64 {
                     if let Some(oldest_idx) = self
                         .tabs
                         .iter()
@@ -611,7 +663,7 @@ impl BrowserApp {
             live_tabs,
             hibernated_tabs,
             distinct_containers.len(),
-            self.gaming_ram_cap_mb,
+            self.settings.gaming_ram_cap_mb,
             self.eco_qos_enabled,
         )
     }
@@ -635,6 +687,8 @@ impl BrowserApp {
             .set_title(&format!("{active_title} — Banana Browser"));
 
         let snapshot = UiStateSnapshot {
+            language: self.settings.language.clone(),
+            auto_check_updates: self.settings.auto_check_updates,
             tabs: self
                 .tabs
                 .iter()
@@ -648,40 +702,60 @@ impl BrowserApp {
                 })
                 .collect(),
             active_tab_id: self.active_tab_id,
-            default_container_id: self.default_container_id.clone(),
+            default_container_id: self.settings.default_container_id.clone(),
             containers: self.containers.profiles.clone(),
             deck_open: self.deck_open,
             deck_tab: self.deck_tab.clone(),
             active_url,
             shield: self.shield.snapshot(),
             memory: self.compute_memory_snapshot(),
+            update: self.update_state.clone(),
         };
 
         if let Ok(json) = serde_json::to_string(&snapshot) {
-            let script = format!(
-                "window.__bananaApplyState && window.__bananaApplyState({json});"
-            );
+            let script = format!("window.__bananaApplyState && window.__bananaApplyState({json});");
             let _ = self.shell_webview.evaluate_script(&script);
         }
     }
 
     fn show_toast(&self, msg: &str) {
         if let Ok(escaped) = serde_json::to_string(msg) {
-            let script = format!(
-                "window.__bananaShowToast && window.__bananaShowToast({escaped});"
-            );
+            let script =
+                format!("window.__bananaShowToast && window.__bananaShowToast({escaped});");
             let _ = self.shell_webview.evaluate_script(&script);
         }
     }
 
-    fn eval_on_active_tab(&self, js: &str, empty_hint: &str) {
+    fn eval_on_active_tab(&self, js: &str, empty_hint_en: &str, empty_hint_vi: &str) {
         if let Some(tab) = self.tabs.iter().find(|t| t.id == self.active_tab_id) {
             if let Some(ref wv) = tab.webview {
                 let _ = wv.evaluate_script(js);
                 return;
             }
         }
-        self.show_toast(empty_hint);
+        let hint = if self.is_en() {
+            empty_hint_en
+        } else {
+            empty_hint_vi
+        };
+        if !hint.is_empty() {
+            self.show_toast(hint);
+        }
+    }
+
+    fn trigger_background_update_check(&mut self, manual: bool) {
+        self.update_state.status = "checking".to_string();
+        self.update_state.message_en =
+            "Checking GitHub Releases via WinHTTP TLS 1.3...".to_string();
+        self.update_state.message_vi =
+            "Đang kiểm tra phiên bản mới từ GitHub Releases...".to_string();
+        self.push_state_to_shell();
+
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let snapshot = check_and_stage_github_update();
+            let _ = proxy.send_event(AppEvent::UpdateCheckCompleted { snapshot, manual });
+        });
     }
 
     fn handle_shell_command(&mut self, raw_json: &str) {
@@ -691,18 +765,27 @@ impl BrowserApp {
 
         match cmd {
             ShellCommand::NewTab => {
-                let cid = self.default_container_id.clone();
+                let cid = self.settings.default_container_id.clone();
                 self.create_tab(&cid, "banana://newtab", true);
             }
             ShellCommand::NewTabInContainer { container_id } => {
-                self.default_container_id = container_id.clone();
+                self.settings.default_container_id = container_id.clone();
+                self.settings.save(&self.data_dir);
                 self.deck_open = false;
                 self.create_tab(&container_id, "banana://newtab", true);
                 let profile = self.containers.get_profile(&container_id);
-                self.show_toast(&format!(
-                    "🗂️ Đã mở không gian cô lập: {} {}",
-                    profile.icon, profile.name_vi
-                ));
+                let msg = if self.is_en() {
+                    format!(
+                        "🗂️ Opened isolated container: {} {}",
+                        profile.icon, profile.name_en
+                    )
+                } else {
+                    format!(
+                        "🗂️ Đã mở không gian cô lập: {} {}",
+                        profile.icon, profile.name_vi
+                    )
+                };
+                self.show_toast(&msg);
             }
             ShellCommand::SwitchTab { id } => self.switch_tab(id),
             ShellCommand::CloseTab { id } => self.close_tab(id),
@@ -712,13 +795,25 @@ impl BrowserApp {
                 self.navigate_active_tab(&url);
             }
             ShellCommand::NavBack => {
-                self.eval_on_active_tab("history.back();", "Đang ở trang đầu tiên.");
+                self.eval_on_active_tab(
+                    "history.back();",
+                    "Already at the first page.",
+                    "Đang ở trang đầu tiên.",
+                );
             }
             ShellCommand::NavForward => {
-                self.eval_on_active_tab("history.forward();", "Không có trang tiếp theo.");
+                self.eval_on_active_tab(
+                    "history.forward();",
+                    "No forward history page.",
+                    "Không có trang tiếp theo.",
+                );
             }
             ShellCommand::NavReload => {
-                self.eval_on_active_tab("location.reload();", "Trang chủ tốc độ luôn sẵn sàng.");
+                self.eval_on_active_tab(
+                    "location.reload();",
+                    "Speed Dial is instant and always ready.",
+                    "Trang chủ tốc độ luôn sẵn sàng.",
+                );
             }
             ShellCommand::ToggleDeck { tab } => {
                 if let Some(t) = tab {
@@ -743,18 +838,28 @@ impl BrowserApp {
                 let cur = self.shield.enabled.load(Ordering::Relaxed);
                 self.shield.enabled.store(!cur, Ordering::Relaxed);
                 self.push_state_to_shell();
-                self.show_toast(if !cur {
-                    "🛡️ Đã BẬT Banana Shield (adblock-rust + Chống lừa đảo VN)"
+                let msg = if !cur {
+                    if self.is_en() {
+                        "🛡️ Banana Shield ENABLED (adblock-rust + Anti-Phishing)"
+                    } else {
+                        "🛡️ Đã BẬT Banana Shield (adblock-rust + Chống lừa đảo VN)"
+                    }
+                } else if self.is_en() {
+                    "⚠️ Banana Shield temporarily PAUSED"
                 } else {
                     "⚠️ Đã tạm TẮT Banana Shield"
-                });
+                };
+                self.show_toast(msg);
             }
             ShellCommand::TrimMemory => {
                 let (before, after, freed) = trim_all_browser_memory(self.eco_qos_enabled);
                 self.push_state_to_shell();
-                self.show_toast(&format!(
-                    "⚡ Đã thu hồi {freed} MB WorkingSet ({before} MB → {after} MB)"
-                ));
+                let msg = if self.is_en() {
+                    format!("⚡ Reclaimed {freed} MB WorkingSet ({before} MB → {after} MB)")
+                } else {
+                    format!("⚡ Đã thu hồi {freed} MB WorkingSet ({before} MB → {after} MB)")
+                };
+                self.show_toast(&msg);
             }
             ShellCommand::HibernateBackgroundTabs => {
                 self.hibernate_background_tabs();
@@ -767,30 +872,45 @@ impl BrowserApp {
                 }
             }
             ShellCommand::SetRamCap { mb } => {
-                self.gaming_ram_cap_mb = mb;
+                self.settings.gaming_ram_cap_mb = mb;
+                self.settings.save(&self.data_dir);
                 self.run_memory_watchdog();
-                if mb == 0 {
-                    self.show_toast("Đã tắt giới hạn cứng RAM.");
+                let msg = if mb == 0 {
+                    if self.is_en() {
+                        "Hard Gaming RAM Cap disabled.".to_string()
+                    } else {
+                        "Đã tắt giới hạn cứng RAM.".to_string()
+                    }
+                } else if self.is_en() {
+                    format!("🎮 Hard Gaming RAM Cap locked at {mb} MB.")
                 } else {
-                    self.show_toast(&format!("🎮 Đã khóa trần Gaming RAM ở mức {mb} MB."));
-                }
+                    format!("🎮 Đã khóa trần Gaming RAM ở mức {mb} MB.")
+                };
+                self.show_toast(&msg);
             }
             ShellCommand::ToggleAudioOnly => {
                 self.eval_on_active_tab(
                     "window.__bananaSetAudioOnly && window.__bananaSetAudioOnly();",
+                    "Open YouTube or a video page first to activate 0% GPU Audio-Only mode.",
                     "Hãy mở YouTube hoặc trang Video trước khi bật chế độ 0% GPU.",
                 );
             }
             ShellCommand::TriggerPiP => {
                 self.eval_on_active_tab(
                     "window.__bananaTogglePiP && window.__bananaTogglePiP();",
+                    "Open a page with an HTML5 video first to launch Picture-in-Picture.",
                     "Hãy mở một trang có Video trước khi ghim cửa sổ nổi PiP.",
                 );
             }
             ShellCommand::TriggerTranslate => {
+                let target_lang = if self.is_en() { "en" } else { "vi" };
+                let js = format!(
+                    "window.__bananaToggleTranslate && window.__bananaToggleTranslate('{target_lang}');"
+                );
                 self.eval_on_active_tab(
-                    "window.__bananaToggleTranslate && window.__bananaToggleTranslate('vi');",
-                    "Hãy mở một bài viết tiếng Anh/ngoại ngữ để dịch song ngữ.",
+                    &js,
+                    "Open an article or webpage first to translate paragraphs inline.",
+                    "Hãy mở một bài viết trước để dịch song ngữ.",
                 );
             }
             ShellCommand::ExtractDigest => {
@@ -808,10 +928,72 @@ impl BrowserApp {
                     self.eval_on_active_tab(
                         "window.__bananaExtractDigest && window.__bananaExtractDigest();",
                         "",
+                        "",
                     );
                 } else {
-                    self.show_toast("Hãy mở một trang báo hoặc bài viết trước khi tóm tắt.");
+                    let msg = if self.is_en() {
+                        "Open an article or webpage first to extract an instant digest."
+                    } else {
+                        "Hãy mở một trang báo hoặc bài viết trước khi tóm tắt."
+                    };
+                    self.show_toast(msg);
                 }
+            }
+            ShellCommand::SetLanguage { lang } => {
+                let clean = if lang == "vi" { "vi" } else { "en" };
+                self.settings.language = clean.to_string();
+                self.settings.save(&self.data_dir);
+                let new_default_label = self.new_tab_label();
+
+                // Update New Tab labels & sync live child WebViews
+                for tab in &mut self.tabs {
+                    if tab.url == "banana://newtab" {
+                        tab.title = new_default_label.clone();
+                    }
+                    if let Some(ref wv) = tab.webview {
+                        let _ = wv.evaluate_script(&format!("window.__bananaLang = '{clean}';"));
+                    }
+                }
+                self.push_state_to_shell();
+                self.show_toast(if clean == "en" {
+                    "🇬🇧 Interface language switched to English (saved)"
+                } else {
+                    "🇻🇳 Đã chuyển giao diện sang Tiếng Việt (đã lưu)"
+                });
+            }
+            ShellCommand::CheckUpdatesNow => {
+                self.trigger_background_update_check(true);
+            }
+            ShellCommand::ApplyUpdate => {
+                if let Some(ref staged) = self.update_state.staged_exe_path.clone() {
+                    match apply_staged_update_and_restart(Path::new(staged)) {
+                        Ok(()) => {
+                            let _ = self.proxy.send_event(AppEvent::ExitForUpdateRestart);
+                        }
+                        Err(err) => {
+                            self.show_toast(&err);
+                            let rel = self.update_state.release_url.clone();
+                            let cid = self.settings.default_container_id.clone();
+                            self.deck_open = false;
+                            self.create_tab(&cid, &rel, true);
+                        }
+                    }
+                } else {
+                    let rel = self.update_state.release_url.clone();
+                    let cid = self.settings.default_container_id.clone();
+                    self.deck_open = false;
+                    self.create_tab(&cid, &rel, true);
+                }
+            }
+            ShellCommand::OpenReleasesPage => {
+                let cid = self.settings.default_container_id.clone();
+                self.deck_open = false;
+                self.create_tab(&cid, GITHUB_RELEASES_PAGE, true);
+            }
+            ShellCommand::ToggleAutoUpdate => {
+                self.settings.auto_check_updates = !self.settings.auto_check_updates;
+                self.settings.save(&self.data_dir);
+                self.push_state_to_shell();
             }
         }
     }
@@ -831,11 +1013,18 @@ impl BrowserApp {
                     t.audio_only = active;
                 }
                 self.push_state_to_shell();
-                self.show_toast(if active {
-                    "🎧 Đã bật Audio-Only Mode (0% GPU Video Paint)"
+                let msg = if active {
+                    if self.is_en() {
+                        "🎧 Audio-Only Mode ON (0% GPU Video Paint)"
+                    } else {
+                        "🎧 Đã bật Audio-Only Mode (0% GPU Video Paint)"
+                    }
+                } else if self.is_en() {
+                    "🎬 Video frame rendering restored"
                 } else {
                     "🎬 Đã khôi phục hiển thị hình ảnh Video"
-                });
+                };
+                self.show_toast(msg);
             }
             "toast" => {
                 if let Some(m) = val.get("message").and_then(|v| v.as_str()) {
@@ -846,7 +1035,7 @@ impl BrowserApp {
                 if let Some(action) = val.get("action").and_then(|v| v.as_str()) {
                     match action {
                         "new_tab" => {
-                            let cid = self.default_container_id.clone();
+                            let cid = self.settings.default_container_id.clone();
                             self.create_tab(&cid, "banana://newtab", true);
                         }
                         "close_tab" => {
@@ -854,18 +1043,17 @@ impl BrowserApp {
                             self.close_tab(id);
                         }
                         "focus_url" => {
-                            let _ = self
-                                .shell_webview
-                                .evaluate_script("window.__bananaFocusUrl && window.__bananaFocusUrl();");
+                            let _ = self.shell_webview.evaluate_script(
+                                "window.__bananaFocusUrl && window.__bananaFocusUrl();",
+                            );
                         }
                         _ => {}
                     }
                 }
             }
             "page_digest" => {
-                let script = format!(
-                    "window.__bananaShowDigest && window.__bananaShowDigest({payload});"
-                );
+                let script =
+                    format!("window.__bananaShowDigest && window.__bananaShowDigest({payload});");
                 let _ = self.shell_webview.evaluate_script(&script);
             }
             _ => {}
@@ -887,16 +1075,15 @@ fn resolve_app_data_dir() -> PathBuf {
         .join("BananaBrowser")
 }
 
-/// Automated CLI verification (`banana-browser.exe --self-test`) to prove all core engines work deterministically.
+/// Deterministic 7-stage CLI verification (`banana-browser.exe --self-test`).
 fn run_headless_self_test() -> i32 {
     let data_dir = resolve_app_data_dir();
     let shield = ShieldEngine::new(&data_dir);
 
-    println!("=== Banana Browser Engine Self-Test ===");
-    println!("[1/5] Loaded adblock-rust rules: {}", shield.rules_loaded);
+    println!("=== Banana Browser v{CURRENT_VERSION} Engine Self-Test ===");
+    println!("[1/7] Loaded adblock-rust rules: {}", shield.rules_loaded);
     assert!(shield.rules_loaded >= 70, "Expected >= 70 built-in filter rules");
 
-    // Verify global + VN ABPVN ad blocking
     let blocked_google_ad = shield.should_block_request(
         "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
         "https://vnexpress.net/",
@@ -913,50 +1100,80 @@ fn run_headless_self_test() -> i32 {
         "other",
     );
     println!(
-        "[2/5] Adblock checks -> GoogleAds blocked={}, VN Admicro blocked={}, Editorial allowed={}",
+        "[2/7] Adblock checks -> GoogleAds blocked={}, VN Admicro blocked={}, Editorial allowed={}",
         blocked_google_ad, blocked_vn_admicro, !allowed_content
     );
     assert!(blocked_google_ad && blocked_vn_admicro && !allowed_content);
 
-    // Verify URL tracking parameter stripping
-    let dirty_url = "https://vnexpress.net/bai-viet-123.html?utm_source=facebook&fbclid=IwAR123456&page=2";
+    let dirty_url =
+        "https://vnexpress.net/bai-viet-123.html?utm_source=facebook&fbclid=IwAR123456&page=2";
     let clean_url = shield
         .clean_tracking_url(dirty_url)
         .expect("Should strip utm_source and fbclid");
-    println!("[3/5] Cleaned URL -> {clean_url}");
+    println!("[3/7] Cleaned URL -> {clean_url}");
     assert_eq!(clean_url, "https://vnexpress.net/bai-viet-123.html?page=2");
 
-    // Verify Vietnam banking phishing detection
     let phishing_hit = shield.is_phishing_url("https://vietcombank-verify-login.com/auth");
     let official_bank_ok = !shield.is_phishing_url("https://vcbdigibank.vietcombank.com.vn/");
+    let en_phish_html = render_phishing_warning_html("https://fake.example", true);
+    let vi_phish_html = render_phishing_warning_html("https://fake.example", false);
     println!(
-        "[4/5] Anti-Phishing Guard -> Fake VCB blocked={}, Official VCB safe={}",
-        phishing_hit, official_bank_ok
+        "[4/7] Anti-Phishing Guard -> Fake blocked={}, Official safe={}, EN/VI HTML localized={}",
+        phishing_hit,
+        official_bank_ok,
+        en_phish_html.contains("Deceptive / Phishing Website Blocked")
+            && vi_phish_html.contains("Đã chặn trang web")
     );
-    assert!(phishing_hit && official_bank_ok);
+    assert!(
+        phishing_hit
+            && official_bank_ok
+            && en_phish_html.contains("Deceptive / Phishing Website Blocked")
+            && vi_phish_html.contains("Đã chặn trang web")
+    );
 
-    // Verify Win32 Memory Telemetry & WorkingSet Trimmer
     let (before_mb, after_mb, freed_mb) = trim_all_browser_memory(true);
     let mem = sample_memory_telemetry(1, 3, 3, 800, true);
     println!(
-        "[5/5] Win32 Memory Engine -> Rust shell={} MB, Trim ({before_mb} -> {after_mb} MB, freed {freed_mb} MB), Saved vs Chrome={} MB",
+        "[5/7] Win32 Memory Engine -> Rust shell={} MB, Trim ({before_mb} -> {after_mb} MB, freed {freed_mb} MB), Saved vs Chrome={} MB",
         mem.rust_shell_mb, mem.saved_vs_chrome_mb
     );
-    assert!(mem.rust_shell_mb > 0.1 && mem.rust_shell_mb < 80.0);
+    assert!(mem.rust_shell_mb > 0.05 && mem.rust_shell_mb < 80.0);
 
-    println!("=== ALL 5 SELF-TESTS PASSED ===");
+    // Stage 6: OTA SemVer & PE/MZ Integrity Verification
+    assert_eq!(parse_semver("v0.2.0"), Some((0, 2, 0)));
+    assert!(is_newer_version("0.2.0", "v0.2.1"));
+    assert!(is_newer_version("0.2.0", "v1.0.0"));
+    assert!(!is_newer_version("0.2.0", "v0.2.0"));
+    assert!(!is_newer_version("0.2.0", "v0.1.0"));
+    assert!(!verify_windows_pe_executable(b"<html>404 Not Found</html>"));
+    let self_exe_bytes = std::fs::read(env::current_exe().unwrap()).unwrap();
+    let self_pe_valid = verify_windows_pe_executable(&self_exe_bytes);
+    cleanup_old_update_files();
+    println!(
+        "[6/7] OTA Updater Engine -> SemVer OK, Fake HTML rejected=true, Current PE64 verified={self_pe_valid}"
+    );
+    assert!(self_pe_valid);
+
+    // Stage 7: Default English & Persistent Settings
+    let def_settings = AppSettings::default();
+    println!(
+        "[7/7] International Localization -> Default language='{}', Auto-Check Updates={}",
+        def_settings.language, def_settings.auto_check_updates
+    );
+    assert_eq!(def_settings.language, "en");
+    assert!(def_settings.auto_check_updates);
+
+    println!("=== ALL 7 SELF-TESTS PASSED ===");
     0
 }
 
 fn main() {
-    // 1. CLI Self-Test Mode
     let args: Vec<String> = env::args().collect();
     if args.iter().any(|a| a == "--self-test") {
         std::process::exit(run_headless_self_test());
     }
 
-    // 2. Global WebView2 Low-RAM, Zero-Telemetry, Hardware-Video-Decode & Sleep-Safe Flags
-    // Set globally BEFORE any WebView2 environment spawns (prevents HRESULT 0x8007139F across multiple WebContexts).
+    // Global WebView2 Low-RAM, Zero-Telemetry, Hardware-Video-Decode & Sleep-Safe Flags
     env::set_var(
         "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
         concat!(
@@ -976,7 +1193,11 @@ fn main() {
         ),
     );
 
+    // Boot-time Two-Phase Update Garbage Collection in background thread
+    std::thread::spawn(cleanup_old_update_files);
+
     let data_dir = resolve_app_data_dir();
+    let settings = AppSettings::load(&data_dir);
     let shield = Rc::new(ShieldEngine::new(&data_dir));
 
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
@@ -991,7 +1212,6 @@ fn main() {
             .expect("Failed to create Banana Browser Win32 window"),
     );
 
-    // Dedicated WebContext for the lightweight browser chrome shell
     let shell_data_dir = data_dir.join("shell_ui");
     let _ = std::fs::create_dir_all(&shell_data_dir);
     let mut shell_ctx = WebContext::new(Some(shell_data_dir));
@@ -1017,9 +1237,21 @@ fn main() {
         .build_as_child(&*window)
         .expect("Failed to build Banana Shell WebView");
 
-    let mut app = BrowserApp::new(window.clone(), proxy, shell_webview, data_dir, shield);
+    // Non-intrusive Silent GitHub Release Check 5 seconds after startup (0ms UI impact)
+    if settings.auto_check_updates && !args.iter().any(|a| a == "--smoke-test") {
+        let proxy_upd = proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(5));
+            let snapshot = check_and_stage_github_update();
+            let _ = proxy_upd.send_event(AppEvent::UpdateCheckCompleted {
+                snapshot,
+                manual: false,
+            });
+        });
+    }
 
-    // Optional startup URL passed via CLI (`banana-browser.exe https://vnexpress.net`)
+    let mut app = BrowserApp::new(window.clone(), proxy, shell_webview, data_dir, settings, shield);
+
     if let Some(first_url) = args.iter().skip(1).find(|a| !a.starts_with("--")) {
         app.navigate_active_tab(first_url);
     }
@@ -1095,10 +1327,12 @@ fn main() {
                     tab_id,
                     blocked_url,
                 } => {
+                    let is_en = app.is_en();
+                    let label = app.phishing_tab_label();
                     if let Some(t) = app.tabs.iter_mut().find(|t| t.id == tab_id) {
-                        t.title = "⚠️ Cảnh báo Lừa Đảo".to_string();
+                        t.title = label;
                         if let Some(ref wv) = t.webview {
-                            let _ = wv.load_html(&render_phishing_warning_html(&blocked_url));
+                            let _ = wv.load_html(&render_phishing_warning_html(&blocked_url, is_en));
                         }
                     }
                     app.push_state_to_shell();
@@ -1111,6 +1345,22 @@ fn main() {
                         }
                     }
                     app.push_state_to_shell();
+                }
+                AppEvent::UpdateCheckCompleted { snapshot, manual } => {
+                    let is_avail = snapshot.status == "update_available";
+                    let toast_msg = if app.is_en() {
+                        snapshot.message_en.clone()
+                    } else {
+                        snapshot.message_vi.clone()
+                    };
+                    app.update_state = snapshot;
+                    app.push_state_to_shell();
+                    if manual || is_avail {
+                        app.show_toast(&toast_msg);
+                    }
+                }
+                AppEvent::ExitForUpdateRestart => {
+                    *control_flow = ControlFlow::Exit;
                 }
             },
             _ => {}

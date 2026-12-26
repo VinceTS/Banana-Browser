@@ -1,0 +1,75 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AppSettings {
+    /// UI language: `"en"` (default for international open-source release) or `"vi"`.
+    #[serde(default = "default_lang")]
+    pub language: String,
+    /// Hard Gaming RAM Cap in MB (0 = disabled).
+    #[serde(default = "default_ram_cap")]
+    pub gaming_ram_cap_mb: u64,
+    /// Default isolated container ID for new tabs.
+    #[serde(default = "default_container")]
+    pub default_container_id: String,
+    /// Automatically check GitHub Releases silently 5s after startup.
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+}
+
+fn default_lang() -> String {
+    "en".to_string()
+}
+
+fn default_ram_cap() -> u64 {
+    800
+}
+
+fn default_container() -> String {
+    "personal".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            language: default_lang(),
+            gaming_ram_cap_mb: default_ram_cap(),
+            default_container_id: default_container(),
+            auto_check_updates: true,
+        }
+    }
+}
+
+impl AppSettings {
+    pub fn load(data_dir: &PathBuf) -> Self {
+        let path = data_dir.join("settings.json");
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(mut parsed) = serde_json::from_str::<AppSettings>(&raw) {
+                if parsed.language != "en" && parsed.language != "vi" {
+                    parsed.language = "en".to_string();
+                }
+                return parsed;
+            }
+        }
+        let defaults = Self::default();
+        defaults.save(data_dir);
+        defaults
+    }
+
+    pub fn save(&self, data_dir: &PathBuf) {
+        let _ = fs::create_dir_all(data_dir);
+        let path = data_dir.join("settings.json");
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            let _ = fs::write(path, json);
+        }
+    }
+
+    pub fn is_en(&self) -> bool {
+        self.language != "vi"
+    }
+}
