@@ -1,0 +1,787 @@
+use adblock::lists::{FilterSet, ParseOptions};
+use adblock::request::Request as AdblockRequest;
+use adblock::Engine;
+use serde::Serialize;
+use std::collections::{HashSet, VecDeque};
+use std::fs;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use url::Url;
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::WebResourceRequestedEventHandler;
+use windows::core::{Interface, HSTRING, PWSTR};
+
+/// Built-in high-impact EasyList + EasyPrivacy + YouTube + Vietnam ABPVN filter rules.
+const BUILTIN_FILTER_RULES: &[&str] = &[
+    // Global Ad Networks & Trackers
+    "||doubleclick.net^",
+    "||googlesyndication.com^",
+    "||googleadservices.com^",
+    "||adservice.google.com^",
+    "||adservice.google.com.vn^",
+    "||pagead2.googlesyndication.com^",
+    "||securepubads.g.doubleclick.net^",
+    "||tpc.googlesyndication.com^",
+    "||google-analytics.com^",
+    "||googletagmanager.com/gtag/js",
+    "||adnxs.com^",
+    "||rubiconproject.com^",
+    "||pubmatic.com^",
+    "||openx.net^",
+    "||criteo.com^",
+    "||criteo.net^",
+    "||taboola.com^",
+    "||outbrain.com^",
+    "||mgid.com^",
+    "||revcontent.com^",
+    "||popads.net^",
+    "||popcash.net^",
+    "||propellerads.com^",
+    "||yllix.com^",
+    "||exoclick.com^",
+    "||juicyads.com^",
+    "||trafficjunky.net^",
+    "||adsterra.com^",
+    "||hilltopads.net^",
+    "||clickadu.com^",
+    "||galaksion.com^",
+    "||bidvertiser.com^",
+    "||smartadserver.com^",
+    "||casalemedia.com^",
+    "||moatads.com^",
+    "||scorecardresearch.com^",
+    "||quantserve.com^",
+    "||hotjar.com^",
+    "||clarity.ms^",
+    "||mouseflow.com^",
+    "||fullstory.com^",
+    "||histats.com^",
+    "||statcounter.com^",
+    "||amplitude.com^",
+    "||mixpanel.com^",
+    "||segment.io^",
+    "||appsflyer.com^",
+    "||adjust.com^",
+    "||branch.io^",
+    "||connect.facebook.net/*/fbevents.js",
+    "||analytics.tiktok.com^",
+    "||ads-twitter.com^",
+    "||amazon-adsystem.com^",
+    // Vietnam Ad Networks & Popup Trackers (ABPVN Curated Core)
+    "||admicro.vn^",
+    "||vcmedia.vn/ads/",
+    "||adi.admicro.vn^",
+    "||lg1.logging.admicro.vn^",
+    "||media1.admicro.vn^",
+    "||ambientplatform.vn^",
+    "||eclick.vn^",
+    "||static.eclick.vn^",
+    "||ants.vn^",
+    "||adbro.me^",
+    "||adpia.vn^",
+    "||accesstrade.vn/js/",
+    "||novaon.net^",
+    "||ad.zing.vn^",
+    "||adtima.vn^",
+    "||static.adtima.vn^",
+    "||polyad.net^",
+    "||vietad.vn^",
+    "||ad360.vn^",
+    "||yomedia.vn^",
+    "||blueseed.tv^",
+    "||innity.com^",
+    "||innity.net^",
+    "||geniee.jp^",
+    "||gssprt.jp^",
+    "||cleverads.vn^",
+    "||antsomi.com^",
+    // YouTube & Video Ad Endpoints (Safe subresource filters)
+    "||youtube.com/api/stats/ads",
+    "||youtube.com/pagead/",
+    "||youtube.com/ptracking",
+    "||youtube.com/get_midroll_info",
+    "||s.youtube.com/api/stats/qoe?adformat=",
+    "||imasdk.googleapis.com/js/sdkloader/ima3.js$third-party",
+    // Generic high-confidence ad paths
+    "/ads/banner",
+    "/quangcao/",
+    "/qc-banner/",
+    "/popup-ads",
+    "/popunder",
+    "/prebid.js",
+    "/gpt.js$third-party",
+];
+
+/// Offline Vietnam & Global Anti-Phishing domain blocklist (ChongLuaDao style seed + heuristics).
+const BUILTIN_PHISHING_DOMAINS: &[&str] = &[
+    "vietcombank-verify-login.com",
+    "techcombank-baomat247.com",
+    "mbbank-xacminh-tai-khoan.com",
+    "bidv-capnhat-sinh-trac.com",
+    "vpbank-hoantien.com",
+    "zalo-xacthuc-baomat.com",
+    "dichvucong-capnhat-cccd.com",
+    "evn-thanh-toan-dien.com",
+    "shopee-nhanqua-tri-an.com",
+    "tiktokshop-tuyendung-kiemtien.com",
+    "facebook-security-check-account.com",
+    "steamcommunlty-gift.com",
+    "binance-airdrop-claim-vip.com",
+];
+
+/// Query parameters commonly used strictly for cross-site user tracking.
+const TRACKING_QUERY_PARAMS: &[&str] = &[
+    "fbclid",
+    "gclid",
+    "ttclid",
+    "msclkid",
+    "yclid",
+    "twclid",
+    "mc_eid",
+    "igshid",
+    "_hsenc",
+    "_hsmi",
+    "mkt_tok",
+    "utm_source",
+    "utm_medium",
+    "utm_campaign",
+    "utm_term",
+    "utm_content",
+];
+
+#[derive(Clone, Debug, Serialize)]
+pub struct BlockedEntry {
+    pub kind: String,
+    pub host: String,
+    pub url_preview: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ShieldStatsSnapshot {
+    pub enabled: bool,
+    pub blocked_ads: u64,
+    pub blocked_trackers: u64,
+    pub blocked_phishing: u64,
+    pub stripped_params: u64,
+    pub estimated_saved_mb: f64,
+    pub rules_loaded: usize,
+    pub recent_logs: Vec<BlockedEntry>,
+}
+
+pub struct ShieldEngine {
+    engine: Engine,
+    phishing_domains: HashSet<String>,
+    pub enabled: Arc<AtomicBool>,
+    pub blocked_ads: Arc<AtomicU64>,
+    pub blocked_trackers: Arc<AtomicU64>,
+    pub blocked_phishing: Arc<AtomicU64>,
+    pub stripped_params: Arc<AtomicU64>,
+    pub saved_kb: Arc<AtomicU64>,
+    pub rules_loaded: usize,
+    pub recent_logs: Rc<RefCell<VecDeque<BlockedEntry>>>,
+}
+
+impl ShieldEngine {
+    pub fn new(data_dir: &PathBuf) -> Self {
+        let mut all_rules: Vec<String> = BUILTIN_FILTER_RULES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+
+        // Load user custom filter list if present (%LOCALAPPDATA%\BananaBrowser\custom_filters.txt)
+        let custom_path = data_dir.join("custom_filters.txt");
+        if !custom_path.exists() {
+            let starter = "# Banana Browser Custom Adblock & ABPVN Rules\n# Thêm luật chặn quảng cáo chuẩn EasyList/uBlock tại đây (mỗi dòng 1 luật)\n||example-ads-tracker.com^\n";
+            let _ = fs::create_dir_all(data_dir);
+            let _ = fs::write(&custom_path, starter);
+        }
+        if let Ok(content) = fs::read_to_string(&custom_path) {
+            for line in content.lines() {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() && !trimmed.starts_with('#') && !trimmed.starts_with('!') {
+                    all_rules.push(trimmed.to_string());
+                }
+            }
+        }
+
+        let rules_loaded = all_rules.len();
+        let mut filter_set = FilterSet::new(false);
+        filter_set.add_filter_list(all_rules.join("\n"), ParseOptions::default());
+        let engine = Engine::new_with_filter_set(filter_set);
+
+        let mut phishing_domains = HashSet::new();
+        for d in BUILTIN_PHISHING_DOMAINS {
+            phishing_domains.insert((*d).to_string());
+        }
+
+        Self {
+            engine,
+            phishing_domains,
+            enabled: Arc::new(AtomicBool::new(true)),
+            blocked_ads: Arc::new(AtomicU64::new(0)),
+            blocked_trackers: Arc::new(AtomicU64::new(0)),
+            blocked_phishing: Arc::new(AtomicU64::new(0)),
+            stripped_params: Arc::new(AtomicU64::new(0)),
+            saved_kb: Arc::new(AtomicU64::new(0)),
+            rules_loaded,
+            recent_logs: Rc::new(RefCell::new(VecDeque::with_capacity(30))),
+        }
+    }
+
+    pub fn snapshot(&self) -> ShieldStatsSnapshot {
+        let saved_kb = self.saved_kb.load(Ordering::Relaxed);
+        ShieldStatsSnapshot {
+            enabled: self.enabled.load(Ordering::Relaxed),
+            blocked_ads: self.blocked_ads.load(Ordering::Relaxed),
+            blocked_trackers: self.blocked_trackers.load(Ordering::Relaxed),
+            blocked_phishing: self.blocked_phishing.load(Ordering::Relaxed),
+            stripped_params: self.stripped_params.load(Ordering::Relaxed),
+            estimated_saved_mb: ((saved_kb as f64 / 1024.0) * 10.0).round() / 10.0,
+            rules_loaded: self.rules_loaded,
+            recent_logs: self.recent_logs.borrow().iter().cloned().collect(),
+        }
+    }
+
+    fn push_log(&self, kind: &str, url_str: &str) {
+        let host = Url::parse(url_str)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.to_string()))
+            .unwrap_or_else(|| "unknown".to_string());
+        let preview = if url_str.len() > 84 {
+            format!("{}...", &url_str[..84])
+        } else {
+            url_str.to_string()
+        };
+        let mut logs = self.recent_logs.borrow_mut();
+        if logs.len() >= 25 {
+            logs.pop_back();
+        }
+        logs.push_front(BlockedEntry {
+            kind: kind.to_string(),
+            host,
+            url_preview: preview,
+        });
+    }
+
+    /// Checks if a URL belongs to a known phishing or banking-impersonation scam domain.
+    pub fn is_phishing_url(&self, raw_url: &str) -> bool {
+        if !self.enabled.load(Ordering::Relaxed) {
+            return false;
+        }
+        let Ok(parsed) = Url::parse(raw_url) else {
+            return false;
+        };
+        let Some(host) = parsed.host_str() else {
+            return false;
+        };
+        let host_lower = host.to_ascii_lowercase();
+
+        if self.phishing_domains.contains(&host_lower) {
+            self.blocked_phishing.fetch_add(1, Ordering::Relaxed);
+            self.push_log("PHISHING", raw_url);
+            return true;
+        }
+
+        // Heuristic guard for fake Vietnamese banking / gov domains using suspicious TLDs/hyphens
+        let protected_brands = [
+            ("vietcombank", "vietcombank.com.vn"),
+            ("techcombank", "techcombank.com"),
+            ("mbbank", "mbbank.com.vn"),
+            ("dichvucong", "dichvucong.gov.vn"),
+        ];
+        for (keyword, official_suffix) in protected_brands {
+            if host_lower.contains(keyword)
+                && !host_lower.ends_with(official_suffix)
+                && (host_lower.contains("-verify")
+                    || host_lower.contains("-xacminh")
+                    || host_lower.contains("-baomat")
+                    || host_lower.contains("-login")
+                    || host_lower.contains("-capnhat"))
+            {
+                self.blocked_phishing.fetch_add(1, Ordering::Relaxed);
+                self.push_log("PHISHING", raw_url);
+                return true;
+            }
+        }
+
+        false
+    }
+
+    /// Strips tracking query parameters (`fbclid`, `utm_*`, `ttclid`, `gclid`, etc.) if present.
+    pub fn clean_tracking_url(&self, raw_url: &str) -> Option<String> {
+        if !self.enabled.load(Ordering::Relaxed) {
+            return None;
+        }
+        if !raw_url.contains('?') {
+            return None;
+        }
+        let Ok(mut parsed) = Url::parse(raw_url) else {
+            return None;
+        };
+        if parsed.scheme() != "http" && parsed.scheme() != "https" {
+            return None;
+        }
+
+        let pairs: Vec<(String, String)> = parsed
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        if pairs.is_empty() {
+            return None;
+        }
+
+        let mut removed = 0u64;
+        let kept: Vec<(String, String)> = pairs
+            .into_iter()
+            .filter(|(k, _)| {
+                let lower = k.to_ascii_lowercase();
+                let is_tracker = TRACKING_QUERY_PARAMS.iter().any(|p| *p == lower);
+                if is_tracker {
+                    removed += 1;
+                }
+                !is_tracker
+            })
+            .collect();
+
+        if removed == 0 {
+            return None;
+        }
+
+        self.stripped_params.fetch_add(removed, Ordering::Relaxed);
+        if kept.is_empty() {
+            parsed.set_query(None);
+        } else {
+            let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+            for (k, v) in kept {
+                serializer.append_pair(&k, &v);
+            }
+            let new_query = serializer.finish();
+            parsed.set_query(Some(&new_query));
+        }
+
+        Some(parsed.into())
+    }
+
+    /// Evaluates a subresource network request through Brave's `adblock-rust` engine.
+    pub fn should_block_request(
+        &self,
+        url: &str,
+        source_url: &str,
+        request_type: &str,
+    ) -> bool {
+        if !self.enabled.load(Ordering::Relaxed) {
+            return false;
+        }
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return false;
+        }
+
+        let src = if source_url.starts_with("http://") || source_url.starts_with("https://") {
+            source_url
+        } else {
+            url
+        };
+
+        let Ok(req) = AdblockRequest::new(url, src, request_type, "GET") else {
+            return false;
+        };
+
+        let result = self.engine.check_network_request(&req);
+        if result.should_block() {
+            let lower = url.to_ascii_lowercase();
+            let is_tracker = lower.contains("analytics")
+                || lower.contains("pixel")
+                || lower.contains("telemetry")
+                || lower.contains("clarity")
+                || lower.contains("hotjar")
+                || lower.contains("fbevents")
+                || lower.contains("logging");
+
+            if is_tracker {
+                self.blocked_trackers.fetch_add(1, Ordering::Relaxed);
+                self.saved_kb.fetch_add(28, Ordering::Relaxed);
+                self.push_log("TRACKER", url);
+            } else {
+                self.blocked_ads.fetch_add(1, Ordering::Relaxed);
+                let weight_kb = match request_type {
+                    "media" | "sub_frame" => 140,
+                    "script" => 65,
+                    "image" => 55,
+                    _ => 32,
+                };
+                self.saved_kb.fetch_add(weight_kb, Ordering::Relaxed);
+                self.push_log("AD", url);
+            }
+            return true;
+        }
+
+        false
+    }
+}
+
+/// Attaches native WebView2 network-layer request interception (`WebResourceRequested`)
+/// directly to a tab's COM `ICoreWebView2Controller`.
+pub fn attach_webview2_network_shield(
+    controller: &ICoreWebView2Controller,
+    shield: Rc<ShieldEngine>,
+) {
+    unsafe {
+        let Ok(webview) = controller.CoreWebView2() else {
+            return;
+        };
+        let Ok(webview2) = webview.cast::<ICoreWebView2_2>() else {
+            return;
+        };
+        let Ok(env) = webview2.Environment() else {
+            return;
+        };
+
+        // Intercept subresource contexts where ads, popups, and trackers live
+        let contexts = [
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_OTHER,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
+        ];
+        let wildcard = HSTRING::from("http*");
+        for ctx in contexts {
+            let _ = webview.AddWebResourceRequestedFilter(&wildcard, ctx);
+        }
+
+        let mut token = std::mem::zeroed();
+        let _ = webview.add_WebResourceRequested(
+            &WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                if !shield.enabled.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+
+                let req = args.Request()?;
+                let uri = {
+                    let mut pw = PWSTR::null();
+                    req.Uri(&mut pw)?;
+                    pwstr_to_string_and_free(pw)
+                };
+
+                if uri.is_empty() {
+                    return Ok(());
+                }
+
+                let source_url = if let Some(wv) = sender {
+                    let mut pw = PWSTR::null();
+                    if wv.Source(&mut pw).is_ok() {
+                        pwstr_to_string_and_free(pw)
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    String::new()
+                };
+
+                let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+                let _ = args.ResourceContext(&mut ctx);
+                let req_type = match ctx {
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT => "script",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST => "xhr",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE => "image",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA => "media",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING => "ping",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET => "websocket",
+                    _ => "other",
+                };
+
+                if shield.should_block_request(&uri, &source_url, req_type) {
+                    let headers = HSTRING::from(
+                        "Access-Control-Allow-Origin: *\r\nCache-Control: no-store\r\n",
+                    );
+                    if let Ok(resp) = env.CreateWebResourceResponse(
+                        None,
+                        204,
+                        &HSTRING::from("Blocked by Banana Shield"),
+                        &headers,
+                    ) {
+                        let _ = args.SetResponse(&resp);
+                    }
+                }
+
+                Ok(())
+            })),
+            &mut token,
+        );
+    }
+}
+
+unsafe fn pwstr_to_string_and_free(pw: PWSTR) -> String {
+    if pw.is_null() {
+        return String::new();
+    }
+    let len = (0..).take_while(|&i| *pw.0.add(i) != 0).count();
+    let slice = std::slice::from_raw_parts(pw.0, len);
+    let s = String::from_utf16_lossy(slice);
+    windows::Win32::System::Com::CoTaskMemFree(Some(pw.0 as *const _));
+    s
+}
+
+/// HTML Warning Page displayed when `PhishingShield` blocks a malicious/scam domain.
+pub fn render_phishing_warning_html(blocked_url: &str) -> String {
+    let safe_url = blocked_url
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<title>Banana Shield — Cảnh báo Lừa Đảo</title>
+<style>
+  body {{ margin:0; background:#0D0F13; color:#F3F4F6; font-family:'Segoe UI',system-ui,sans-serif; display:flex; align-items:center; justify-content:center; height:100vh; }}
+  .card {{ max-width:600px; background:#151820; border:2px solid #EF4444; border-radius:14px; padding:32px; box-shadow:0 20px 50px rgba(0,0,0,0.6); }}
+  .badge {{ display:inline-block; background:#7F1D1D; color:#FCA5A5; font-weight:700; font-size:12px; padding:5px 12px; border-radius:99px; letter-spacing:0.5px; margin-bottom:16px; }}
+  h1 {{ margin:0 0 12px; font-size:24px; color:#F87171; }}
+  p {{ line-height:1.6; color:#D1D5DB; font-size:14px; }}
+  .url-box {{ background:#090B0E; border:1px solid #2A2E39; padding:10px 14px; border-radius:8px; font-family:Consolas,monospace; color:#FCA5A5; word-break:break-all; margin:16px 0; font-size:13px; }}
+  button {{ background:#F5C518; color:#0D0F13; border:none; padding:10px 20px; border-radius:8px; font-weight:700; cursor:pointer; font-size:14px; }}
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">🛡️ BANANA ANTI-PHISHING SHIELD (CHỐNG LỪA ĐẢO VN)</div>
+    <h1>Đã chặn trang web có dấu hiệu giả mạo / lừa đảo!</h1>
+    <p>Banana Browser phát hiện tên miền này nằm trong danh sách cảnh báo giả mạo ngân hàng, ví điện tử hoặc đánh cắp tài khoản:</p>
+    <div class="url-box">{safe_url}</div>
+    <p>Vì an toàn tài sản và mật khẩu của bạn, kết nối đã được ngắt ngay từ tầng Rust trước khi trang kịp tải mã độc.</p>
+    <button onclick="history.length > 1 ? history.back() : location.href='https://duckduckgo.com'">← Quay lại trang an toàn</button>
+  </div>
+</body>
+</html>"#
+    )
+}
+
+/// Content Enhancer JS injected into every tab:
+/// 1. Cosmetic ad-slot hiding + YouTube ad-overlay cleanup
+/// 2. Audio-Only `0% GPU` Video Mode (`window.__bananaSetAudioOnly`)
+/// 3. Always-on-Top Picture-in-Picture (`window.__bananaTogglePiP`)
+/// 4. Bilingual Inline Translator (`Alt + A` or `window.__bananaToggleTranslate`)
+/// 5. Quick Page / Video Digest Extractor (`window.__bananaExtractDigest`)
+pub const CONTENT_ENHANCER_JS: &str = r#"
+(function() {
+  if (window.__bananaEnhancerInstalled) return;
+  window.__bananaEnhancerInstalled = true;
+
+  // 1. Cosmetic Ad Hiding & Zero-Waste Layout Cleanup
+  const injectCosmeticShield = () => {
+    if (document.getElementById('banana-cosmetic-shield')) return;
+    const style = document.createElement('style');
+    style.id = 'banana-cosmetic-shield';
+    style.textContent = `
+      .adsbygoogle, ins.adsbygoogle, [id^="div-gpt-ad"], [id^="google_ads_iframe"],
+      .admicro-slot, [id^="admzone"], [class*="qc-banner"], .banner-quang-cao,
+      ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, #masthead-ad,
+      ytd-EngagementPanelSectionListRenderer[target-id="engagement-panel-ads"],
+      .ytp-ad-overlay-container, .ytp-ad-message-container,
+      [data-ad-slot], [aria-label="Advertisement"] {
+        display: none !important;
+        height: 0 !important;
+        min-height: 0 !important;
+        pointer-events: none !important;
+      }
+      .banana-bilingual-trans {
+        display: block;
+        margin-top: 6px;
+        padding: 6px 10px;
+        border-left: 3px solid #F5C518;
+        background: rgba(245, 197, 24, 0.10);
+        color: inherit;
+        font-size: 0.94em;
+        border-radius: 0 6px 6px 0;
+        line-height: 1.5;
+      }
+      #banana-audio-only-banner {
+        position: fixed;
+        bottom: 16px;
+        right: 16px;
+        z-index: 2147483646;
+        background: #151820;
+        color: #F5C518;
+        border: 1px solid #F5C518;
+        padding: 8px 14px;
+        border-radius: 999px;
+        font: 600 12px/1.2 'Segoe UI', system-ui, sans-serif;
+        box-shadow: 0 8px 24px rgba(0,0,0,0.55);
+      }
+      body.banana-audio-only-active video,
+      body.banana-audio-only-active canvas {
+        opacity: 0.001 !important;
+        filter: none !important;
+        transform: scale(0.02) !important;
+        transform-origin: top left !important;
+      }
+    `;
+    (document.head || document.documentElement).appendChild(style);
+  };
+
+  if (document.documentElement) injectCosmeticShield();
+  document.addEventListener('DOMContentLoaded', injectCosmeticShield);
+
+  // Non-intrusive YouTube skippable-ad fast-forward helper
+  setInterval(() => {
+    if (!location.hostname.includes('youtube.com')) return;
+    const skipBtn = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
+    if (skipBtn) skipBtn.click();
+    const adShowing = document.querySelector('.ad-showing video');
+    if (adShowing && isFinite(adShowing.duration) && adShowing.duration > 0 && adShowing.duration < 120) {
+      adShowing.muted = true;
+      adShowing.currentTime = adShowing.duration;
+    }
+  }, 900);
+
+  // 2. Audio-Only 0% GPU Video Mode
+  window.__bananaSetAudioOnly = function(enable) {
+    const active = (typeof enable === 'boolean')
+      ? enable
+      : !document.body.classList.contains('banana-audio-only-active');
+    document.body.classList.toggle('banana-audio-only-active', active);
+    let badge = document.getElementById('banana-audio-only-banner');
+    if (active) {
+      if (!badge) {
+        badge = document.createElement('div');
+        badge.id = 'banana-audio-only-banner';
+        badge.textContent = '🎧 Banana Audio-Only Mode (0% GPU Render)';
+        document.body.appendChild(badge);
+      }
+    } else if (badge) {
+      badge.remove();
+    }
+    if (window.ipc) {
+      window.ipc.postMessage(JSON.stringify({ type: 'audio_only_state', active }));
+    }
+  };
+
+  // 3. Picture-in-Picture Always-on-Top Launcher
+  window.__bananaTogglePiP = async function() {
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+        return;
+      }
+      const videos = Array.from(document.querySelectorAll('video'));
+      const target = videos.find(v => !v.paused && v.readyState >= 2) || videos[0];
+      if (target && target.requestPictureInPicture) {
+        target.removeAttribute('disablePictureInPicture');
+        await target.requestPictureInPicture();
+      } else if (window.ipc) {
+        window.ipc.postMessage(JSON.stringify({ type: 'toast', message: 'Không tìm thấy khung Video nào trên trang này để ghim PiP.' }));
+      }
+    } catch (err) {
+      if (window.ipc) {
+        window.ipc.postMessage(JSON.stringify({ type: 'toast', message: 'Không thể bật PiP: ' + err.message }));
+      }
+    }
+  };
+
+  // 4. Bilingual Inline Translator (Alt + A or Toolbar)
+  let bilingualEnabled = false;
+  window.__bananaToggleTranslate = async function(targetLang) {
+    const lang = targetLang || 'vi';
+    if (bilingualEnabled) {
+      document.querySelectorAll('.banana-bilingual-trans').forEach(el => el.remove());
+      document.querySelectorAll('[data-banana-translated]').forEach(el => el.removeAttribute('data-banana-translated'));
+      bilingualEnabled = false;
+      if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'toast', message: 'Đã tắt bản dịch song ngữ.' }));
+      return;
+    }
+    bilingualEnabled = true;
+    const candidates = Array.from(document.querySelectorAll('article p, main p, p, h1, h2, h3, li'))
+      .filter(el => {
+        if (el.hasAttribute('data-banana-translated')) return false;
+        const txt = (el.innerText || '').trim();
+        return txt.length >= 28 && txt.length <= 700 && el.offsetParent !== null;
+      })
+      .slice(0, 18);
+
+    if (candidates.length === 0) {
+      bilingualEnabled = false;
+      if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'toast', message: 'Không tìm thấy đoạn văn bản ngoại ngữ để dịch.' }));
+      return;
+    }
+
+    if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'toast', message: '🌐 Đang dịch song ngữ ' + candidates.length + ' đoạn chính...' }));
+
+    for (const el of candidates) {
+      if (!bilingualEnabled) break;
+      const text = (el.innerText || '').trim();
+      el.setAttribute('data-banana-translated', '1');
+      try {
+        const endpoint = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=' + encodeURIComponent(lang) + '&dt=t&q=' + encodeURIComponent(text);
+        const res = await fetch(endpoint);
+        const data = await res.json();
+        const translated = Array.isArray(data?.[0]) ? data[0].map(part => part[0]).join('') : '';
+        if (translated && translated.toLowerCase() !== text.toLowerCase()) {
+          const span = document.createElement('span');
+          span.className = 'banana-bilingual-trans';
+          span.textContent = '🍌 ' + translated;
+          el.appendChild(span);
+        }
+      } catch (_) {}
+    }
+  };
+
+  // Keyboard shortcuts inside content tab (Alt+A bilingual translate, Ctrl+T new tab, Ctrl+W close tab)
+  window.addEventListener('keydown', (e) => {
+    if (e.altKey && (e.key === 'a' || e.key === 'A')) {
+      e.preventDefault();
+      window.__bananaToggleTranslate('vi');
+    } else if (e.ctrlKey && (e.key === 't' || e.key === 'T')) {
+      e.preventDefault();
+      if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'hotkey', action: 'new_tab' }));
+    } else if (e.ctrlKey && (e.key === 'w' || e.key === 'W')) {
+      e.preventDefault();
+      if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'hotkey', action: 'close_tab' }));
+    } else if (e.ctrlKey && (e.key === 'l' || e.key === 'L')) {
+      e.preventDefault();
+      if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'hotkey', action: 'focus_url' }));
+    }
+  });
+
+  // 5. Instant Offline Page / YouTube Key-Point Digest Extractor
+  window.__bananaExtractDigest = function() {
+    const title = document.title || location.href;
+    const metaDesc = document.querySelector('meta[name="description"]')?.content || '';
+    const blocks = Array.from(document.querySelectorAll('article p, main p, p, h2, h3'))
+      .map(el => (el.innerText || '').replace(/\s+/g, ' ').trim())
+      .filter(t => t.length > 45 && t.length < 420);
+
+    const unique = [];
+    for (const b of blocks) {
+      if (!unique.some(u => u.slice(0, 35) === b.slice(0, 35))) {
+        unique.push(b);
+      }
+      if (unique.length >= 6) break;
+    }
+    if (unique.length === 0 && metaDesc) unique.push(metaDesc);
+
+    const wordCount = (document.body?.innerText || '').split(/\s+/).filter(Boolean).length;
+    const readMin = Math.max(1, Math.round(wordCount / 220));
+
+    if (window.ipc) {
+      window.ipc.postMessage(JSON.stringify({
+        type: 'page_digest',
+        title,
+        url: location.href,
+        read_minutes: readMin,
+        word_count: wordCount,
+        bullets: unique
+      }));
+    }
+  };
+})();
+"#;

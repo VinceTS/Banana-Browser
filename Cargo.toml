@@ -1,0 +1,31 @@
+[package]
+name = "banana-browser"
+version = "0.1.0"
+edition = "2021"
+description = "Banana Browser - Ultra-lightweight Rust Multi-Container & Adblock Desktop Browser"
+authors = ["Duong Birken"]
+
+[dependencies]
+tao = "0.31"
+wry = "0.48"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+url = "2.5"
+adblock = { version = "0.14", default-features = false, features = ["embedded-domain-resolver"] }
+webview2-com = "0.34"
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Threading",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
