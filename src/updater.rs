@@ -309,11 +309,20 @@ pub fn check_and_stage_github_update() -> UpdateStateSnapshot {
         };
     }
 
-    // Newer version detected! Locate Windows .exe asset
+    // Newer version detected! Locate Windows .exe asset (preferring Portable/Windows binary for direct hot-swap)
     let exe_asset = release
         .assets
         .iter()
-        .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"));
+        .find(|a| {
+            let n = a.name.to_ascii_lowercase();
+            n.ends_with(".exe") && !n.contains("setup")
+        })
+        .or_else(|| {
+            release
+                .assets
+                .iter()
+                .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
+        });
     let download_url = exe_asset
         .map(|a| a.browser_download_url.clone())
         .unwrap_or_default();

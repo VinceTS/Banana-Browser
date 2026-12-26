@@ -689,6 +689,7 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
             <button class="pill-btn active-gold" id="btn-check-upd" onclick="sendCmd({type:'check_updates_now'})">🔄 <span data-i18n="btn_check_now">Check for Updates Now</span></button>
             <button class="pill-btn update-ready-pill" id="btn-apply-upd" style="display:none" onclick="sendCmd({type:'apply_update'})">⚡ <span data-i18n="btn_install_restart">Install & Restart (1s)</span></button>
             <button class="pill-btn" onclick="sendCmd({type:'open_releases_page'})">🌐 <span data-i18n="btn_view_gh">View GitHub Releases</span></button>
+            <button class="pill-btn" onclick="sendCmd({type:'create_desktop_shortcut'})">📌 <span data-i18n="btn_pin_desktop">Create Desktop Icon</span></button>
             <button class="pill-btn" id="btn-auto-upd" onclick="sendCmd({type:'toggle_auto_update'})">Auto-Check: ON</button>
           </div>
         </div>
@@ -819,6 +820,7 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
       btn_check_now: 'Check for Updates Now',
       btn_install_restart: 'Install & Restart (1s)',
       btn_view_gh: 'View GitHub Releases',
+      btn_pin_desktop: 'Create Desktop Icon',
       sleep_desc: "100% of this tab's V8/Blink memory has been returned to Windows while keeping your Container login session intact.",
       sleep_wake: '⚡ Wake This Tab Now',
       shield_empty: 'No ad or tracker requests blocked yet in this session. Open YouTube or a news site to watch Banana Shield work live!',
@@ -857,6 +859,7 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
       btn_check_now: 'Kiểm Tra Bản Mới Ngay',
       btn_install_restart: 'Cập Nhật & Khởi Động Lại (1s)',
       btn_view_gh: 'Xem Trang GitHub Releases',
+      btn_pin_desktop: 'Tạo Icon Màn Hình Desktop',
       sleep_desc: 'Toàn bộ bộ nhớ V8/Blink của tab này đã được trả lại 100% cho Windows nhưng phiên đăng nhập Container vẫn được giữ nguyên.',
       sleep_wake: '⚡ Đánh thức Tab này ngay',
       shield_empty: 'Chưa có request quảng cáo/tracker nào bị chặn trong phiên này. Hãy thử mở VnExpress hoặc YouTube!',

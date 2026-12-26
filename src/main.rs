@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod containers;
+mod installer;
 mod memory;
 mod settings;
 mod shield;
@@ -8,6 +9,10 @@ mod ui_html;
 mod updater;
 
 use containers::{ContainerManager, ContainerProfile};
+use installer::{
+    create_desktop_shortcut_for_current_exe, create_windows_shortcut, installed_exe_path,
+    register_uninstall_entry, run_one_click_install, run_uninstall, should_run_installer_mode,
+};
 use memory::{sample_memory_telemetry, trim_all_browser_memory, MemoryTelemetry};
 use serde::{Deserialize, Serialize};
 use settings::AppSettings;
@@ -24,7 +29,7 @@ use std::time::{Duration, Instant};
 use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-use tao::window::{Window, WindowBuilder};
+use tao::window::{Icon, Window, WindowBuilder};
 use updater::{
     apply_staged_update_and_restart, check_and_stage_github_update, cleanup_old_update_files,
     is_newer_version, parse_semver, verify_windows_pe_executable, UpdateStateSnapshot,
@@ -101,6 +106,8 @@ enum ShellCommand {
     ApplyUpdate,
     #[serde(rename = "open_releases_page")]
     OpenReleasesPage,
+    #[serde(rename = "create_desktop_shortcut")]
+    CreateDesktopShortcut,
     #[serde(rename = "toggle_auto_update")]
     ToggleAutoUpdate,
 }
@@ -990,6 +997,20 @@ impl BrowserApp {
                 self.deck_open = false;
                 self.create_tab(&cid, GITHUB_RELEASES_PAGE, true);
             }
+            ShellCommand::CreateDesktopShortcut => {
+                match create_desktop_shortcut_for_current_exe() {
+                    Ok(_) => {
+                        self.show_toast(if self.is_en() {
+                            "📌 Created 'Banana Browser' shortcut icon on your Windows Desktop!"
+                        } else {
+                            "📌 Đã tạo biểu tượng 'Banana Browser' ngoài màn hình Desktop!"
+                        });
+                    }
+                    Err(err) => {
+                        self.show_toast(&err);
+                    }
+                }
+            }
             ShellCommand::ToggleAutoUpdate => {
                 self.settings.auto_check_updates = !self.settings.auto_check_updates;
                 self.settings.save(&self.data_dir);
@@ -1157,13 +1178,32 @@ fn run_headless_self_test() -> i32 {
     // Stage 7: Default English & Persistent Settings
     let def_settings = AppSettings::default();
     println!(
-        "[7/7] International Localization -> Default language='{}', Auto-Check Updates={}",
+        "[7/8] International Localization -> Default language='{}', Auto-Check Updates={}",
         def_settings.language, def_settings.auto_check_updates
     );
     assert_eq!(def_settings.language, "en");
     assert!(def_settings.auto_check_updates);
 
-    println!("=== ALL 7 SELF-TESTS PASSED ===");
+    // Stage 8: App Icon RGBA & Win32 COM Desktop Shortcut (.lnk) Creation
+    let icon_bytes = include_bytes!("../assets/icon_64.rgba");
+    assert_eq!(icon_bytes.len(), 64 * 64 * 4);
+    let tmp_lnk = env::temp_dir().join("BananaBrowser_SelfTest.lnk");
+    let cur_exe = env::current_exe().unwrap();
+    create_windows_shortcut(
+        &tmp_lnk,
+        &cur_exe,
+        cur_exe.parent().unwrap(),
+        "Banana Browser Self-Test Shortcut",
+    )
+    .expect("COM IShellLinkW .lnk creation failed");
+    let lnk_size = std::fs::metadata(&tmp_lnk).map(|m| m.len()).unwrap_or(0);
+    let _ = std::fs::remove_file(&tmp_lnk);
+    println!(
+        "[8/8] Win32 Installer & App Icon -> 64x64 RGBA icon OK, COM .lnk shortcut verified ({lnk_size} bytes)"
+    );
+    assert!(lnk_size > 100);
+
+    println!("=== ALL 8 SELF-TESTS PASSED ===");
     0
 }
 
@@ -1171,6 +1211,30 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.iter().any(|a| a == "--self-test") {
         std::process::exit(run_headless_self_test());
+    }
+    let silent_flag = args.iter().any(|a| a == "--silent");
+    let no_launch_flag = args.iter().any(|a| a == "--no-launch");
+
+    if args.iter().any(|a| a == "--uninstall") {
+        std::process::exit(run_uninstall(silent_flag));
+    }
+
+    if should_run_installer_mode(&args) {
+        std::process::exit(run_one_click_install(
+            CURRENT_VERSION,
+            silent_flag,
+            no_launch_flag,
+        ));
+    }
+
+    // Keep Windows Installed Apps DisplayVersion synced after OTA hot-swap updates
+    if let Ok(cur_exe) = env::current_exe() {
+        if cur_exe
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&installed_exe_path().to_string_lossy())
+        {
+            register_uninstall_entry(&cur_exe, CURRENT_VERSION);
+        }
     }
 
     // Global WebView2 Low-RAM, Zero-Telemetry, Hardware-Video-Decode & Sleep-Safe Flags
@@ -1203,9 +1267,12 @@ fn main() {
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
+    let window_icon = Icon::from_rgba(include_bytes!("../assets/icon_64.rgba").to_vec(), 64, 64).ok();
+
     let window = Rc::new(
         WindowBuilder::new()
             .with_title("Banana Browser — Ultra-Light Rust Browser")
+            .with_window_icon(window_icon)
             .with_inner_size(LogicalSize::new(1280.0, 820.0))
             .with_min_inner_size(LogicalSize::new(760.0, 480.0))
             .build(&event_loop)
@@ -1252,9 +1319,11 @@ fn main() {
 
     let mut app = BrowserApp::new(window.clone(), proxy, shell_webview, data_dir, settings, shield);
 
+    // Optional startup URL passed via CLI (`banana-browser.exe https://vnexpress.net`)
     if let Some(first_url) = args.iter().skip(1).find(|a| !a.starts_with("--")) {
         app.navigate_active_tab(first_url);
     }
+    let welcome_installed = args.iter().any(|a| a == "--welcome-installed");
 
     let smoke_exit_after = args
         .iter()
@@ -1282,6 +1351,13 @@ fn main() {
                     initial_synced = true;
                     let _ = trim_all_browser_memory(app.eco_qos_enabled);
                     app.push_state_to_shell();
+                    if welcome_installed {
+                        app.show_toast(if app.is_en() {
+                            "🍌 Banana Browser installed! Desktop & Start Menu shortcuts created."
+                        } else {
+                            "🍌 Đã cài đặt Banana Browser! Đã tạo Icon ngoài màn hình Desktop & Start Menu."
+                        });
+                    }
                 } else {
                     app.run_memory_watchdog();
                 }

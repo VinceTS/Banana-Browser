@@ -42,6 +42,7 @@ Modern web browsers have turned into memory-hungry operating systems—bundling 
 5. **Audio-Only `0% GPU` Video Mode & Instant `PiP`**: Listen to YouTube music, podcasts, or lectures in the background with video frame painting suspended (`~0% GPU` load, zero FPS drops in games), or pop any video into an Always-on-Top Picture-in-Picture frame in 1 click.
 6. **Zero-Extension Built-In Productivity & Privacy**: Includes `Alt + A` **Inline Bilingual Paragraph Translation**, **1-Click Offline Article Digest**, **Automatic URL Tracker Stripping** (`fbclid`, `gclid`, `ttclid`, `utm_*`), and an **Offline Sub-Millisecond Anti-Phishing Shield**.
 7. **Zero-Bloat Silent OTA Self-Updater (`WinHTTP` TLS 1.3)**: Checks GitHub Releases silently 5 seconds after boot using native Windows TLS (`0 KB` third-party HTTP crate bloat), pre-stages & verifies PE64 (`MZ`/`PE\0\0`) integrity in `%TEMP%`, illuminates a non-intrusive `⬆️ Update` badge, and applies updates with **1-Click Atomic Hot-Swap & Auto-Restart**.
+8. **1-Click Zero-UAC Windows Setup & Retina Desktop Icon (`BananaBrowser-Setup-x64.exe`)**: Installs cleanly to `%LOCALAPPDATA%\Programs\BananaBrowser\`, automatically creates **Windows Desktop & Start Menu shortcuts** (OneDrive-redirect safe via `SHGetKnownFolderPath`), embeds a 6-layer Retina `.ICO` (`16px → 256px`), and registers a 1-click uninstaller in Windows *Installed Apps*—alongside a zero-install `BananaBrowser-Portable-x64.exe` edition.
 
 ---
 
@@ -89,6 +90,7 @@ flowchart LR
 - **[`src/memory.rs`](src/memory.rs)** — Real-time Windows process-tree Working Set inspector (`CreateToolhelp32Snapshot`), instant `EmptyWorkingSet` memory trimmer, Windows 11 `EcoQoS` efficiency-core throttling, and Hard Gaming RAM Cap watchdog.
 - **[`src/containers.rs`](src/containers.rs)** — Per-container `wry::WebContext` profile isolation (`Personal`, `Shop 1`, `Shop 2`, `Work`, `Private`).
 - **[`src/updater.rs`](src/updater.rs)** — Zero-dependency `WinHTTP` TLS 1.3 GitHub Releases OTA updater, PE64 magic-byte integrity verifier, 1-click atomic binary hot-swap, and boot-time two-phase update garbage collector.
+- **[`src/installer.rs`](src/installer.rs)** — Native Win32 1-Click Setup & Uninstaller (`IShellLinkW` COM Desktop/Start Menu `.lnk` creation, `SHGetKnownFolderPath` OneDrive-safe Desktop lookup, and `HKCU` Installed Apps registration).
 - **[`src/settings.rs`](src/settings.rs)** — Persistent JSON user configuration (`%LOCALAPPDATA%\BananaBrowser\settings.json`) defaulting to 100% English (`en`) with instant `EN / VI` switching.
 - **[`src/ui_html.rs`](src/ui_html.rs)** — Precision Industrial *Obsidian & Banana Gold* UI with zero GPU-draining CSS blur filters, instant `EN / VI` localization, non-intrusive update badge, and 5-second auto-hiding tab-close undo.
 
@@ -107,7 +109,7 @@ flowchart LR
 git clone https://github.com/duongbirken2510/Banana-Browser.git
 cd Banana-Browser
 
-# 2. Run the deterministic 7-stage engine self-test
+# 2. Run the deterministic 8-stage engine self-test
 cargo run -- --self-test
 
 # 3. Compile the LTO-optimized 2.55 MB release binary
@@ -129,7 +131,7 @@ Banana Shield automatically compiles your custom rules into its FlatBuffers netw
 ## Documentation
 
 - [**10-Chapter Product & Technical Whitepaper**](info/Introduce_BananaBrowser.md)
-- [**Release Notes (`v0.2.0`)**](RELEASE_NOTES.md)
+- [**Release Notes (`v0.3.0`)**](RELEASE_NOTES.md)
 
 ---
 

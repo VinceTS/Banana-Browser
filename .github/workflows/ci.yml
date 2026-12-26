@@ -20,14 +20,19 @@ jobs:
       - name: Cache Cargo registry & build artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Run Deterministic 5-Stage Engine Self-Test
+      - name: Run Deterministic 8-Stage Engine Self-Test
         run: cargo run -- --self-test
 
-      - name: Build LTO-Optimized Release Executable
-        run: cargo build --release
+      - name: Build LTO-Optimized Release Executable & 1-Click Setup Installer
+        run: |
+          cargo build --release
+          Copy-Item target/release/banana-browser.exe target/release/BananaBrowser-Setup-x64.exe
+          Copy-Item target/release/banana-browser.exe target/release/BananaBrowser-Portable-x64.exe
 
-      - name: Upload Windows x64 Standalone Executable
+      - name: Upload Windows x64 Setup & Portable Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: BananaBrowser-Windows-x64
-          path: target/release/banana-browser.exe
+          path: |
+            target/release/BananaBrowser-Setup-x64.exe
+            target/release/BananaBrowser-Portable-x64.exe

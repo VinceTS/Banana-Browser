@@ -1,4 +1,6 @@
 /target
 /BananaBrowser.exe
 /BananaBrowser-Windows-x64.exe
+/BananaBrowser-Setup-x64.exe
+/BananaBrowser-Portable-x64.exe
 /scripts/.tmp_frames

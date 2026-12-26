@@ -191,8 +191,9 @@ Measured on Windows x64 (`rustc 1.94.1`, WebView2 Runtime `159.0`):
 ### Open-Source Roadmap
 - [x] `v0.1` — Native Rust + WebView2 Multi-Container Shell, `adblock-rust` `v0.14` COM Network Blocker, Win32 `EmptyWorkingSet` + `EcoQoS`, Hard Gaming RAM Cap, `0% GPU` Audio-Only Mode, Inline Bilingual Translator & Page Digest.
 - [x] `v0.2` — Silent `WinHTTP` TLS 1.3 GitHub Releases OTA Self-Updater (with PE64 magic-byte integrity verification, 1-click atomic hot-swap & two-phase GC) + 100% English-Default International Localization & Persistent Settings (`settings.json`).
-- [ ] `v0.3` — Automatic background EasyList / EasyPrivacy filter list updater + Custom Per-Container HTTP/SOCKS5 Proxy selector UI.
-- [ ] `v0.4` — Built-in multi-threaded Rust download manager & cross-platform macOS (`WKWebView`) / Linux (`WebKitGTK`) targets.
+- [x] `v0.3` — 1-Click Zero-UAC Windows Setup Installer (`BananaBrowser-Setup-x64.exe`), 6-layer Retina `.ICO` PE resource & taskbar icon, automatic Desktop / Start Menu shortcuts, and Windows Installed Apps uninstaller registration.
+- [ ] `v0.4` — Automatic background EasyList / EasyPrivacy filter list updater + Custom Per-Container HTTP/SOCKS5 Proxy selector UI.
+- [ ] `v0.5` — Cross-platform macOS (`WKWebView`) and Linux (`WebKitGTK`) targets.
 
 ### Author & Contact
 
