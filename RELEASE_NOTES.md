@@ -1,39 +1,57 @@
-# Banana Browser — Release Notes (`v0.4.0`)
+# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.4.0`)
 
 ![Banana Browser Open-Source Rust Engine](docs/media/banana_brand_banner.png)
-
-**Banana Browser `v0.4.0`** introduces our **2-Tier Smart Media Sniffer & 4-Thread Parallel `WinHTTP` Turbo Downloader**—bringing automatic open HTML5 Video/Audio stream detection, 4-connection IDM-style byte-range acceleration, open HLS `.m3u8` merging, and an optional 1-click external **`yt-dlp`** bridge while keeping the entire standalone installer under **`~2.85 MB`**.
 
 [![Watch Full 1080p HD Promotional Video](docs/media/banana_browser_preview.gif)](docs/media/banana_browser_promo.mp4)
 
 ---
 
-## Choose Your Edition (`v0.4.0`)
+## `v0.4.0` *(Latest Release — Smart Media Sniffer & 4-Thread Turbo Downloader)*
 
-- **`BananaBrowser-Setup-x64.exe` *(Recommended for Desktop Users)***: 1-Click user-space installer (`< 0.25s`, zero UAC prompts). Automatically installs to `%LOCALAPPDATA%\Programs\BananaBrowser\`, creates **Desktop (`Banana Browser.lnk`)** and **Start Menu** shortcuts, registers in *Windows Settings → Installed Apps*, and launches Banana Browser immediately.
-- **`BananaBrowser-Portable-x64.exe` *(Zero-Install Portable Edition)***: Run directly from any folder or USB drive without touching the Windows Registry.
+- **Editions**:
+  - **`BananaBrowser-Setup-x64.exe` (`2.83 MB` — Recommended)**: 1-Click Zero-UAC Windows installer (`< 0.25s`), automatically creates **Desktop** and **Start Menu** shortcuts and registers in *Windows Installed Apps*.
+  - **`BananaBrowser-Portable-x64.exe` (`2.83 MB`)**: Zero-install standalone executable for USB drives and portable workspaces.
+- **What's New in `v0.4.0`**:
+  1. **Zero-Overhead Open HTML5 Video/Audio/HLS Sniffer (`100% DRM-Respecting`)**: Automatically detects open `.mp4`, `.webm`, `.mkv`, `.mp3`, `.m4a`, `.aac`, `.wav`, `.ogg`, and non-DRM `.m3u8` streams directly inside our COM `WebResourceRequested` hook and HTML5 `<video>`/`<audio>` metadata listeners (`< 0.001 ms` CPU, `< 30 KB` RAM, zero layout-breaking floating overlays). Strictly skips EME (`mediaKeys`) and DRM-encrypted streams (`Widevine`, `PlayReady`, `FairPlay`, `#EXT-X-KEY`).
+  2. **4-Thread Parallel `WinHTTP` Turbo Downloader (`src/downloader.rs`)**: Probes remote servers for `HTTP 206 Partial Content` support and accelerates downloads (`>= 512 KB`) across **4 concurrent Rust worker threads** over native Windows TLS 1.3 (`WinHTTP`), merging chunks seamlessly into your Windows `Downloads` folder (`SHGetKnownFolderPath(FOLDERID_Downloads)`). Includes an automatic open HLS `.m3u8` `.ts` segment merger and a direct URL Turbo input box.
+  3. **Optional External `yt-dlp` Extraction Bridge (`100% DMCA-Clean Repo`)**: Keeps the core MIT codebase free of third-party site-decryption scripts while allowing power users to link or 1-click install official `yt-dlp.exe` into `%LOCALAPPDATA%\BananaBrowser\tools\` for `🎬 Page Video (MP4)` and `🎵 Audio (MP3/M4A)` extraction with live progress bars.
+  4. **9-Stage Deterministic Engine Self-Test**: Added Stage 9 verification for MP4/MP3/HLS stream classification, DRM stream rejection, and safe filename sanitization.
 
 ---
 
-## What's New in `v0.4.0`
+## `v0.3.0` *(1-Click Windows Setup Installer & 6-Layer Retina Desktop Icon)*
 
-### 1. Zero-Overhead Open HTML5 Video/Audio/HLS Sniffer (`100% DRM-Respecting`)
-- **Dual Network + DOM Detection (`< 0.001 ms` CPU, `< 30 KB` RAM)**: Automatically detects open, non-DRM `.mp4`, `.webm`, `.mkv`, `.mp3`, `.m4a`, `.aac`, `.wav`, `.ogg`, and `.m3u8` streams directly inside our existing COM `WebResourceRequested` interceptor and HTML5 `<video>`/`<audio>` metadata hooks—without injecting intrusive floating bars that break webpage layouts.
-- **Strict Copyright & DRM Respect**: Automatically skips EME (`mediaKeys`) and DRM-encrypted streams (`Widevine`, `PlayReady`, `FairPlay`, `#EXT-X-KEY`).
-- **Glowing `⬇️ Media` Toolbar Badge**: Illuminates in Banana Gold whenever downloadable video or audio streams are detected on the active tab.
+- **Binary Size**: `2.75 MB`
+- **What's New in `v0.3.0`**:
+  1. **1-Click Zero-UAC Native Win32 Setup & Uninstaller (`src/installer.rs`)**: Installs cleanly to `%LOCALAPPDATA%\Programs\BananaBrowser\BananaBrowser.exe` in under `0.25 seconds` without administrator UAC prompts.
+  2. **Automatic Desktop & Start Menu Shortcut Creation**: Uses native COM `IShellLinkW` + `IPersistFile` and `SHGetKnownFolderPath(FOLDERID_Desktop / FOLDERID_Programs)`—fully compatible with OneDrive-redirected Windows 10/11 Desktops—and registers 1-click uninstallation (`BananaBrowser.exe --uninstall`) in *Windows Settings → Installed Apps*.
+  3. **6-Resolution Retina `.ICO` Resource & Live Taskbar Emblem (`assets/banana.ico` + `build.rs`)**: Embeds `16×16`, `32×32`, `48×48`, `64×64`, `128×128`, and `256×256` RGBA PNG-in-ICO icons directly into the PE binary via Windows SDK `rc.exe`, paired with a live `64×64` RGBA window/taskbar icon and an in-app `📌 Create Desktop Icon` button for Portable users.
 
-### 2. 4-Thread Parallel `WinHTTP` Turbo Downloader (`src/downloader.rs`)
-- **IDM-Style 4-Connection `Range` Acceleration**: Probes remote servers for `HTTP 206 Partial Content` support and splits files (`>= 512 KB`) across **4 concurrent Rust worker threads** over native Windows TLS 1.3 (`WinHTTP`), merging parts seamlessly into your Windows `Downloads` folder (`SHGetKnownFolderPath(FOLDERID_Downloads)`).
-- **Open HLS `.m3u8` Segment Merger**: Automatically resolves master/variant `.m3u8` playlists and merges unencrypted `.ts` video segments into a single playable local file.
-- **Direct URL Turbo Input**: Paste any `.mp4`, `.mp3`, `.zip`, `.iso`, or `.exe` URL directly into the `⬇️ Media & Turbo Downloads` deck for 4x parallel downloading.
+---
 
-### 3. Optional External `yt-dlp` Extraction Bridge (`100% DMCA-Clean Open-Source Architecture`)
-- Banana Browser ships **zero** hardcoded site-decryption scripts inside its repository or binary.
-- Power users can click **`⚙️ Enable yt-dlp Plugin`** inside the `⬇️ Media` deck to link or auto-download the official open-source `yt-dlp.exe` binary into `%LOCALAPPDATA%\BananaBrowser\tools\`, unlocking 1-click **`🎬 Page Video (MP4)`** and **`🎵 Audio (MP3/M4A)`** extraction with live progress bars right inside Banana Browser.
+## `v0.2.0` *(Silent `WinHTTP` TLS 1.3 OTA Self-Updater & English-Default Persistent UI)*
+
+- **Binary Size**: `2.66 MB`
+- **What's New in `v0.2.0`**:
+  1. **Zero-Bloat Silent GitHub OTA Self-Updater (`src/updater.rs`)**: Queries `api.github.com/repos/duongbirken2510/Banana-Browser/releases/latest` 5 seconds after startup using OS-native `WinHTTP` TLS 1.3 (`0 KB` third-party HTTP crate bloat and zero 24/7 background Windows update services).
+  2. **PE64 Magic-Byte Integrity Verification & 1-Second Atomic Hot-Swap**: Pre-downloads new releases to `%TEMP%\BananaBrowser_Updates\`, validates `MZ` + `PE\0\0` headers (`>= 500 KB`), illuminates a non-intrusive golden `⬆️ Update` toolbar pill, hot-swaps the running `.exe` in 1 second with automatic restart, and cleans up old `.old.exe` backups on next boot (**Two-Phase Garbage Collection**).
+  3. **100% English-Default International UI & Persistent Configuration (`src/settings.rs`)**: Defaults to 100% English (`🇬🇧 EN`) across all toolbars, Speed-Dial cards, Command Deck tabs, Rust host toasts, and Anti-Phishing warning pages, while persisting `EN / VI` language, Hard Gaming RAM Cap, default Container, and auto-update preferences to `%LOCALAPPDATA%\BananaBrowser\settings.json`.
+
+---
+
+## `v0.1.0` *(Initial Open-Source Rust Browser Core)*
+
+- **Binary Size**: `2.55 MB` · **Cold-Start Working Set**: `71.42 MB` (`2.40 MB` Rust Shell Core)
+- **Foundational Capabilities**:
+  1. **Disjoint Win32 Multi-WebView Architecture (`src/main.rs`)**: Non-overlapping child `HWND` viewport geometry with zero Chromium telemetry flags and full hardware `AV1`/`VP9`/`HEVC` 4K60fps GPU video decoding.
+  2. **Manifest V3-Immune Native `adblock-rust` Shield (`src/shield.rs`)**: Brave's `adblock-rust` (`v0.14` Zero-Copy FlatBuffers) hooked directly at COM `ICoreWebView2::WebResourceRequested` (`HTTP 204` pre-DOM blocking), plus automatic `fbclid`/`gclid`/`ttclid`/`utm_*` URL tracker stripping and `< 0.01 ms` offline anti-phishing defense.
+  3. **5 Hardware-Isolated Multi-Account Containers in One Window (`src/containers.rs`)**: Side-by-side isolated `WebContext` partitions (`Personal`, `Shop 1`, `Shop 2`, `Work`, `Private`).
+  4. **Win32 RAM Trimmer, `0-MB` Tab Hibernation & Gamer Controls (`src/memory.rs`)**: True `0-MB` background tab renderer teardown, `EmptyWorkingSet`, Windows 11 `EcoQoS` efficiency-core scheduling, Hard Gaming RAM Caps (`500 MB / 800 MB / 1.2 GB`), **`~0% GPU` Audio-Only Video Mode**, 1-click `PiP`, `Alt + A` inline bilingual translation, and instant offline page digest.
 
 ---
 
 ## Author & Open-Source License
 
 - **Author**: **Duong Birken** — [https://duongbirken.deta.vn](https://duongbirken.deta.vn)
+- **Official Product Page**: [https://duongbirken.deta.vn/banana-browser](https://duongbirken.deta.vn/banana-browser)
 - **License**: [MIT License](LICENSE)

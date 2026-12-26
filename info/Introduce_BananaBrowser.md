@@ -100,7 +100,7 @@ Traditional browsers install persistent SYSTEM-level background updater services
 
 ```mermaid
 flowchart TD
-    Win["Win32 Native Window (tao)"] --> Shell["Shell WebView (ui_html.rs · Zero-Blur 0% GPU UI)"]
+    Win["Win32 Native Window (tao + 6-Layer Retina .ICO)"] --> Shell["Shell WebView (ui_html.rs · Zero-Blur 0% GPU UI)"]
     Win --> Tab1["Tab 1 Child WebView (Container: Personal)"]
     Win --> Tab2["Tab 2 Child WebView (Container: Shop 1)"]
     Win --> Tab3["Tab 3 Hibernated State (0 MB Renderer · Instant Wake)"]
@@ -109,6 +109,8 @@ flowchart TD
     Core --> Containers["ContainerManager (src/containers.rs · Isolated WebContexts)"]
     Core --> Shield["ShieldEngine (src/shield.rs · adblock-rust v0.14 FlatBuffers)"]
     Core --> Mem["Win32 Memory Engine (src/memory.rs · EmptyWorkingSet + EcoQoS)"]
+    Core --> Media["MediaDownloadManager (src/downloader.rs · 4-Thread WinHTTP Range + yt-dlp)"]
+    Core --> OTA["Silent OTA & 1-Click Installer (src/updater.rs · src/installer.rs · src/settings.rs)"]
 
     Shield -->|"COM ICoreWebView2::WebResourceRequested"| Tab1
     Shield -->|"COM ICoreWebView2::WebResourceRequested"| Tab2
@@ -207,6 +209,15 @@ Measured on Windows x64 (`rustc 1.94.1`, WebView2 Runtime `159.0`):
   **A:** Yes! Append any standard Adblock Plus / EasyList / uBlock network filter rules to `%LOCALAPPDATA%\BananaBrowser\custom_filters.txt` and restart Banana Browser—`ShieldEngine` compiles them directly into the FlatBuffers engine on boot.
 - **Q: Does hibernating a tab log me out of my Container session?**  
   **A:** Never. Hibernation drops only the in-memory V8/Blink renderer view (`0 MB` RAM); all cookies and session tokens remain safely persisted inside that Container's isolated `WebContext`. Clicking the sleeping tab restores your exact authenticated page instantly.
+
+### Version Evolution & Release Changelog (`v0.1.0` → `v0.4.0`)
+
+| Release | Binary Size | Milestone Highlights |
+| :--- | :---: | :--- |
+| **`v0.4.0`** *(Current)* | **`2.83 MB`** | Added **DRM-Safe Open HTML5 Video/Audio/HLS Media Sniffer**, **4-Thread Parallel `WinHTTP` IDM-Style Turbo Downloader**, **Open HLS `.m3u8` Segment Merger**, **Optional 1-Click External `yt-dlp` Extraction Bridge**, and **9-Stage Deterministic Self-Test Suite**. |
+| **`v0.3.0`** | **`2.75 MB`** | Added **1-Click Zero-UAC Windows Setup Installer (`BananaBrowser-Setup-x64.exe`)**, automatic OneDrive-safe **Desktop & Start Menu `.lnk` shortcut creation** (`IShellLinkW`), **6-layer Retina `.ICO` PE resource (`16px → 256px`)**, Windows *Installed Apps* uninstaller registration, and Portable `📌 Create Desktop Icon` action. |
+| **`v0.2.0`** | **`2.66 MB`** | Added **Zero-Daemon Silent `WinHTTP` TLS 1.3 GitHub OTA Self-Updater** with PE64 `MZ`/`PE\0\0` magic-byte verification & 1-second atomic hot-swap, **Two-Phase Update Garbage Collection**, and **100% English-Default Persistent Localization (`settings.json`)**. |
+| **`v0.1.0`** | **`2.55 MB`** | Initial open-source Rust browser core: `71.42 MB` cold-start Working Set, pre-DOM **Brave `adblock-rust` (`v0.14` FlatBuffers)** COM shield, **5 isolated Multi-Account Containers in 1 window**, true `0-MB` tab hibernation, Win32 `EmptyWorkingSet` + `EcoQoS` + Hard Gaming RAM Caps, `~0% GPU` Audio-Only Video Mode, `PiP`, `Alt+A` inline bilingual translation, offline page digest, `fbclid`/`utm_*` URL cleaner & `< 0.01 ms` anti-phishing guard. |
 
 ### Open-Source Roadmap
 - [x] `v0.1` — Native Rust + WebView2 Multi-Container Shell, `adblock-rust` `v0.14` COM Network Blocker, Win32 `EmptyWorkingSet` + `EcoQoS`, Hard Gaming RAM Cap, `0% GPU` Audio-Only Mode, Inline Bilingual Translator & Page Digest.

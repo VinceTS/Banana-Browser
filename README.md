@@ -87,10 +87,12 @@ Modern web browsers have turned into memory-hungry operating systems—bundling 
 ```mermaid
 flowchart LR
     UI["Zero-Blur 0% GPU Shell\n(src/ui_html.rs)"] <-->|"JSON IPC"| Core["Rust Orchestrator\n(src/main.rs)"]
-    Core --> Containers["Isolated WebContexts\n(src/containers.rs)"]
+    Core --> Containers["5 Isolated WebContexts\n(src/containers.rs)"]
     Core --> Shield["adblock-rust v0.14 + Anti-Phishing\n(src/shield.rs)"]
     Core --> Memory["Win32 EmptyWorkingSet + EcoQoS\n(src/memory.rs)"]
-    Shield -->|"COM WebResourceRequested\n(HTTP 204 Drop)"| Tabs["Disjoint Child WebViews\n(Hardware GPU Decode)"]
+    Core --> Media["Media Sniffer + 4x Range DL\n(src/downloader.rs)"]
+    Core --> OTA["Silent WinHTTP OTA + 1-Click Setup\n(src/updater.rs · src/installer.rs)"]
+    Shield -->|"COM WebResourceRequested\n(HTTP 204 Drop + Media Hook)"| Tabs["Disjoint Child WebViews\n(Hardware GPU Decode)"]
 ```
 
 - **[`src/main.rs`](src/main.rs)** — Non-overlapping Win32 child `HWND` layout engine, Chromium zero-telemetry boot flags, hardware `HEVC`/`VP9`/`AV1` GPU video flags, and `0-MB` tab hibernation state machine.
@@ -121,7 +123,7 @@ cd Banana-Browser
 # 2. Run the deterministic 9-stage engine self-test
 cargo run -- --self-test
 
-# 3. Compile the LTO-optimized 2.55 MB release binary
+# 3. Compile the LTO-optimized 2.83 MB release binary
 cargo build --release
 
 # 4. Launch Banana Browser
@@ -137,10 +139,22 @@ Banana Shield automatically compiles your custom rules into its FlatBuffers netw
 
 ---
 
+## Release History & What's New by Version
+
+| Version | Binary Size | Key Engineering Milestones & New Capabilities |
+| :--- | :---: | :--- |
+| **[`v0.4.0`](https://github.com/duongbirken2510/Banana-Browser/releases/tag/v0.4.0)** *(Latest)* | **`2.83 MB`** | **2-Tier Smart Media Sniffer & 4-Thread Turbo Downloader (`src/downloader.rs`)**: Zero-overhead (`< 0.001 ms`) COM + HTML5 `<video>`/`<audio>` detection for open `.mp4`, `.webm`, `.mp3`, `.m4a`, `.wav`, and non-DRM `.m3u8` HLS streams (`100%` DRM/EME-respecting); IDM-style **4-thread parallel `WinHTTP` `HTTP 206` byte-range acceleration**; automatic open HLS `.ts` segment merger; direct URL turbo input; and an optional 1-click external **`yt-dlp.exe`** plugin bridge (`100%` DMCA-clean core repo). Expanded deterministic engine suite to **9 self-tests**. |
+| **[`v0.3.0`](https://github.com/duongbirken2510/Banana-Browser/releases/tag/v0.3.0)** | **`2.75 MB`** | **1-Click Zero-UAC Windows Setup & Retina `.ICO` (`src/installer.rs` + `build.rs`)**: Dual-edition distribution (`BananaBrowser-Setup-x64.exe` & `BananaBrowser-Portable-x64.exe`); sub-second (`0.25s`) user-space installation to `%LOCALAPPDATA%\Programs\BananaBrowser\`; automatic **Desktop & Start Menu `.lnk` shortcut creation** via COM `IShellLinkW` + `SHGetKnownFolderPath` (compatible with OneDrive-redirected Desktops); 6-layer Retina `.ICO` (`16px → 256px`) compiled into PE resources + live taskbar icon; Windows *Installed Apps* 1-click uninstaller; and in-app `📌 Create Desktop Icon` action. |
+| **[`v0.2.0`](https://github.com/duongbirken2510/Banana-Browser/releases/tag/v0.2.0)** | **`2.66 MB`** | **Silent `WinHTTP` TLS 1.3 GitHub OTA Self-Updater & English-Default Persistent UI (`src/updater.rs` + `src/settings.rs`)**: Zero-dependency background GitHub Releases checker (`0 KB` HTTP crate bloat, zero 24/7 background Windows services); pre-staged `%TEMP%` download with **PE64 `MZ` + `PE\0\0` magic-byte integrity verification**; non-intrusive golden `⬆️ Update` toolbar pill; **1-second atomic binary hot-swap & auto-restart** with two-phase boot garbage collection; **100% English-default international UI** out of the box; and persistent disk preferences (`settings.json` for `EN / VI` language, Gaming RAM Cap, default Container, and auto-update). |
+| **[`v0.1.0`](https://github.com/duongbirken2510/Banana-Browser/releases/tag/v0.1.0)** | **`2.55 MB`** | **Initial Open-Source Rust Browser Core**: Zero-GC Rust native host + shared OS WebView2 hardware `AV1`/`VP9`/`HEVC` 4K60 engine (`71.42 MB` cold-start Working Set); Manifest V3-immune **Brave `adblock-rust` (`v0.14` FlatBuffers)** hooked at COM `ICoreWebView2::WebResourceRequested`; **5 hardware-isolated Multi-Account Containers** in one window (`Personal`, `Shop 1`, `Shop 2`, `Work`, `Private`); true **`0-MB` background tab hibernation**, Win32 `EmptyWorkingSet` trimmer, `EcoQoS` E-core scheduling & Hard Gaming RAM Caps (`500 MB / 800 MB / 1.2 GB`); **`~0% GPU` Audio-Only Video Mode** & 1-click `PiP`; `Alt + A` inline bilingual translator, instant offline article digest, `fbclid`/`utm_*` URL tracker stripper, and `< 0.01 ms` offline anti-phishing shield. |
+
+---
+
 ## Documentation
 
 - [**10-Chapter Product & Technical Whitepaper**](info/Introduce_BananaBrowser.md)
-- [**Release Notes (`v0.4.0`)**](RELEASE_NOTES.md)
+- [**Full Release Notes & Version History (`v0.1.0` – `v0.4.0`)**](RELEASE_NOTES.md)
+- [**Changelog (`CHANGELOG.md`)**](CHANGELOG.md)
 
 ---
 
