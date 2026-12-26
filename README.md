@@ -4,15 +4,15 @@
 
 # Banana Browser
 
-**The 2.55 MB Open-Source Rust Desktop Browser Built for Minimal RAM, Zero Telemetry, Native Adblocking, and Single-Window Multi-Account Isolation.**
+**The 2.83 MB Open-Source Rust Desktop Browser Built for Minimal RAM, Native Adblocking, Single-Window Multi-Account Isolation, and 4-Thread Media Downloading.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-F5C518.svg?style=flat-square)](LICENSE)
 [![Built with Rust](https://img.shields.io/badge/Engine-Rust%20%2B%20WebView2-0B0D11?style=flat-square&logo=rust)](Cargo.toml)
 [![Adblock Core](https://img.shields.io/badge/Shield-Brave%20adblock--rust%20v0.14-10B981?style=flat-square)](src/shield.rs)
-[![Binary Size](https://img.shields.io/badge/Binary%20Size-2.55%20MB-F5C518?style=flat-square)](https://github.com/duongbirken2510/Banana-Browser/releases)
+[![1-Click Setup](https://img.shields.io/badge/1--Click%20Setup-2.83%20MB-F5C518?style=flat-square)](https://github.com/duongbirken2510/Banana-Browser/releases/latest)
 [![Cold-Start RAM](https://img.shields.io/badge/Cold--Start%20RAM-71.4%20MB-3B82F6?style=flat-square)](src/memory.rs)
 
-[**Download Windows `.EXE` Release**](https://github.com/duongbirken2510/Banana-Browser/releases) · [**Watch 1080p Promo Video**](docs/media/banana_browser_promo.mp4) · [**Read Technical Whitepaper**](info/Introduce_BananaBrowser.md) · [**Release Notes**](RELEASE_NOTES.md)
+[**Download 1-Click Windows Setup (`.EXE`)**](https://github.com/duongbirken2510/Banana-Browser/releases/latest/download/BananaBrowser-Setup-x64.exe) · [**Portable `.EXE`**](https://github.com/duongbirken2510/Banana-Browser/releases/latest/download/BananaBrowser-Portable-x64.exe) · [**Watch 1080p Promo Video**](docs/media/banana_browser_promo.mp4) · [**Technical Whitepaper**](info/Introduce_BananaBrowser.md) · [**Product Page**](https://duongbirken.deta.vn/banana-browser)
 
 </div>
 
@@ -35,7 +35,7 @@ Modern web browsers have turned into memory-hungry operating systems—bundling 
 
 **Banana Browser** rethinks desktop browsing from first principles in **Rust**:
 
-1. **2.55 MB Standalone Executable & 71.4 MB Cold-Start RAM**: Uses a `2.40 MB` zero-GC Rust native host paired with the OS-shared WebView2 runtime—delivering full hardware-accelerated 4K60fps video (`AV1`/`VP9`/`HEVC`) at **~75% lower baseline memory** than Chrome.
+1. **2.83 MB 1-Click Setup & 71.4 MB Cold-Start RAM**: Uses a `2.40 MB` zero-GC Rust native host paired with the OS-shared WebView2 runtime—delivering full hardware-accelerated 4K60fps video (`AV1`/`VP9`/`HEVC`) at **~75% lower baseline memory** than Chrome.
 2. **Manifest V3-Immune Native Adblocking (`adblock-rust` v0.14)**: Executes Brave's Zero-Copy FlatBuffers adblock engine directly at the COM network boundary (`ICoreWebView2::WebResourceRequested`). Ads, popups, and analytics beacons are terminated (`HTTP 204`) before a single byte touches the DOM—with **0 MB of extension worker overhead**.
 3. **5 Hardware-Isolated Multi-Account Containers in One Window**: Run completely isolated cookie jars, `localStorage`, and `IndexedDB` sessions (**Personal**, **Shop 1**, **Shop 2**, **Work**, **Private**) side-by-side on a single color-coded tab strip.
 4. **True `0-MB` Tab Hibernation & Hard Gaming RAM Cap**: Automatically tears down idle background tab renderers (`0 MB` RAM) while preserving authenticated Container sessions, trims physical memory via Win32 `EmptyWorkingSet`, schedules background processes onto CPU efficiency cores (`EcoQoS`), and enforces hard RAM ceilings (`500 MB` / `800 MB` / `1.2 GB`) while you game or stream.
@@ -51,14 +51,16 @@ Modern web browsers have turned into memory-hungry operating systems—bundling 
 
 | Benchmark / Capability | **Banana Browser** | **Google Chrome** | **Microsoft Edge** | **Opera GX** | **Brave** |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Standalone Binary Size** | **`2.55 MB`** | ~130 MB | ~150 MB (OS) | ~145 MB | ~135 MB |
+| **1-Click Installer / Binary Size** | **`2.83 MB`** *(Auto Desktop Icon)* | ~130 MB | ~150 MB (OS) | ~145 MB | ~135 MB |
 | **Cold-Start Physical RAM** | **`71.42 MB`** | ~290 – 380 MB | ~260 – 340 MB | ~380 – 490 MB | ~270 – 350 MB |
 | **5 Accounts + 10 Tabs RAM** | **`~680 – 980 MB`** *(1 Window)* | ~2.6 – 3.6 GB *(5 Windows)* | ~2.4 – 3.3 GB *(5 Windows)* | ~2.9+ GB | ~2.3 – 3.1 GB |
 | **Sleeping Tab Renderer RAM** | **`0 MB`** *(Full Teardown)* | ~45 – 110 MB | ~40 – 95 MB | ~60 – 120 MB | ~45 – 100 MB |
 | **YouTube Music Background GPU** | **`~0% GPU`** *(Audio-Only)* | 3% – 8% GPU | 3% – 7% GPU | 4% – 9% GPU | 3% – 7% GPU |
 | **Manifest V3-Immune Adblock** | **Yes (`adblock-rust` COM)** | No (Restricted by MV3) | No | No | Yes (`adblock-rust`) |
 | **Multi-Account Tabs in 1 Window** | **Built-In (5 Containers)** | No (Separate Windows) | No (Separate Windows) | Workspaces (Shared Cookies) | No (Separate Windows) |
+| **Media Sniffer & 4x Turbo Download** | **Built-In (`4-Thread WinHTTP` + `yt-dlp`)** | None (Single-Stream) | None (Single-Stream) | None | None |
 | **Inline Bilingual Translate (`Alt+A`)** | **Built-In (`0 MB` Ext)** | Requires Extension | Full-Page Only | Requires Extension | Full-Page Only |
+| **Silent Update Architecture** | **Zero-Daemon `WinHTTP` 1-Click OTA** | Persistent `GoogleUpdate` Daemon | Persistent `EdgeUpdate` Daemon | Background Updater | Background Updater |
 | **Telemetry & Sponsored New Tab** | **Zero (100% Clean)** | Heavy Google Telemetry | Heavy MSN News/Ads | Sponsored Tiles/Telemetry | Optional Sponsored Ads |
 
 ---
@@ -72,6 +74,11 @@ Modern web browsers have turned into memory-hungry operating systems—bundling 
 | Win32 RAM Trimmer & Hard Gaming RAM Cap | Native `adblock-rust` & Anti-Phishing Shield |
 | :---: | :---: |
 | ![RAM & Gaming Optimizer](docs/screenshots/03-ram-gaming-cap-en.png) | ![Banana Shield](docs/screenshots/04-banana-shield-en.png) |
+
+<div align="center">
+  <p><strong>Smart HTML5 Video/Audio Sniffer, 4-Thread IDM-Style Turbo Downloader &amp; Optional <code>yt-dlp</code> Bridge</strong></p>
+  <img src="docs/screenshots/05-media-turbo-downloader-en.png" alt="Banana Browser 4-Thread Media Turbo Downloader" width="100%" />
+</div>
 
 ---
 

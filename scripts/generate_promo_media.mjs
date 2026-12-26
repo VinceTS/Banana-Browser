@@ -285,9 +285,9 @@ const BRAND_BANNER_HTML = `<!DOCTYPE html>
     <h1>BANANA BROWSER</h1>
     <div class="tagline">ZERO TELEMETRY · NATIVE ADBLOCK · MULTI-ACCOUNT</div>
     <div class="pills-row">
-      <div class="stat-pill">⚡ <span>2.55 MB</span> Binary</div>
+      <div class="stat-pill">⚡ <span>2.83 MB</span> 1-Click Setup</div>
       <div class="stat-pill">🧠 <span>71.4 MB</span> Cold RAM</div>
-      <div class="stat-pill">🛡️ <span>MV3-Immune</span> Shield</div>
+      <div class="stat-pill">⬇️ <span>4x Turbo</span> Media Grabber</div>
     </div>
     <div class="sig"><strong>MIT OPEN SOURCE</strong> &nbsp;•&nbsp; DUONG BIRKEN &nbsp;•&nbsp; DUONGBIRKEN.DETA.VN</div>
   </div>
@@ -401,7 +401,7 @@ function makeState(overrides = {}) {
         { kind: 'TRACKER', host: 'clarity.ms', url_preview: 'https://www.clarity.ms/tag/uet.js' },
       ],
     },
-    memory: {
+      memory: {
       rust_shell_mb: 2.4,
       total_working_set_mb: 71.4,
       process_count: 7,
@@ -409,6 +409,32 @@ function makeState(overrides = {}) {
       saved_vs_chrome_mb: 1568.6,
       gaming_ram_cap_mb: 800,
       eco_qos_enabled: true,
+    },
+    language: 'en',
+    auto_check_updates: true,
+    update: {
+      status: 'up_to_date',
+      current_version: '0.4.0',
+      latest_version: '0.4.0',
+      release_url: 'https://github.com/duongbirken2510/Banana-Browser/releases',
+      download_url: '',
+      staged_exe_path: null,
+      message_en: 'You are running the latest version (v0.4.0).',
+      message_vi: 'Bạn đang dùng phiên bản mới nhất (v0.4.0).',
+    },
+    media: {
+      active_tab_media: [
+        { id: 1, tab_id: 1, url: 'https://cdn.university.edu/lectures/rust-systems-architecture-1080p.mp4', kind: 'video', format: 'MP4', title: 'Rust Systems Architecture Keynote', resolution: '1080p' },
+        { id: 2, tab_id: 1, url: 'https://cdn.podcast.fm/episodes/zero-bloat-engineering.mp3', kind: 'audio', format: 'MP3', title: 'Zero-Bloat Browser Engineering Podcast', resolution: '' },
+        { id: 3, tab_id: 1, url: 'https://stream.academy.org/live/session-master.m3u8', kind: 'hls', format: 'HLS', title: 'Open Live Workshop Stream (.m3u8)', resolution: '720p' },
+      ],
+      jobs: [
+        { id: 101, filename: 'Rust_Systems_Architecture_Keynote_1080p.mp4', save_path: 'C:\\Users\\User\\Downloads\\Rust_Systems_Architecture_Keynote_1080p.mp4', mode_label: '4-Thread Turbo', status: 'downloading', downloaded_mb: 34.8, total_mb: 48.0, progress_pct: 73, threads: 4, error: null },
+        { id: 102, filename: 'Zero_Bloat_Browser_Engineering_Podcast.mp3', save_path: 'C:\\Users\\User\\Downloads\\Zero_Bloat_Browser_Engineering_Podcast.mp3', mode_label: '4-Thread Turbo', status: 'completed', downloaded_mb: 18.4, total_mb: 18.4, progress_pct: 100, threads: 4, error: null },
+      ],
+      active_downloads_count: 1,
+      ytdlp_available: true,
+      downloads_dir: 'C:\\Users\\User\\Downloads',
     },
     ...overrides,
   };
@@ -592,6 +618,11 @@ async function main() {
     await cdp.eval(`window.__bananaApplyState(${JSON.stringify(makeState({ deck_open: true, deck_tab: 'shield' }))}); window.__setEnglishSpeedDial();`);
     await sleep(100);
     await cdp.capturePng(path.join(SHOTS_DIR, '04-banana-shield-en.png'));
+
+    // Shot 5: Smart HTML5 Media Sniffer & 4-Thread IDM-Style Turbo Downloader + yt-dlp Bridge
+    await cdp.eval(`window.__bananaApplyState(${JSON.stringify(makeState({ deck_open: true, deck_tab: 'media' }))}); window.__setEnglishSpeedDial();`);
+    await sleep(100);
+    await cdp.capturePng(path.join(SHOTS_DIR, '05-media-turbo-downloader-en.png'));
 
     // STEP C: Deterministic 1080p30 English Promotional Video (20 seconds = 600 frames)
     console.log('4. Rendering 1080p30 English Promotional Video (600 deterministic frames)...');
