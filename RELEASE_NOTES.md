@@ -1,4 +1,4 @@
-# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.6.1`)
+# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.6.2`)
 
 ![Banana Browser Open-Source Rust Engine](docs/media/banana_brand_banner.png)
 
@@ -6,7 +6,19 @@
 
 ---
 
-## `v0.6.1` *(Latest Release — Windows GUI `Stdio` Fix & 100% Reliable YouTube 1080p MP4 / Audio Extraction)*
+## `v0.6.2` *(Latest Release — Full Chrome-Style Multi-Account Profile CRUD Manager: Create, Edit, Clear & Delete)*
+
+- **Editions**:
+  - **`BananaBrowser-Setup-x64.exe` (`~2.90 MB` — Recommended)**: 1-Click Zero-UAC Windows installer (`< 0.25s`), automatically creates **Desktop** and **Start Menu** shortcuts and registers in *Windows Installed Apps*.
+  - **`BananaBrowser-Portable-x64.exe` (`~2.90 MB`)**: Zero-install standalone executable for USB drives and portable workspaces.
+- **What's New in `v0.6.2`**:
+  1. **Create Unlimited Custom Isolated Profiles (`+ Add Profile` -> `profiles.json`)**: Users can now create up to 24 custom hardware-isolated profiles (e.g. multiple storefronts, client workspaces, creator accounts) with custom names, auto-generated 2-letter Chrome Avatar Ring monograms, and 8 Material accent colors—persisted automatically to `%LOCALAPPDATA%\BananaBrowser\profiles.json`.
+  2. **Inline Profile Renaming & Recoloring (`✎ Edit`)**: Rename or recolor any profile directly inside the `Profiles & Containers` drawer without interrupting or logging out existing cookie sessions.
+  3. **2-Step Safe Profile Deletion (`🗑️ Delete`) & Session Wipe (`↺ Clear Data`) with Two-Phase Storage GC**: Safely log out/clear cookies of any profile or permanently delete unneeded profiles with a 2-click inline confirmation guard; automatically closes associated child `WebView` instances to release Windows file locks and executes two-phase directory garbage collection on `%LOCALAPPDATA%\BananaBrowser\containers\<id>` while protecting core `Personal` and `Private` profiles from accidental deletion.
+
+---
+
+## `v0.6.1` *(Windows GUI `Stdio` Fix & 100% Reliable YouTube 1080p MP4 / Audio Extraction)*
 
 - **Editions**:
   - **`BananaBrowser-Setup-x64.exe` (`2.88 MB` — Recommended)**: 1-Click Zero-UAC Windows installer (`< 0.25s`), automatically creates **Desktop** and **Start Menu** shortcuts and registers in *Windows Installed Apps*.

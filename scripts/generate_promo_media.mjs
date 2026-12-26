@@ -363,11 +363,11 @@ const CTA_BANNER_HTML = `<!DOCTYPE html>
 </html>`;
 
 const MOCK_CONTAINERS = [
-  { id: 'personal', name_vi: 'Cá nhân', name_en: 'Personal', color: '#3B82F6', icon: '👤', incognito: false },
-  { id: 'shop1', name_vi: 'Shop 1', name_en: 'Shop 1', color: '#10B981', icon: '🛍️', incognito: false },
-  { id: 'shop2', name_vi: 'Shop 2', name_en: 'Shop 2', color: '#F97316', icon: '📦', incognito: false },
-  { id: 'work', name_vi: 'Công việc', name_en: 'Work', color: '#A855F7', icon: '💼', incognito: false },
-  { id: 'private', name_vi: 'Ẩn danh', name_en: 'Private', color: '#EF4444', icon: '🕵️', incognito: true },
+  { id: 'personal', name_vi: 'Cá nhân', name_en: 'Personal', color: '#3B82F6', badge: 'P', icon: '', incognito: false, builtin_locked: true },
+  { id: 'shop1', name_vi: 'Shop 1', name_en: 'Shop 1', color: '#10B981', badge: 'S1', icon: '', incognito: false, builtin_locked: false },
+  { id: 'shop2', name_vi: 'Shop 2', name_en: 'Shop 2', color: '#F97316', badge: 'S2', icon: '', incognito: false, builtin_locked: false },
+  { id: 'work', name_vi: 'Công việc', name_en: 'Work', color: '#A855F7', badge: 'W', icon: '', incognito: false, builtin_locked: false },
+  { id: 'private', name_vi: 'Ẩn danh', name_en: 'Private', color: '#EF4444', badge: '', icon: '', incognito: true, builtin_locked: true },
 ];
 
 function makeState(overrides = {}) {
@@ -415,13 +415,13 @@ function makeState(overrides = {}) {
     auto_check_updates: true,
     update: {
       status: 'up_to_date',
-      current_version: '0.6.0',
-      latest_version: '0.6.0',
+      current_version: '0.6.2',
+      latest_version: '0.6.2',
       release_url: 'https://github.com/duongbirken2510/Banana-Browser/releases',
       download_url: '',
       staged_exe_path: null,
-      message_en: 'You are running the latest version (v0.6.0).',
-      message_vi: 'Bạn đang dùng phiên bản mới nhất (v0.6.0).',
+      message_en: 'You are running the latest version (v0.6.2).',
+      message_vi: 'Bạn đang dùng phiên bản mới nhất (v0.6.2).',
     },
     media: {
       active_tab_media: [

@@ -9,7 +9,7 @@ mod shield;
 mod ui_html;
 mod updater;
 
-use containers::{ContainerManager, ContainerProfile};
+use containers::{verify_profile_crud_in_temp, ContainerManager, ContainerProfile};
 use downloader::{
     build_safe_output_filename, classify_open_media_url, is_tiktok_cdn_video_url,
     normalize_social_video_url, MediaDownloadManager, MediaDownloaderSnapshot,
@@ -76,6 +76,18 @@ enum ShellCommand {
     NewTab,
     #[serde(rename = "new_tab_in_container")]
     NewTabInContainer { container_id: String },
+    #[serde(rename = "create_container")]
+    CreateContainer { name: String, color: String },
+    #[serde(rename = "update_container")]
+    UpdateContainer {
+        id: String,
+        name: String,
+        color: String,
+    },
+    #[serde(rename = "delete_container")]
+    DeleteContainer { id: String },
+    #[serde(rename = "clear_container_data")]
+    ClearContainerData { id: String },
     #[serde(rename = "switch_tab")]
     SwitchTab { id: u64 },
     #[serde(rename = "close_tab")]
@@ -235,6 +247,15 @@ impl BrowserApp {
     ) -> Self {
         let containers = ContainerManager::new(data_dir.clone());
         let downloader = MediaDownloadManager::new(data_dir.clone());
+        let mut settings = settings;
+        if !containers
+            .profiles
+            .iter()
+            .any(|p| p.id == settings.default_container_id)
+        {
+            settings.default_container_id = "personal".to_string();
+            settings.save(&data_dir);
+        }
         let init_container = settings.default_container_id.clone();
         let mut app = Self {
             window,
@@ -878,23 +899,149 @@ impl BrowserApp {
                 self.create_tab(&cid, "banana://newtab", true);
             }
             ShellCommand::NewTabInContainer { container_id } => {
-                self.settings.default_container_id = container_id.clone();
+                let valid_id = if self
+                    .containers
+                    .profiles
+                    .iter()
+                    .any(|p| p.id == container_id)
+                {
+                    container_id
+                } else {
+                    "personal".to_string()
+                };
+                self.settings.default_container_id = valid_id.clone();
                 self.settings.save(&self.data_dir);
                 self.deck_open = false;
-                self.create_tab(&container_id, "banana://newtab", true);
-                let profile = self.containers.get_profile(&container_id);
+                self.create_tab(&valid_id, "banana://newtab", true);
+                let profile = self.containers.get_profile(&valid_id);
                 let msg = if self.is_en() {
-                    format!(
-                        "🗂️ Opened isolated container: {} {}",
-                        profile.icon, profile.name_en
-                    )
+                    format!("Switched to isolated profile: {}", profile.name_en)
                 } else {
-                    format!(
-                        "🗂️ Đã mở không gian cô lập: {} {}",
-                        profile.icon, profile.name_vi
-                    )
+                    format!("Đã mở Hồ sơ cô lập: {}", profile.name_vi)
                 };
                 self.show_toast(&msg);
+            }
+            ShellCommand::CreateContainer { name, color } => {
+                match self.containers.create_profile(&name, &color) {
+                    Ok(created) => {
+                        self.settings.default_container_id = created.id.clone();
+                        self.settings.save(&self.data_dir);
+                        self.push_state_to_shell();
+                        let msg = if self.is_en() {
+                            format!(
+                                "Created isolated profile '{}' — click its card to open a tab.",
+                                created.name_en
+                            )
+                        } else {
+                            format!(
+                                "Đã tạo Hồ sơ cô lập '{}' — bấm vào thẻ để mở Tab mới.",
+                                created.name_vi
+                            )
+                        };
+                        self.show_toast(&msg);
+                    }
+                    Err(err) => self.show_toast(&err),
+                }
+            }
+            ShellCommand::UpdateContainer { id, name, color } => {
+                match self.containers.update_profile(&id, &name, &color) {
+                    Ok(updated) => {
+                        self.push_state_to_shell();
+                        let msg = if self.is_en() {
+                            format!("Updated profile '{}'", updated.name_en)
+                        } else {
+                            format!("Đã cập nhật Hồ sơ '{}'", updated.name_vi)
+                        };
+                        self.show_toast(&msg);
+                    }
+                    Err(err) => self.show_toast(&err),
+                }
+            }
+            ShellCommand::DeleteContainer { id } => {
+                if id == "personal" || id == "private" {
+                    self.show_toast(if self.is_en() {
+                        "Core Personal and Private profiles cannot be deleted."
+                    } else {
+                        "Hồ sơ gốc Cá nhân và Ẩn danh được khóa bảo vệ, không thể xóa."
+                    });
+                    return;
+                }
+
+                // 1. Close and release all live child WebViews belonging to this profile FIRST so file locks drop
+                let removed_tab_ids: Vec<u64> = self
+                    .tabs
+                    .iter()
+                    .filter(|t| t.container_id == id)
+                    .map(|t| t.id)
+                    .collect();
+                for tid in removed_tab_ids {
+                    self.downloader.clear_tab_media(tid);
+                }
+                self.tabs.retain(|t| t.container_id != id);
+
+                if self.settings.default_container_id == id {
+                    self.settings.default_container_id = "personal".to_string();
+                    self.settings.save(&self.data_dir);
+                }
+
+                if self.tabs.is_empty() {
+                    self.create_tab("personal", "banana://newtab", true);
+                } else if !self.tabs.iter().any(|t| t.id == self.active_tab_id) {
+                    let first_id = self.tabs[0].id;
+                    self.active_tab_id = first_id;
+                    if self.tabs[0].hibernated {
+                        self.wake_tab_by_index(0);
+                    }
+                }
+
+                match self.containers.delete_profile(&id) {
+                    Ok(removed_name) => {
+                        let _ = trim_all_browser_memory(self.eco_qos_enabled);
+                        self.relayout();
+                        self.push_state_to_shell();
+                        let msg = if self.is_en() {
+                            format!("Deleted profile '{removed_name}' and wiped its isolated cookies.")
+                        } else {
+                            format!("Đã xóa Hồ sơ '{removed_name}' và dọn sạch toàn bộ cookie/đăng nhập.")
+                        };
+                        self.show_toast(&msg);
+                    }
+                    Err(err) => {
+                        self.relayout();
+                        self.push_state_to_shell();
+                        self.show_toast(&err);
+                    }
+                }
+            }
+            ShellCommand::ClearContainerData { id } => {
+                // Drop active WebViews in this profile back to New Tab so WebView2 releases Cookies file handles
+                let new_tab_lbl = self.new_tab_label();
+                for tab in &mut self.tabs {
+                    if tab.container_id == id {
+                        self.downloader.clear_tab_media(tab.id);
+                        tab.webview = None;
+                        tab.url = "banana://newtab".to_string();
+                        tab.favicon_url.clear();
+                        tab.title = new_tab_lbl.clone();
+                        tab.hibernated = false;
+                        tab.audio_only = false;
+                        tab.has_video = false;
+                    }
+                }
+                match self.containers.clear_profile_data(&id) {
+                    Ok(label) => {
+                        let _ = trim_all_browser_memory(self.eco_qos_enabled);
+                        self.relayout();
+                        self.push_state_to_shell();
+                        let msg = if self.is_en() {
+                            format!("Cleared all cookies & login sessions in '{label}'.")
+                        } else {
+                            format!("Đã đăng xuất & xóa sạch cookie trong Hồ sơ '{label}'.")
+                        };
+                        self.show_toast(&msg);
+                    }
+                    Err(err) => self.show_toast(&err),
+                }
             }
             ShellCommand::SwitchTab { id } => self.switch_tab(id),
             ShellCommand::CloseTab { id } => self.close_tab(id),
@@ -1598,7 +1745,11 @@ fn run_headless_self_test() -> i32 {
             && !safe_fn.contains('?')
     );
 
-    println!("=== ALL 9 SELF-TESTS PASSED ===");
+    let tmp_profiles_dir = env::temp_dir().join("BananaBrowser_ProfileCrud_SelfTest");
+    verify_profile_crud_in_temp(&tmp_profiles_dir);
+    println!("[10/10] Multi-Account Profile CRUD -> Create, Edit, Persist, Lock Guard & Delete verified=true");
+
+    println!("=== ALL 10 SELF-TESTS PASSED ===");
     0
 }
 

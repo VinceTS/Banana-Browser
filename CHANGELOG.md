@@ -2,6 +2,11 @@
 
 All notable changes to **Banana Browser** are documented in this file.
 
+## [0.6.2] - 2026-12-26
+
+### Added
+- **Full Multi-Account Profile CRUD Manager (`src/containers.rs` + `src/ui_html.rs` + `src/main.rs`)**: Persistent `%LOCALAPPDATA%\BananaBrowser\profiles.json` store supporting custom profile creation (`+ Add Profile` with 8 Chrome Avatar Ring colors and smart 2-letter monograms), live renaming/recoloring (`✎`), 2-step confirmed cookie/session clearing (`↺`), 2-step confirmed profile deletion (`🗑️`) with WebView handle teardown + two-phase directory garbage collection, and Stage 10 automated CRUD self-testing.
+
 ## [0.6.1] - 2026-12-26
 
 ### Fixed

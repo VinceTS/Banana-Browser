@@ -591,21 +591,115 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
   .container-cards {
     display: grid;
-    grid-template-columns: repeat(5, minmax(140px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
     gap: 8px;
+    max-height: 132px;
+    overflow-y: auto;
+    padding-right: 2px;
   }
   .c-card {
+    position: relative;
     background: var(--chrome-card);
     border: 1px solid var(--chrome-border);
     border-radius: 12px;
-    padding: 11px 13px;
+    padding: 10px 12px;
     cursor: pointer;
     transition: border-color 0.12s ease, background 0.12s ease;
   }
   .c-card:hover { background: var(--chrome-elev); border-color: var(--blue-focus); }
-  .c-card-title { font-weight: 600; font-size: 13px; display: flex; align-items: center; gap: 7px; margin-bottom: 4px; }
-  .c-card-desc { font-size: 11px; color: var(--text-muted); line-height: 1.35; }
+  .c-card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 5px;
+  }
+  .c-card-title {
+    font-weight: 600;
+    font-size: 12.5px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .c-mini-ring {
+    width: 21px;
+    height: 21px;
+    border-radius: 50%;
+    border: 2px solid #3B82F6;
+    background: #1B1C20;
+    color: var(--text-main);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 9.5px;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+  .c-card-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+  .c-act-btn {
+    min-width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0 4px;
+    font-size: 10px;
+    font-weight: 600;
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+  .c-act-btn:hover {
+    background: rgba(255, 255, 255, 0.12);
+    color: #FFFFFF;
+  }
+  .c-act-btn.confirm-warn {
+    background: rgba(245, 197, 24, 0.2);
+    color: var(--banana);
+  }
+  .c-act-btn.confirm-del {
+    background: rgba(232, 17, 35, 0.85);
+    color: #FFFFFF;
+  }
+  .c-card-desc { font-size: 11px; color: var(--text-muted); line-height: 1.3; }
   .c-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+
+  .profile-editor-bar {
+    display: none;
+    align-items: center;
+    gap: 8px;
+    background: #1B1C20;
+    border: 1px solid var(--blue-focus);
+    border-radius: 10px;
+    padding: 7px 11px;
+    margin-bottom: 8px;
+    flex-wrap: wrap;
+  }
+  .profile-editor-bar.open { display: flex; }
+  .swatch-btn {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    border: 2px solid transparent;
+    cursor: pointer;
+    padding: 0;
+    transition: transform 0.1s ease, border-color 0.1s ease;
+  }
+  .swatch-btn.selected {
+    border-color: #FFFFFF;
+    transform: scale(1.16);
+  }
 
   .log-list {
     max-height: 132px;
@@ -985,8 +1079,25 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       </div>
     </div>
 
-    <!-- PANE 1: MULTI-ACCOUNT CONTAINERS -->
+    <!-- PANE 1: MULTI-ACCOUNT CONTAINERS (FULL CREATE / EDIT / CLEAR / DELETE MANAGER) -->
     <div id="pane-containers" style="display:none">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;gap:8px">
+        <span style="font-size:11.5px;color:var(--text-muted)" id="profiles-summary-lbl">Isolated Multi-Account Profiles · Independent Cookies, LocalStorage & Logins</span>
+        <button class="pill-btn cta-gold" style="height:25px;padding:0 11px;font-size:11.5px" id="btn-add-profile" onclick="openProfileEditor(null)">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          <span id="lbl-add-profile">Add Profile</span>
+        </button>
+      </div>
+
+      <!-- Inline Create / Edit Profile Bar -->
+      <div class="profile-editor-bar" id="profile-editor-bar">
+        <span style="font-size:11.5px;font-weight:600;color:var(--blue-focus)" id="profile-editor-mode">New Profile</span>
+        <input id="profile-name-input" type="text" maxlength="28" style="flex:1;min-width:170px;height:26px;border-radius:999px;border:1px solid var(--chrome-border);background:#25272D;color:var(--text-main);padding:0 12px;font-size:12px;outline:none;user-select:text" placeholder="Profile name (e.g. Shop 3, TikTok, Accounting)..." />
+        <div style="display:flex;align-items:center;gap:5px" id="profile-color-swatches"></div>
+        <button class="pill-btn cta-gold" style="height:25px;padding:0 12px;font-size:11.5px" onclick="saveProfileEditor()" id="btn-save-profile">Save</button>
+        <button class="pill-btn" style="height:25px;padding:0 10px;font-size:11.5px" onclick="closeProfileEditor()" id="btn-cancel-profile">Cancel</button>
+      </div>
+
       <div class="container-cards" id="container-cards-grid"></div>
     </div>
 
@@ -1509,11 +1620,92 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
   function profileShortCode(c, isEn) {
     if (c.incognito) return SVG_ICONS.incognito;
+    if (c.badge && c.badge.trim()) return c.badge.trim().slice(0, 2).toUpperCase();
     const label = (isEn ? c.name_en : c.name_vi) || 'P';
     if (c.id === 'shop1') return 'S1';
     if (c.id === 'shop2') return 'S2';
     return label.trim().charAt(0).toUpperCase();
   }
+
+  const PROFILE_COLORS = ['#3B82F6', '#10B981', '#F97316', '#A855F7', '#EC4899', '#06B6D4', '#EAB308', '#6366F1'];
+  let editingProfileId = null;
+  let selectedProfileColor = PROFILE_COLORS[0];
+  let pendingCardConfirm = null; // { id, action: 'delete' | 'clear' }
+
+  function renderColorSwatches() {
+    const box = document.getElementById('profile-color-swatches');
+    if (!box) return;
+    box.innerHTML = '';
+    PROFILE_COLORS.forEach(col => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'swatch-btn' + (col.toUpperCase() === selectedProfileColor.toUpperCase() ? ' selected' : '');
+      b.style.background = col;
+      b.onclick = () => {
+        selectedProfileColor = col;
+        renderColorSwatches();
+      };
+      box.appendChild(b);
+    });
+  }
+
+  function openProfileEditor(profileObj) {
+    const isEn = currentLang === 'en';
+    const bar = document.getElementById('profile-editor-bar');
+    const inp = document.getElementById('profile-name-input');
+    const modeLbl = document.getElementById('profile-editor-mode');
+    const grid = document.getElementById('container-cards-grid');
+
+    if (profileObj) {
+      editingProfileId = profileObj.id;
+      selectedProfileColor = profileObj.color || PROFILE_COLORS[0];
+      inp.value = isEn ? profileObj.name_en : profileObj.name_vi;
+      modeLbl.textContent = isEn ? 'Edit Profile:' : 'Sửa Hồ sơ:';
+    } else {
+      editingProfileId = null;
+      const nextColorIdx = (lastState && lastState.containers) ? (lastState.containers.length % PROFILE_COLORS.length) : 0;
+      selectedProfileColor = PROFILE_COLORS[nextColorIdx];
+      inp.value = '';
+      modeLbl.textContent = isEn ? 'New Profile:' : 'Tạo Hồ sơ:';
+    }
+    inp.placeholder = isEn
+      ? 'Profile name (e.g. Shop 3, TikTok, Work)...'
+      : 'Nhập tên Hồ sơ (VD: Shop Giày, TikTok 2, Kế toán)...';
+    document.getElementById('btn-save-profile').textContent = isEn ? 'Save' : 'Lưu';
+    document.getElementById('btn-cancel-profile').textContent = isEn ? 'Cancel' : 'Hủy';
+    renderColorSwatches();
+    bar.classList.add('open');
+    if (grid) grid.style.maxHeight = '88px';
+    setTimeout(() => { inp.focus(); inp.select(); }, 20);
+  }
+
+  function closeProfileEditor() {
+    editingProfileId = null;
+    const bar = document.getElementById('profile-editor-bar');
+    const grid = document.getElementById('container-cards-grid');
+    if (bar) bar.classList.remove('open');
+    if (grid) grid.style.maxHeight = '132px';
+  }
+
+  function saveProfileEditor() {
+    const inp = document.getElementById('profile-name-input');
+    const name = (inp.value || '').trim();
+    if (!name) {
+      inp.focus();
+      return;
+    }
+    if (editingProfileId) {
+      sendCmd({ type: 'update_container', id: editingProfileId, name, color: selectedProfileColor });
+    } else {
+      sendCmd({ type: 'create_container', name, color: selectedProfileColor });
+    }
+    closeProfileEditor();
+  }
+
+  document.getElementById('profile-name-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') saveProfileEditor();
+    else if (e.key === 'Escape') closeProfileEditor();
+  });
 
   window.__bananaApplyState = function(state) {
     lastState = state;
@@ -1927,7 +2119,19 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       autoBtn.classList.toggle('active-green', on);
     }
 
-    // Container Profile Cards inside Drawer
+    // Container Profile Cards inside Drawer (with Create / Edit / Clear Data / Delete controls)
+    document.getElementById('tile-containers').textContent = isEn
+      ? `${state.containers.length} Ready`
+      : `${state.containers.length} Hồ sơ`;
+    const profSum = document.getElementById('profiles-summary-lbl');
+    if (profSum) {
+      profSum.textContent = isEn
+        ? `${state.containers.length} Isolated Profiles · Independent Cookies, Storage & Logins`
+        : `${state.containers.length} Hồ sơ cô lập · Tách biệt 100% Cookie & Phiên đăng nhập`;
+    }
+    const addLbl = document.getElementById('lbl-add-profile');
+    if (addLbl) addLbl.textContent = isEn ? 'Add Profile' : 'Thêm Hồ sơ';
+
     const cGrid = document.getElementById('container-cards-grid');
     cGrid.innerHTML = '';
     state.containers.forEach(c => {
@@ -1935,16 +2139,118 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       card.className = 'c-card';
       if (c.id === state.default_container_id) card.style.borderColor = c.color;
       card.onclick = () => sendCmd({ type: 'new_tab_in_container', container_id: c.id });
+
       const label = isEn ? c.name_en : c.name_vi;
       const desc = c.incognito
         ? (isEn ? 'Ephemeral session wiped on exit' : 'Không lưu lịch sử & cookie sau khi đóng')
         : (isEn ? '100% isolated cookies & login session' : 'Cookie & phiên đăng nhập tách biệt 100%');
       const ctaLine = isEn ? '+ Open Tab in Profile' : '+ Mở Tab trong Hồ sơ này';
-      card.innerHTML = `
-        <div class="c-card-title"><span class="c-dot" style="background:${c.color}"></span><span>${label}</span></div>
-        <div class="c-card-desc">${desc}</div>
-        <div style="margin-top:8px;font-size:11px;color:var(--blue-focus);font-weight:500">${ctaLine}</div>
-      `;
+
+      const topRow = document.createElement('div');
+      topRow.className = 'c-card-top';
+
+      const titleWrap = document.createElement('div');
+      titleWrap.className = 'c-card-title';
+      const miniRing = document.createElement('span');
+      miniRing.className = 'c-mini-ring';
+      miniRing.style.borderColor = c.color;
+      miniRing.innerHTML = profileShortCode(c, isEn);
+      const nameSpan = document.createElement('span');
+      nameSpan.style.overflow = 'hidden';
+      nameSpan.style.textOverflow = 'ellipsis';
+      nameSpan.textContent = label;
+      titleWrap.appendChild(miniRing);
+      titleWrap.appendChild(nameSpan);
+      topRow.appendChild(titleWrap);
+
+      const actRow = document.createElement('div');
+      actRow.className = 'c-card-actions';
+
+      if (!c.incognito) {
+        // 1. Edit Name & Color Button
+        const editBtn = document.createElement('button');
+        editBtn.className = 'c-act-btn';
+        editBtn.title = isEn ? 'Rename or change profile color' : 'Đổi tên hoặc màu Hồ sơ';
+        editBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+        editBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          openProfileEditor(c);
+        };
+        actRow.appendChild(editBtn);
+
+        // 2. Clear Session / Logout Data Button (2-step safe confirm)
+        const isConfirmClear = pendingCardConfirm && pendingCardConfirm.id === c.id && pendingCardConfirm.action === 'clear';
+        const clearBtn = document.createElement('button');
+        clearBtn.className = 'c-act-btn' + (isConfirmClear ? ' confirm-warn' : '');
+        clearBtn.title = isEn ? 'Clear cookies & log out all sites in this profile' : 'Xóa sạch cookie & đăng xuất Hồ sơ này';
+        if (isConfirmClear) {
+          clearBtn.textContent = isEn ? 'Clear?' : 'Xóa phiên?';
+        } else {
+          clearBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>';
+        }
+        clearBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          if (isConfirmClear) {
+            pendingCardConfirm = null;
+            sendCmd({ type: 'clear_container_data', id: c.id });
+          } else {
+            pendingCardConfirm = { id: c.id, action: 'clear' };
+            window.__bananaApplyState(lastState);
+            clearTimeout(window.__confirmProfileTimer);
+            window.__confirmProfileTimer = setTimeout(() => {
+              pendingCardConfirm = null;
+              if (lastState) window.__bananaApplyState(lastState);
+            }, 3500);
+          }
+        };
+        actRow.appendChild(clearBtn);
+      }
+
+      if (!c.builtin_locked && !c.incognito && c.id !== 'personal' && c.id !== 'private') {
+        // 3. Delete Profile & Storage Button (2-step safe confirm)
+        const isConfirmDel = pendingCardConfirm && pendingCardConfirm.id === c.id && pendingCardConfirm.action === 'delete';
+        const delBtn = document.createElement('button');
+        delBtn.className = 'c-act-btn' + (isConfirmDel ? ' confirm-del' : '');
+        delBtn.title = isEn ? 'Delete profile and wipe storage' : 'Xóa Hồ sơ này khỏi máy';
+        if (isConfirmDel) {
+          delBtn.textContent = isEn ? 'Delete?' : 'Xóa?';
+        } else {
+          delBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>';
+        }
+        delBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          if (isConfirmDel) {
+            pendingCardConfirm = null;
+            sendCmd({ type: 'delete_container', id: c.id });
+          } else {
+            pendingCardConfirm = { id: c.id, action: 'delete' };
+            window.__bananaApplyState(lastState);
+            clearTimeout(window.__confirmProfileTimer);
+            window.__confirmProfileTimer = setTimeout(() => {
+              pendingCardConfirm = null;
+              if (lastState) window.__bananaApplyState(lastState);
+            }, 3500);
+          }
+        };
+        actRow.appendChild(delBtn);
+      }
+
+      topRow.appendChild(actRow);
+      card.appendChild(topRow);
+
+      const descDiv = document.createElement('div');
+      descDiv.className = 'c-card-desc';
+      descDiv.textContent = desc;
+      card.appendChild(descDiv);
+
+      const ctaDiv = document.createElement('div');
+      ctaDiv.style.marginTop = '7px';
+      ctaDiv.style.fontSize = '11px';
+      ctaDiv.style.color = 'var(--blue-focus)';
+      ctaDiv.style.fontWeight = '500';
+      ctaDiv.textContent = ctaLine;
+      card.appendChild(ctaDiv);
+
       cGrid.appendChild(card);
     });
   };
