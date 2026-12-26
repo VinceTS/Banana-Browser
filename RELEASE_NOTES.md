@@ -1,4 +1,4 @@
-# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.4.0`)
+# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.5.0`)
 
 ![Banana Browser Open-Source Rust Engine](docs/media/banana_brand_banner.png)
 
@@ -6,7 +6,20 @@
 
 ---
 
-## `v0.4.0` *(Latest Release — Smart Media Sniffer & 4-Thread Turbo Downloader)*
+## `v0.5.0` *(Latest Release — TikTok & YouTube SPA Video Grabber, Clean Zen UI & Bidirectional `Alt+A`)*
+
+- **Editions**:
+  - **`BananaBrowser-Setup-x64.exe` (`2.86 MB` — Recommended)**: 1-Click Zero-UAC Windows installer (`< 0.25s`), automatically creates **Desktop** and **Start Menu** shortcuts and registers in *Windows Installed Apps*.
+  - **`BananaBrowser-Portable-x64.exe` (`2.86 MB`)**: Zero-install standalone executable for USB drives and portable workspaces.
+- **What's New in `v0.5.0`**:
+  1. **Authenticated TikTok Feed & Direct CDN `.MP4` Grabber**: Captures TikTok video streams (`v16-webapp-prime.tiktok.com/video/tos/...` and `tiktokcdn`) across `/foryou`, creator profiles, and `/video/ID` pages via both COM `WebResourceRequested` and viewport-centered active `<video>`/`xgwrapper` inspection—downloading directly through the authenticated WebView2 session (`tt_chain_token` cookie preserved) into `Downloads` with automatic `yt-dlp` permalink fallback.
+  2. **Real-Time YouTube & SPA URL Synchronization + Zero-Friction `yt-dlp` Auto-Setup**: Hooks `history.pushState`, `history.replaceState`, and `popstate` so SPA navigation on YouTube (`/watch`, `/shorts/`), TikTok, and social Reels immediately updates the address bar and registers 1-click `🎬 MP4` and `🎵 Audio` rows (auto-installing `yt-dlp.exe` on first click and passing `--js-runtimes node --remote-components ejs:github` when Node.js is available).
+  3. **Clean Zen Minimalist UI (`80px` Two-Row Chrome + Contextual Omnibox)**: Removed 7 redundant toolbar text pills; embedded `🛡️` Shield and contextual `⬇️` Media, `🎧 0% GPU`, and `📺 PiP` smart chips directly inside the unified Omnibox (hidden automatically on plain text pages, illuminating only when video/audio is detected), positioned `+` adjacent to the last open tab, and moved toast notifications to the top-right tab strip spacer so controls are never obscured.
+  4. **Smart Bidirectional `Alt + A` Bilingual Translation**: Automatically detects paragraph language (Vietnamese diacritics vs. English/foreign prose) to translate `EN → VI` or `VI → EN` inline regardless of whether the browser UI language is set to English or Vietnamese.
+
+---
+
+## `v0.4.0` *(Smart Media Sniffer & 4-Thread Turbo Downloader)*
 
 - **Editions**:
   - **`BananaBrowser-Setup-x64.exe` (`2.83 MB` — Recommended)**: 1-Click Zero-UAC Windows installer (`< 0.25s`), automatically creates **Desktop** and **Start Menu** shortcuts and registers in *Windows Installed Apps*.

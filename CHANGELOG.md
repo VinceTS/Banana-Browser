@@ -2,6 +2,13 @@
 
 All notable changes to **Banana Browser** are documented in this file.
 
+## [0.5.0] - 2026-12-26
+
+### Added
+- **TikTok & YouTube SPA Video Grabber (`src/shield.rs` + `src/downloader.rs`)**: Real-time `history.pushState`/`replaceState` SPA URL synchronization, viewport-centered TikTok `/foryou` `xgwrapper` permalink & `v16-webapp-prime` CDN MP4 stream detection, authenticated in-session Blob MP4 saving (`__bananaFetchDownload`), and 1-click YouTube Watch/Shorts `MP4` & `Audio` extraction with automatic `yt-dlp.exe` bootstrap + Node.js EJS runtime flags.
+- **Clean Zen Minimalist Omnibox (`src/ui_html.rs`)**: Reduced top chrome to `80px`, embedded `🛡️` Shield and contextual `⬇️` Media / `🎧 0% GPU` / `📺 PiP` smart chips inside the URL bar (auto-hidden when no media is present), placed `+` adjacent to the last tab, and anchored non-overlapping toast pills in the Row 1 spacer.
+- **Smart Bidirectional `Alt + A` Inline Translation**: Auto-detects paragraph language to translate foreign/English articles to Vietnamese and Vietnamese articles to English regardless of UI language setting.
+
 ## [0.4.0] - 2026-12-26
 
 ### Added

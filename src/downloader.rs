@@ -43,12 +43,17 @@ pub struct DetectedMediaItem {
     pub id: u64,
     pub tab_id: u64,
     pub url: String,
+    pub page_permalink: String,
     /// `"video"` | `"audio"` | `"hls"`
     pub kind: String,
-    /// `"MP4"` | `"WEBM"` | `"MP3"` | `"M4A"` | `"WAV"` | `"HLS"` ...
+    /// `"MP4"` | `"TIKTOK MP4"` | `"TIKTOK HD"` | `"YOUTUBE"` | `"MP3"` | `"HLS"` ...
     pub format: String,
     pub title: String,
     pub resolution: String,
+    /// True for cookie-bound CDN streams (e.g. TikTok `v16-webapp-prime`) that download best via authenticated browser `fetch()`
+    pub in_page_fetch: bool,
+    /// True for MSE/social video permalinks (YouTube Watch/Shorts, TikTok Permalink, Reels) extracted via `yt-dlp`
+    pub use_ytdlp: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -144,24 +149,59 @@ impl MediaDownloadManager {
         None
     }
 
+    /// Prunes stale SPA page-permalink entries when navigating to a new video within an SPA,
+    /// while preserving direct CDN media streams captured milliseconds earlier.
+    pub fn prune_stale_spa_permalinks(&self, tab_id: u64, active_page_url: &str) {
+        if let Ok(mut map) = self.detected_by_tab.lock() {
+            if let Some(list) = map.get_mut(&tab_id) {
+                list.retain(|item| !item.use_ytdlp || item.url == active_page_url || item.url.contains("/video/"));
+            }
+        }
+    }
+
     pub fn clear_tab_media(&self, tab_id: u64) {
         if let Ok(mut map) = self.detected_by_tab.lock() {
             map.remove(&tab_id);
         }
     }
 
-    /// Records a detected open HTML5 video/audio/HLS stream for a specific tab (`< 0.001 ms`).
-    pub fn record_media_candidate(
+    /// Records a detected open HTML5 video/audio/HLS stream or SPA video permalink (`< 0.001 ms`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_rich_media_candidate(
         &self,
         tab_id: u64,
         raw_url: &str,
+        page_permalink: &str,
         hint_title: &str,
         hint_res: &str,
+        format_override: &str,
+        in_page_fetch: bool,
+        use_ytdlp: bool,
         is_media_ctx: bool,
     ) -> bool {
-        let Some((kind, format)) = classify_open_media_url(raw_url, is_media_ctx) else {
+        if !(raw_url.starts_with("http://") || raw_url.starts_with("https://")) {
+            return false;
+        }
+
+        let is_tt_cdn = is_tiktok_cdn_video_url(raw_url);
+        let final_in_page = in_page_fetch || is_tt_cdn;
+
+        let (kind, mut format) = if use_ytdlp {
+            let fmt = if !format_override.trim().is_empty() {
+                format_override.trim().to_string()
+            } else {
+                "VIDEO HD".to_string()
+            };
+            ("video".to_string(), fmt)
+        } else if let Some((k, f)) = classify_open_media_url(raw_url, is_media_ctx) {
+            (k, f)
+        } else {
             return false;
         };
+
+        if !format_override.trim().is_empty() {
+            format = format_override.trim().to_string();
+        }
 
         let Ok(mut map) = self.detected_by_tab.lock() else {
             return false;
@@ -170,12 +210,14 @@ impl MediaDownloadManager {
         if list.iter().any(|item| item.url == raw_url) {
             return false;
         }
-        if list.len() >= 15 {
+        if list.len() >= 18 {
             list.remove(0);
         }
 
         let title = if !hint_title.trim().is_empty() {
             hint_title.trim().to_string()
+        } else if is_tt_cdn {
+            "TikTok Video Stream (Direct CDN)".to_string()
         } else {
             derive_display_name_from_url(raw_url, &format)
         };
@@ -185,21 +227,50 @@ impl MediaDownloadManager {
             id,
             tab_id,
             url: raw_url.to_string(),
+            page_permalink: if page_permalink.trim().is_empty() {
+                raw_url.to_string()
+            } else {
+                page_permalink.trim().to_string()
+            },
             kind,
             format,
             title,
             resolution: hint_res.to_string(),
+            in_page_fetch: final_in_page,
+            use_ytdlp,
         });
         true
     }
 
+    /// Records a completed browser-session native download (e.g. authenticated TikTok Blob save) into the Download Queue.
+    pub fn record_completed_browser_download(&self, save_path: PathBuf, filename: String) {
+        let size_bytes = fs::metadata(&save_path).map(|m| m.len()).unwrap_or(0);
+        let job_id = self.next_job_id.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut list) = self.jobs.lock() {
+            list.push(DownloadJobInternal {
+                id: job_id,
+                filename,
+                save_path,
+                mode_label: "Session Direct".to_string(),
+                status: "completed".to_string(),
+                downloaded_bytes: Arc::new(AtomicU64::new(size_bytes)),
+                total_bytes: Arc::new(AtomicU64::new(size_bytes)),
+                progress_override: Some(100),
+                threads: 1,
+                error: None,
+            });
+        }
+    }
+
     pub fn snapshot(&self, active_tab_id: u64) -> MediaDownloaderSnapshot {
-        let active_tab_media = self
+        let mut active_tab_media = self
             .detected_by_tab
             .lock()
             .ok()
             .and_then(|m| m.get(&active_tab_id).cloned())
             .unwrap_or_default();
+        // Show most recently detected video/audio stream at the very top!
+        active_tab_media.reverse();
 
         let mut active_downloads_count = 0usize;
         let jobs_snap: Vec<DownloadJobSnapshot> = self
@@ -444,6 +515,27 @@ impl MediaDownloadManager {
 
             let mut cmd = Command::new(&ytdlp_exe);
             cmd.args(["--newline", "--no-playlist", "-N", "4", "-o", &out_str]);
+
+            // Enable Node.js EJS challenge solver automatically when Node.js is installed (required by YouTube in yt-dlp 2026+)
+            let has_node = Command::new("where.exe")
+                .arg("node.exe")
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            if has_node {
+                cmd.args(["--js-runtimes", "node", "--remote-components", "ejs:github"]);
+            }
+
+            if page_url.to_ascii_lowercase().contains("tiktok.com") {
+                cmd.args([
+                    "--referer",
+                    "https://www.tiktok.com/",
+                    "--user-agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                ]);
+            }
+
             if audio_only {
                 let has_ffmpeg = Command::new("where.exe")
                     .arg("ffmpeg.exe")
@@ -470,12 +562,24 @@ impl MediaDownloadManager {
 
             let result = match cmd.spawn() {
                 Ok(mut child) => {
+                    let stderr_handle = child.stderr.take().map(|err_pipe| {
+                        std::thread::spawn(move || {
+                            let reader = BufReader::new(err_pipe);
+                            let mut last_err = String::new();
+                            for l in reader.lines().map_while(Result::ok) {
+                                let t = l.trim();
+                                if t.starts_with("ERROR:") || (!t.is_empty() && !t.starts_with("WARNING:")) {
+                                    last_err = t.to_string();
+                                }
+                            }
+                            last_err
+                        })
+                    });
+
                     if let Some(stdout) = child.stdout.take() {
                         let reader = BufReader::new(stdout);
                         for line in reader.lines().map_while(Result::ok) {
-                            // Parse destination filename: `[download] Destination: C:\...\Title.mp4`
-                            if let Some(dest) = line.strip_prefix("[download] Destination: ") {
-                                let p = PathBuf::from(dest.trim());
+                            if let Some(p) = parse_ytdlp_destination_path(&line) {
                                 if let Ok(mut list) = jobs_ref.lock() {
                                     if let Some(j) = list.iter_mut().find(|x| x.id == job_id) {
                                         if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
@@ -493,9 +597,18 @@ impl MediaDownloadManager {
                             }
                         }
                     }
+                    let err_detail = stderr_handle
+                        .and_then(|h| h.join().ok())
+                        .unwrap_or_default();
                     match child.wait() {
                         Ok(st) if st.success() => Ok(()),
-                        Ok(st) => Err(format!("yt-dlp exited with status {st} (stream may be DRM-protected or restricted)")),
+                        Ok(st) => {
+                            if err_detail.is_empty() {
+                                Err(format!("yt-dlp exited with status {st}"))
+                            } else {
+                                Err(err_detail)
+                            }
+                        }
                         Err(e) => Err(format!("yt-dlp wait error: {e}")),
                     }
                 }
@@ -528,6 +641,23 @@ impl MediaDownloadManager {
     }
 }
 
+/// Detects direct TikTok CDN MP4 stream URLs (`v16-webapp-prime.tiktok.com/video/tos/...` or `tiktokcdn.com`).
+pub fn is_tiktok_cdn_video_url(raw_url: &str) -> bool {
+    let lower = raw_url.to_ascii_lowercase();
+    let is_tt_host = lower.contains("tiktokcdn")
+        || lower.contains("webapp-prime.tiktok")
+        || lower.contains("tiktokv.com")
+        || lower.contains("byteoversea.com");
+    if !is_tt_host {
+        return false;
+    }
+    let is_video_stream = lower.contains("/video/tos/")
+        || lower.contains("mime_type=video_mp4")
+        || lower.contains("vr_type=");
+    let is_partial_chunk = lower.contains("bytestart=") || lower.contains("byteend=");
+    is_video_stream && !is_partial_chunk
+}
+
 /// Classifies open, non-DRM HTML5 video/audio/HLS stream URLs.
 /// Strictly ignores DRM endpoints (`widevine`, `playready`, `fairplay`, `drm`, `license`)
 /// and fragmented ad/telemetry beacons.
@@ -555,6 +685,10 @@ pub fn classify_open_media_url(raw_url: &str, is_media_ctx: bool) -> Option<(Str
     ];
     if blocked_tokens.iter().any(|t| lower.contains(t)) {
         return None;
+    }
+
+    if is_tiktok_cdn_video_url(raw_url) {
+        return Some(("video".to_string(), "TIKTOK MP4".to_string()));
     }
 
     let parsed = Url::parse(raw_url).ok()?;
@@ -1032,6 +1166,26 @@ fn download_open_hls_playlist(
     let _ = fs::remove_file(save_path);
     fs::rename(&merge_tmp, save_path).map_err(|e| format!("Finalize HLS failed: {e}"))?;
     Ok(())
+}
+
+fn parse_ytdlp_destination_path(line: &str) -> Option<PathBuf> {
+    if let Some(dest) = line.strip_prefix("[download] Destination: ") {
+        return Some(PathBuf::from(dest.trim()));
+    }
+    if let Some(dest) = line.strip_prefix("[ExtractAudio] Destination: ") {
+        return Some(PathBuf::from(dest.trim()));
+    }
+    if let Some(rest) = line.strip_prefix("[Merger] Merging formats into \"") {
+        if let Some(path_str) = rest.strip_suffix('"') {
+            return Some(PathBuf::from(path_str.trim()));
+        }
+    }
+    if let Some(rest) = line.strip_prefix("[download] ") {
+        if let Some(path_str) = rest.strip_suffix(" has already been downloaded") {
+            return Some(PathBuf::from(path_str.trim()));
+        }
+    }
+    None
 }
 
 fn parse_ytdlp_percent(line: &str) -> Option<u8> {

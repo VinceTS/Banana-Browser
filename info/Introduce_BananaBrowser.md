@@ -3,7 +3,7 @@
 ![Banana Browser Brand Banner](../docs/media/banana_brand_banner.png)
 
 > **Open-Source Ultra-Lightweight Rust Desktop Web Browser**  
-> **2.83 MB 1-Click Setup · 71.4 MB Cold-Start RAM · Native `adblock-rust` Network Shield · Multi-Account Container Isolation · 4-Thread Media Turbo Downloader · Silent `WinHTTP` OTA**
+> **2.86 MB 1-Click Setup · 71.4 MB Cold-Start RAM · Clean Zen Minimalist UI · Native `adblock-rust` Network Shield · Multi-Account Container Isolation · TikTok / YouTube / 4-Thread Media Grabber · Silent `WinHTTP` OTA**
 
 ---
 
@@ -56,12 +56,12 @@ Banana Browser takes the exact opposite stance:
 | **Hard Gaming RAM Cap** | Configurable hard memory ceiling (`500 MB`, `800 MB`, `1.2 GB`) | 4-second Rust memory watchdog trimming pages and hibernating oldest background tabs above threshold | Guarantees your browser never steals memory from games, IDEs, or livestream encoders |
 | **Audio-Only `0% GPU` Mode** | 1-click video paint suspension for background music/podcasts | Suppresses video/canvas frame rasterization while keeping WebAudio/media decode active | Drops background YouTube GPU load to **~0%** and prevents 1%-low FPS stutters in games |
 | **Always-on-Top Video `PiP`** | Instant floating video player | Native HTML5 `requestPictureInPicture()` bridge removing `disablePictureInPicture` locks | Watch tutorials or streams in a floating corner frame over any desktop app |
-| **Inline Bilingual Translation** | `Alt + A` or 1-click side-by-side paragraph translation | Zero-extension DOM paragraph extractor with inline golden callout rendering | Read foreign technical articles & news seamlessly without losing original phrasing |
+| **Inline Bilingual Translation** | `Alt + A` smart bidirectional (`EN ↔ VI`) inline paragraph translation | Auto-detects paragraph language regardless of UI locale and renders golden bilingual callouts | Read English/foreign technical articles & Vietnamese docs seamlessly side-by-side |
 | **1-Click Quick Page Digest** | Instant key-point extraction & reading-time estimator | Offline Rust-IPC DOM content distiller (`window.__bananaExtractDigest`) | Grasp the 6 core takeaways of long articles in under 50 milliseconds |
 | **Privacy & Anti-Phishing Guard** | Automatic URL cleaner & offline scam blocker | Strips `fbclid`, `gclid`, `ttclid`, `utm_*`; sub-millisecond domain + brand-impersonation heuristics | Prevents cross-site link tracking and stops banking/e-wallet phishing pages cold |
 | **Silent WinHTTP OTA Self-Updater** | Non-intrusive GitHub Release notifier & 1-click hot-swap | Native Win32 `WinHTTP` (OS TLS 1.3), PE64 `MZ`/`PE\0\0` signature check, and two-phase temp GC | Zero background update daemons; updates & restarts in 1 second when you choose |
 | **English-Default Persistent UI** | 100% English out of the box + saved `EN / VI` preference | `%LOCALAPPDATA%\BananaBrowser\settings.json` synced across Rust host, WebView shell & warning cards | Seamless international UX with persistent language, RAM cap & container defaults |
-| **Smart Media Sniffer & 4x Turbo Downloader** | Auto-captures open HTML5 Video/Audio/HLS + 4-thread download acceleration | Dual COM + DOM non-DRM sniffer, 4 parallel `WinHTTP` `Range` workers & optional external `yt-dlp` bridge | Fast multi-connection video/audio/file downloads without extension bloat or DMCA risk |
+| **TikTok, YouTube & 4x Media Grabber** | Contextual Omnibox `⬇️` chip + authenticated TikTok CDN MP4 + YouTube/4-thread downloader | SPA `pushState` sync, session-authenticated TikTok `fetch()`, 4 parallel `WinHTTP` `Range` workers & auto-bootstrapped `yt-dlp` | 1-click video/audio capture on TikTok, YouTube & HTML5 sites without extension bloat |
 
 ---
 

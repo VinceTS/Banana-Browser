@@ -285,9 +285,9 @@ const BRAND_BANNER_HTML = `<!DOCTYPE html>
     <h1>BANANA BROWSER</h1>
     <div class="tagline">ZERO TELEMETRY · NATIVE ADBLOCK · MULTI-ACCOUNT</div>
     <div class="pills-row">
-      <div class="stat-pill">⚡ <span>2.83 MB</span> 1-Click Setup</div>
+      <div class="stat-pill">⚡ <span>2.86 MB</span> 1-Click Setup</div>
       <div class="stat-pill">🧠 <span>71.4 MB</span> Cold RAM</div>
-      <div class="stat-pill">⬇️ <span>4x Turbo</span> Media Grabber</div>
+      <div class="stat-pill">⬇️ <span>TikTok &amp; 4x</span> Media Grabber</div>
     </div>
     <div class="sig"><strong>MIT OPEN SOURCE</strong> &nbsp;•&nbsp; DUONG BIRKEN &nbsp;•&nbsp; DUONGBIRKEN.DETA.VN</div>
   </div>
@@ -373,11 +373,11 @@ const MOCK_CONTAINERS = [
 function makeState(overrides = {}) {
   return {
     tabs: [
-      { id: 1, title: 'New Tab — Speed Dial', url: 'banana://newtab', container_id: 'personal', hibernated: false, audio_only: false },
-      { id: 2, title: 'Seller Center — Storefront A', url: 'https://seller.example.com/store-a', container_id: 'shop1', hibernated: false, audio_only: false },
-      { id: 3, title: 'Seller Center — Storefront B', url: 'https://seller.example.com/store-b', container_id: 'shop2', hibernated: false, audio_only: false },
-      { id: 4, title: 'Lo-Fi Coding Stream (4K)', url: 'https://www.youtube.com/watch?v=banana4k', container_id: 'personal', hibernated: false, audio_only: true },
-      { id: 5, title: 'Rust Systems Documentation', url: 'https://doc.rust-lang.org/book/', container_id: 'work', hibernated: true, audio_only: false },
+      { id: 1, title: 'New Tab — Speed Dial', url: 'banana://newtab', container_id: 'personal', hibernated: false, audio_only: false, has_video: false },
+      { id: 2, title: 'Seller Center — Storefront A', url: 'https://seller.example.com/store-a', container_id: 'shop1', hibernated: false, audio_only: false, has_video: false },
+      { id: 3, title: 'Seller Center — Storefront B', url: 'https://seller.example.com/store-b', container_id: 'shop2', hibernated: false, audio_only: false, has_video: false },
+      { id: 4, title: 'Lo-Fi Coding Stream (4K)', url: 'https://www.youtube.com/watch?v=banana4k', container_id: 'personal', hibernated: false, audio_only: true, has_video: true },
+      { id: 5, title: 'Rust Systems Documentation', url: 'https://doc.rust-lang.org/book/', container_id: 'work', hibernated: true, audio_only: false, has_video: false },
     ],
     active_tab_id: 1,
     default_container_id: 'personal',
@@ -414,19 +414,19 @@ function makeState(overrides = {}) {
     auto_check_updates: true,
     update: {
       status: 'up_to_date',
-      current_version: '0.4.0',
-      latest_version: '0.4.0',
+      current_version: '0.5.0',
+      latest_version: '0.5.0',
       release_url: 'https://github.com/duongbirken2510/Banana-Browser/releases',
       download_url: '',
       staged_exe_path: null,
-      message_en: 'You are running the latest version (v0.4.0).',
-      message_vi: 'Bạn đang dùng phiên bản mới nhất (v0.4.0).',
+      message_en: 'You are running the latest version (v0.5.0).',
+      message_vi: 'Bạn đang dùng phiên bản mới nhất (v0.5.0).',
     },
     media: {
       active_tab_media: [
-        { id: 1, tab_id: 1, url: 'https://cdn.university.edu/lectures/rust-systems-architecture-1080p.mp4', kind: 'video', format: 'MP4', title: 'Rust Systems Architecture Keynote', resolution: '1080p' },
-        { id: 2, tab_id: 1, url: 'https://cdn.podcast.fm/episodes/zero-bloat-engineering.mp3', kind: 'audio', format: 'MP3', title: 'Zero-Bloat Browser Engineering Podcast', resolution: '' },
-        { id: 3, tab_id: 1, url: 'https://stream.academy.org/live/session-master.m3u8', kind: 'hls', format: 'HLS', title: 'Open Live Workshop Stream (.m3u8)', resolution: '720p' },
+        { id: 1, tab_id: 1, url: 'https://v16-webapp-prime.tiktok.com/video/tos/alisg/o0123/?mime_type=video_mp4', page_permalink: 'https://www.tiktok.com/@creator/video/7451234567890123456', kind: 'video', format: 'TIKTOK MP4', title: '@rust_daily — Zero-Bloat Systems Coding Clip', resolution: '1080p', in_page_fetch: true, use_ytdlp: false },
+        { id: 2, tab_id: 1, url: 'https://www.youtube.com/watch?v=banana4k', page_permalink: 'https://www.youtube.com/watch?v=banana4k', kind: 'video', format: 'YOUTUBE', title: 'Rust Systems Architecture Keynote (4K60)', resolution: '1080p', in_page_fetch: false, use_ytdlp: true },
+        { id: 3, tab_id: 1, url: 'https://cdn.podcast.fm/episodes/zero-bloat-engineering.mp3', page_permalink: 'https://cdn.podcast.fm/episodes/zero-bloat-engineering.mp3', kind: 'audio', format: 'MP3', title: 'Zero-Bloat Browser Engineering Podcast', resolution: '', in_page_fetch: false, use_ytdlp: false },
       ],
       jobs: [
         { id: 101, filename: 'Rust_Systems_Architecture_Keynote_1080p.mp4', save_path: 'C:\\Users\\User\\Downloads\\Rust_Systems_Architecture_Keynote_1080p.mp4', mode_label: '4-Thread Turbo', status: 'downloading', downloaded_mb: 34.8, total_mb: 48.0, progress_pct: 73, threads: 4, error: null },
@@ -449,10 +449,10 @@ const PROMO_STAGE_ENHANCER_JS = `
     const cards = document.querySelectorAll('.speed-card');
     const enCards = [
       ['▶️', 'GPU Decode · 0 Ads', 'YouTube 4K60', 'youtube.com'],
-      ['📰', 'Native Adblock', 'Hacker News & Tech', 'news.ycombinator.com'],
+      ['🎵', '1-Click Video Grab', 'TikTok Feed', 'tiktok.com'],
       ['💬', 'Isolated Account A', 'Workspace Chat A', 'chat.workspace.app'],
       ['🛍️', 'Isolated Storefront', 'Merchant Portal', 'seller.storefront.io'],
-      ['🌐', 'Alt+A Bilingual', 'Wikipedia (Translate)', 'en.wikipedia.org'],
+      ['🌐', 'Alt+A EN ↔ VI', 'Wikipedia (Translate)', 'en.wikipedia.org'],
       ['📘', 'Strips fbclid/utm', 'Social Portal', 'facebook.com'],
       ['🐙', 'Open Source', 'GitHub Repositories', 'github.com'],
       ['🛡️', 'Offline Anti-Scam', 'Phishing Guard Test', 'Zero-Latency Shield'],
@@ -665,7 +665,7 @@ async function main() {
         Ultra-Lightweight Desktop Web Browser with <strong style="color:#F5C518">Native adblock-rust</strong>, Single-Window <strong style="color:#34D399">Multi-Account Isolation</strong> &amp; <strong style="color:#60A5FA">0% GPU Audio Mode</strong>.
       </div>
       <div style="display:flex;gap:16px">
-        <div style="background:#181C25;border:1px solid #363E52;padding:14px 24px;border-radius:12px;font-weight:800;font-size:18px"><span style="color:#F5C518">2.55 MB</span> Standalone .EXE</div>
+        <div style="background:#181C25;border:1px solid #363E52;padding:14px 24px;border-radius:12px;font-weight:800;font-size:18px"><span style="color:#F5C518">2.86 MB</span> Standalone .EXE</div>
         <div style="background:#181C25;border:1px solid #363E52;padding:14px 24px;border-radius:12px;font-weight:800;font-size:18px"><span style="color:#34D399">71.4 MB</span> Cold-Start RAM</div>
         <div style="background:#181C25;border:1px solid #363E52;padding:14px 24px;border-radius:12px;font-weight:800;font-size:18px"><span style="color:#60A5FA">-75% RAM</span> vs Chrome</div>
       </div>
@@ -680,7 +680,7 @@ async function main() {
       </div>
       <div style="display:grid;grid-template-columns:repeat(3,230px);gap:14px;margin-bottom:30px">
         <div style="background:#181C25;border:1px solid #F5C518;padding:16px;border-radius:12px">
-          <div style="font-size:24px;font-weight:900;color:#F5C518">2.55 MB</div>
+          <div style="font-size:24px;font-weight:900;color:#F5C518">2.86 MB</div>
           <div style="font-size:12px;color:#9CA3AF;margin-top:4px">50x Smaller Binary</div>
         </div>
         <div style="background:#181C25;border:1px solid #10B981;padding:16px;border-radius:12px">

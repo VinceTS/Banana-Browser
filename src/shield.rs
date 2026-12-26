@@ -721,18 +721,19 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
     }
   };
 
-  // 4. Bilingual Inline Translator (Alt + A or Toolbar)
+  // 4. Smart Bidirectional Bilingual Inline Translator (Alt + A or Menu)
+  // Automatically detects Vietnamese vs Foreign/English text so EN pages always translate to VI (and VI pages translate to EN)!
+  const hasVietnameseChars = (s) => /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i.test(s);
   let bilingualEnabled = false;
-  window.__bananaToggleTranslate = async function(targetLang) {
+  window.__bananaToggleTranslate = async function() {
     const isEn = (window.__bananaLang || 'en') !== 'vi';
-    const lang = targetLang || (isEn ? 'en' : 'vi');
     if (bilingualEnabled) {
       document.querySelectorAll('.banana-bilingual-trans').forEach(el => el.remove());
       document.querySelectorAll('[data-banana-translated]').forEach(el => el.removeAttribute('data-banana-translated'));
       bilingualEnabled = false;
       if (window.ipc) window.ipc.postMessage(JSON.stringify({
         type: 'toast',
-        message: isEn ? 'Inline bilingual translation hidden.' : 'Đã tắt bản dịch song ngữ.'
+        message: isEn ? 'Inline bilingual translation hidden.' : 'Đã ẩn bản dịch song ngữ.'
       }));
       return;
     }
@@ -741,7 +742,7 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
       .filter(el => {
         if (el.hasAttribute('data-banana-translated')) return false;
         const txt = (el.innerText || '').trim();
-        return txt.length >= 28 && txt.length <= 700 && el.offsetParent !== null;
+        return txt.length >= 24 && txt.length <= 700 && el.offsetParent !== null;
       })
       .slice(0, 18);
 
@@ -749,16 +750,21 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
       bilingualEnabled = false;
       if (window.ipc) window.ipc.postMessage(JSON.stringify({
         type: 'toast',
-        message: isEn ? 'No readable paragraphs found on this page to translate.' : 'Không tìm thấy đoạn văn bản ngoại ngữ để dịch.'
+        message: isEn ? 'No readable paragraphs found on this page to translate.' : 'Không tìm thấy đoạn văn bản để dịch.'
       }));
       return;
     }
 
+    // Decide target language automatically from sample text: if sample is Vietnamese -> translate to English ('en'), else -> translate to Vietnamese ('vi')!
+    const sampleText = candidates.slice(0, 4).map(el => el.innerText || '').join(' ');
+    const lang = hasVietnameseChars(sampleText) ? 'en' : 'vi';
+    const targetLabel = lang === 'vi' ? (isEn ? 'Vietnamese' : 'Tiếng Việt') : (isEn ? 'English' : 'Tiếng Anh');
+
     if (window.ipc) window.ipc.postMessage(JSON.stringify({
       type: 'toast',
       message: isEn
-        ? ('🌐 Translating ' + candidates.length + ' paragraphs inline...')
-        : ('🌐 Đang dịch song ngữ ' + candidates.length + ' đoạn chính...')
+        ? ('🌐 Translating ' + candidates.length + ' paragraphs inline → ' + targetLabel + '...')
+        : ('🌐 Đang dịch song ngữ ' + candidates.length + ' đoạn → ' + targetLabel + '...')
     }));
 
     for (const el of candidates) {
@@ -784,7 +790,7 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
   window.addEventListener('keydown', (e) => {
     if (e.altKey && (e.key === 'a' || e.key === 'A')) {
       e.preventDefault();
-      window.__bananaToggleTranslate('vi');
+      window.__bananaToggleTranslate();
     } else if (e.ctrlKey && (e.key === 't' || e.key === 'T')) {
       e.preventDefault();
       if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'hotkey', action: 'new_tab' }));
@@ -828,13 +834,221 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
       }));
     }
   };
-  // 6. Zero-Overhead Open HTML5 Media Sniffer (100% DRM-Respecting)
+  // 6. Real-Time SPA URL Sync + TikTok / YouTube / Reels / Open HTML5 Media Sniffer (100% DRM-Respecting)
+  let lastReportedHref = location.href;
   const reportedMedia = new Set();
+
+  // Finds the primary visible <video> near the center of the viewport (crucial for TikTok For-You & Shorts/Reels feeds!)
+  const findActiveViewportVideo = () => {
+    const vids = Array.from(document.querySelectorAll('video'));
+    if (vids.length === 0) return null;
+    const playing = vids.filter(v => !v.paused && v.readyState >= 2 && v.offsetWidth > 120 && v.offsetHeight > 120);
+    const pool = playing.length > 0 ? playing : vids.filter(v => v.offsetWidth > 120 && v.offsetHeight > 120);
+    if (pool.length === 0) return vids[0];
+    const cy = window.innerHeight / 2;
+    let best = pool[0];
+    let bestDist = Infinity;
+    for (const v of pool) {
+      const r = v.getBoundingClientRect();
+      const mid = (r.top + r.bottom) / 2;
+      const d = Math.abs(mid - cy);
+      if (d < bestDist) {
+        bestDist = d;
+        best = v;
+      }
+    }
+    return best;
+  };
+
+  // Extracts the exact TikTok video permalink & direct CDN stream for the currently visible video card (works on /foryou, /@user, and /video/ID!)
+  const detectTikTokActiveVideo = (activeVid) => {
+    if (!location.hostname.includes('tiktok.com')) return null;
+    let permalink = null;
+    if (/\/@[^/]+\/(video|photo)\/\d+/.test(location.pathname)) {
+      permalink = location.origin + location.pathname;
+    }
+    let author = '';
+    let caption = '';
+    let directCdnUrl = '';
+
+    if (activeVid) {
+      const srcs = [];
+      if (activeVid.currentSrc && activeVid.currentSrc.startsWith('http')) srcs.push(activeVid.currentSrc);
+      if (activeVid.src && activeVid.src.startsWith('http')) srcs.push(activeVid.src);
+      activeVid.querySelectorAll('source').forEach(s => {
+        if (s.src && s.src.startsWith('http')) srcs.push(s.src);
+      });
+      if (srcs.length > 0) directCdnUrl = srcs[0];
+
+      // Walk up DOM ancestors to find xgwrapper-<idx>-<19_digit_video_id> or nearby /@user/video/ID links
+      let node = activeVid;
+      for (let depth = 0; depth < 14 && node && node !== document.body; depth++, node = node.parentElement) {
+        if (!permalink) {
+          const idMatch = node.id ? node.id.match(/xgwrapper[^-]*-(\d{17,21})/i) : null;
+          if (idMatch && idMatch[1]) {
+            const vidId = idMatch[1];
+            const authorAnchor = node.parentElement?.querySelector('a[href^="/@"]');
+            const rawHref = authorAnchor ? (authorAnchor.getAttribute('href') || '') : '';
+            const handle = rawHref.split('/')[1] || '@_';
+            permalink = 'https://www.tiktok.com/' + handle + '/video/' + vidId;
+          }
+          const xgw = (!permalink && node.querySelector) ? node.querySelector('[id*="xgwrapper"]') : null;
+          const xgwMatch = (xgw && xgw.id) ? xgw.id.match(/(\d{17,21})/) : null;
+          if (!permalink && xgwMatch && xgwMatch[1]) {
+            const vidId = xgwMatch[1];
+            const authorAnchor = node.querySelector('a[href^="/@"]');
+            const rawHref = authorAnchor ? (authorAnchor.getAttribute('href') || '') : '';
+            const handle = rawHref.split('/')[1] || '@_';
+            permalink = 'https://www.tiktok.com/' + handle + '/video/' + vidId;
+          }
+          const vidLink = (!permalink && node.querySelector) ? node.querySelector('a[href*="/video/"]') : null;
+          if (!permalink && vidLink && vidLink.href) {
+            permalink = vidLink.href.split('?')[0];
+          }
+        }
+        if (!author && node.querySelector) {
+          const aEl = node.querySelector('[data-e2e="video-author-uniqueid"], [data-e2e="browse-username"], a[href^="/@"]');
+          if (aEl && aEl.textContent) author = aEl.textContent.trim().replace(/^@/, '');
+        }
+        if (!caption && node.querySelector) {
+          const cEl = node.querySelector('[data-e2e="video-desc"], [data-e2e="browse-video-desc"]');
+          if (cEl && cEl.textContent) caption = cEl.textContent.trim().slice(0, 70);
+        }
+        if (permalink && (author || caption)) break;
+      }
+    }
+
+    const label = [author ? ('@' + author) : 'TikTok', caption || document.title || 'Video'].filter(Boolean).join(' — ');
+    return { permalink, directCdnUrl, label };
+  };
+
+  // In-browser authenticated fetch downloader for cookie-bound CDN streams (e.g. TikTok v16-webapp-prime CDN!)
+  window.__bananaFetchDownload = async function(cdnUrl, suggestedFilename, fallbackPermalink) {
+    const isEn = (window.__bananaLang || 'en') !== 'vi';
+    try {
+      if (window.ipc) {
+        window.ipc.postMessage(JSON.stringify({
+          type: 'toast',
+          message: isEn ? '⚡ Saving video via authenticated browser session...' : '⚡ Đang tải nhanh Video qua phiên trình duyệt...'
+        }));
+      }
+      const resp = await fetch(cdnUrl, { credentials: 'include' });
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const blob = await resp.blob();
+      if (blob.size < 1024) throw new Error('Empty stream');
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = suggestedFilename || ('Banana_Video_' + Date.now() + '.mp4');
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        URL.revokeObjectURL(blobUrl);
+        a.remove();
+      }, 6000);
+    } catch (err) {
+      // Fallback to yt-dlp extraction if CORS blocks direct fetch
+      if (window.ipc) {
+        window.ipc.postMessage(JSON.stringify({
+          type: 'fallback_ytdlp',
+          url: fallbackPermalink || location.href
+        }));
+      }
+    }
+  };
+
   const scanHtml5MediaElements = () => {
     if (!window.ipc) return;
+
+    // Report page video availability for contextual toolbar icons (0% GPU / PiP)
+    const allVideos = Array.from(document.querySelectorAll('video'));
+    const hasVideo = allVideos.length > 0;
+    if (window.__bananaLastHasVideo !== hasVideo) {
+      window.__bananaLastHasVideo = hasVideo;
+      window.ipc.postMessage(JSON.stringify({ type: 'video_presence', has_video: hasVideo }));
+    }
+
+    const activeVid = findActiveViewportVideo();
+    const host = location.hostname.toLowerCase();
+
+    // A) TikTok Specialized Detection (For-You Feed + Profile + Direct Video URL)
+    if (host.includes('tiktok.com')) {
+      const tt = detectTikTokActiveVideo(activeVid);
+      if (tt) {
+        const res = (activeVid && activeVid.videoHeight > 0) ? (activeVid.videoHeight + 'p') : 'HD';
+        if (tt.directCdnUrl && !reportedMedia.has(tt.directCdnUrl)) {
+          reportedMedia.add(tt.directCdnUrl);
+          window.ipc.postMessage(JSON.stringify({
+            type: 'media_detected',
+            url: tt.directCdnUrl,
+            page_permalink: tt.permalink || location.href,
+            title: tt.label,
+            resolution: res,
+            format_override: 'TIKTOK MP4',
+            in_page_fetch: true,
+            is_media: true
+          }));
+        }
+        if (tt.permalink && !reportedMedia.has(tt.permalink)) {
+          reportedMedia.add(tt.permalink);
+          window.ipc.postMessage(JSON.stringify({
+            type: 'media_detected',
+            url: tt.permalink,
+            page_permalink: tt.permalink,
+            title: tt.label,
+            resolution: res,
+            format_override: 'TIKTOK HD',
+            use_ytdlp: true,
+            is_media: true
+          }));
+        }
+      }
+    }
+
+    // B) YouTube Watch & Shorts Detection (MSE blob: streams -> auto-register active video permalink!)
+    if (host.includes('youtube.com') && (location.pathname === '/watch' || location.pathname.startsWith('/shorts/'))) {
+      const cleanYtUrl = location.href.split('&list=')[0].split('&index=')[0];
+      if (!reportedMedia.has(cleanYtUrl)) {
+        reportedMedia.add(cleanYtUrl);
+        const res = (activeVid && activeVid.videoHeight > 0) ? (activeVid.videoHeight + 'p') : 'HD';
+        const ytTitle = (document.title || 'YouTube Video').replace(/\s*-\s*YouTube$/i, '').trim();
+        window.ipc.postMessage(JSON.stringify({
+          type: 'media_detected',
+          url: cleanYtUrl,
+          page_permalink: cleanYtUrl,
+          title: ytTitle,
+          resolution: res,
+          format_override: 'YOUTUBE',
+          use_ytdlp: true,
+          is_media: true
+        }));
+      }
+    }
+
+    // C) Facebook Reels / Watch & X / Instagram Video Permalinks
+    if (
+      (host.includes('facebook.com') && /\/(reel|watch|videos)\b/.test(location.pathname + location.search)) ||
+      ((host.includes('x.com') || host.includes('twitter.com')) && location.pathname.includes('/status/') && hasVideo) ||
+      (host.includes('instagram.com') && /\/(reel|p)\//.test(location.pathname) && hasVideo)
+    ) {
+      if (!reportedMedia.has(location.href)) {
+        reportedMedia.add(location.href);
+        window.ipc.postMessage(JSON.stringify({
+          type: 'media_detected',
+          url: location.href,
+          page_permalink: location.href,
+          title: document.title || host,
+          resolution: 'HD',
+          format_override: 'SOCIAL HD',
+          use_ytdlp: true,
+          is_media: true
+        }));
+      }
+    }
+
+    // D) Standard Open HTML5 <video> & <audio> Streams (100% DRM-Respecting)
     document.querySelectorAll('video, audio').forEach(el => {
-      // Strictly skip EME / DRM-protected streams (Netflix, Spotify, etc.)
-      if (el.mediaKeys) return;
+      if (el.mediaKeys) return; // Skip DRM/EME streams (Netflix, Spotify, etc.)
       const candidates = [];
       if (el.currentSrc) candidates.push(el.currentSrc);
       if (el.src) candidates.push(el.src);
@@ -844,19 +1058,62 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
       for (const u of candidates) {
         if ((u.startsWith('http://') || u.startsWith('https://')) && !reportedMedia.has(u)) {
           reportedMedia.add(u);
+          const isTikTokCdn = /tiktokcdn|tiktokv\.com|webapp-prime\.tiktok|byteoversea/i.test(u);
           window.ipc.postMessage(JSON.stringify({
             type: 'media_detected',
             url: u,
             title: document.title || '',
             resolution: res,
+            format_override: isTikTokCdn ? 'TIKTOK MP4' : '',
+            in_page_fetch: isTikTokCdn,
             is_media: true
           }));
         }
       }
     });
   };
+
+  // Hook SPA history.pushState / replaceState / popstate so YouTube & TikTok URLs ALWAYS stay in sync!
+  const notifySpaUrlIfChanged = () => {
+    if (location.href !== lastReportedHref) {
+      lastReportedHref = location.href;
+      reportedMedia.delete(location.href.split('&list=')[0].split('&index=')[0]);
+      reportedMedia.delete(location.href);
+      if (window.ipc) {
+        window.ipc.postMessage(JSON.stringify({
+          type: 'spa_url_changed',
+          url: location.href,
+          title: document.title || ''
+        }));
+      }
+      setTimeout(scanHtml5MediaElements, 350);
+    }
+  };
+
+  const origPushState = history.pushState;
+  history.pushState = function(...args) {
+    const ret = origPushState.apply(this, args);
+    notifySpaUrlIfChanged();
+    return ret;
+  };
+  const origReplaceState = history.replaceState;
+  history.replaceState = function(...args) {
+    const ret = origReplaceState.apply(this, args);
+    notifySpaUrlIfChanged();
+    return ret;
+  };
+  window.addEventListener('popstate', notifySpaUrlIfChanged);
+
+  // Periodic lightweight check for infinite-scroll feeds (TikTok For-You, Shorts, Reels)
+  setInterval(() => {
+    notifySpaUrlIfChanged();
+    if (document.visibilityState === 'visible') {
+      scanHtml5MediaElements();
+    }
+  }, 1100);
+
   document.addEventListener('loadedmetadata', scanHtml5MediaElements, true);
   document.addEventListener('play', scanHtml5MediaElements, true);
-  window.addEventListener('load', () => setTimeout(scanHtml5MediaElements, 900));
+  window.addEventListener('load', () => setTimeout(scanHtml5MediaElements, 700));
 })();
 "#;

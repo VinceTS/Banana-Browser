@@ -43,79 +43,90 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
     font-size: 13px;
   }
 
-  /* Row 1: Tab Strip, Multi-Container Selector & Silent Update Pill (42px) */
+  /* Row 1: Clean Zen Tab Strip (38px) */
   .tab-row {
-    height: 42px;
+    height: 38px;
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     padding: 0 10px;
     background: var(--bg-void);
-    border-bottom: 1px solid var(--border);
-  }
-
-  .brand-pill {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 5px 10px;
-    border-radius: 7px;
-    background: var(--banana-surface);
-    border: 1px solid rgba(245, 197, 24, 0.35);
-    color: var(--banana);
-    font-weight: 700;
-    font-size: 12px;
-    letter-spacing: 0.3px;
-    white-space: nowrap;
-    cursor: pointer;
+    border-bottom: 1px solid #1B202B;
   }
 
   .container-Cycle-btn {
     display: flex;
     align-items: center;
     gap: 6px;
-    height: 28px;
-    padding: 0 10px;
-    border-radius: 7px;
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 6px;
     background: var(--bg-card);
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--border);
     color: var(--text-main);
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 600;
     cursor: pointer;
     white-space: nowrap;
+    flex-shrink: 0;
   }
-  .container-Cycle-btn:hover { background: var(--bg-hover); }
+  .container-Cycle-btn:hover { background: var(--bg-hover); border-color: var(--border-strong); }
   .c-dot {
-    width: 8px;
-    height: 8px;
+    width: 7px;
+    height: 7px;
     border-radius: 50%;
     display: inline-block;
     flex-shrink: 0;
   }
 
   .tabs-strip {
-    flex: 1;
+    flex: 0 1 auto;
+    max-width: calc(100vw - 230px);
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     overflow-x: auto;
     scrollbar-width: none;
     padding: 2px 0;
   }
   .tabs-strip::-webkit-scrollbar { display: none; }
 
+  .new-tab-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    font-size: 16px;
+    font-weight: 500;
+    line-height: 1;
+    flex-shrink: 0;
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+  .new-tab-btn:hover {
+    background: var(--bg-card);
+    border-color: var(--border);
+    color: var(--text-main);
+  }
+
+  .tab-spacer { flex: 1; min-width: 8px; }
+
   .tab-item {
     position: relative;
     display: flex;
     align-items: center;
-    gap: 7px;
-    height: 31px;
-    min-width: 135px;
-    max-width: 220px;
-    padding: 0 8px 0 10px;
-    border-radius: 7px;
-    background: #10131A;
+    gap: 6px;
+    height: 28px;
+    min-width: 124px;
+    max-width: 210px;
+    padding: 0 7px 0 9px;
+    border-radius: 6px;
+    background: transparent;
     border: 1px solid transparent;
     color: var(--text-muted);
     cursor: pointer;
@@ -123,7 +134,7 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
     flex-shrink: 0;
   }
   .tab-item:hover {
-    background: var(--bg-card);
+    background: #141821;
     color: var(--text-main);
   }
   .tab-item.active {
@@ -135,7 +146,7 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
   .tab-item.hibernated {
     opacity: 0.72;
     border-style: dashed;
-    border-color: #2A3142;
+    border-color: #262D3D;
   }
   .tab-cbar {
     position: absolute;
@@ -230,42 +241,93 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
     font-size: 11px;
   }
 
-  /* Row 2: Navigation & Power Controls (44px) */
+  /* Row 2: Clean Zen Navigation & Unified Smart Omnibox (42px -> Total Top Chrome = 80px) */
   .nav-row {
-    height: 44px;
+    height: 42px;
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
     padding: 0 10px;
     background: var(--bg-bar);
     border-bottom: 1px solid var(--border);
   }
 
+  .nav-ghost-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    font-size: 14px;
+    padding: 0;
+    flex-shrink: 0;
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+  .nav-ghost-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-main);
+  }
+
   .url-wrap {
     flex: 1;
-    height: 32px;
+    height: 31px;
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     background: var(--bg-void);
-    border: 1px solid var(--border-strong);
+    border: 1px solid #2A3142;
     border-radius: 8px;
-    padding: 0 10px;
+    padding: 0 5px 0 7px;
     min-width: 180px;
+    transition: border-color 0.12s ease;
   }
   .url-wrap:focus-within {
     border-color: var(--banana);
   }
-  .url-container-tag {
+  .omni-chip {
+    height: 21px;
+    padding: 0 7px;
+    border-radius: 5px;
+    border: 1px solid transparent;
+    background: #171B24;
+    color: var(--text-muted);
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 4px;
+    font-family: var(--sans);
     font-size: 11px;
-    font-weight: 700;
-    padding: 2px 7px;
-    border-radius: 5px;
-    background: var(--bg-card);
+    font-weight: 600;
+    cursor: pointer;
     white-space: nowrap;
+    flex-shrink: 0;
+    transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+  .omni-chip:hover {
+    background: var(--bg-hover);
+    color: var(--text-main);
+  }
+  .omni-chip.active-green {
+    background: rgba(16, 185, 129, 0.13);
+    border-color: rgba(16, 185, 129, 0.35);
+    color: #34D399;
+  }
+  .omni-chip.active-gold {
+    background: var(--banana-surface);
+    border-color: rgba(245, 197, 24, 0.65);
+    color: var(--banana);
+  }
+  .omni-chip.icon-only {
+    padding: 0 5px;
+    background: transparent;
+  }
+  .omni-chip.icon-only:hover {
+    background: #1B202C;
   }
   #url-input {
     flex: 1;
@@ -275,8 +337,9 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
     outline: none;
     color: var(--text-main);
     font-family: var(--sans);
-    font-size: 13px;
+    font-size: 12.5px;
     user-select: text;
+    min-width: 80px;
   }
   #url-input::placeholder { color: var(--text-dim); }
 
@@ -285,13 +348,13 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
     font-variant-numeric: tabular-nums;
   }
 
-  /* Expandable Top Command Deck (224px height -> total 310px, zero HWND overlap) */
+  /* Expandable Top Command Deck (224px height -> total 304px, zero HWND overlap) */
   .command-deck {
     display: none;
     height: 224px;
     background: #0F1219;
     border-bottom: 2px solid var(--banana);
-    padding: 12px 16px;
+    padding: 11px 15px;
     overflow-y: auto;
   }
   .command-deck.open { display: block; }
@@ -374,13 +437,13 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
   /* Full Canvas Area for banana://newtab and Hibernated 0MB Tab View */
   .canvas-stage {
     display: none;
-    height: calc(100vh - 86px);
+    height: calc(100vh - 80px);
     overflow-y: auto;
     padding: 32px 24px;
     background: radial-gradient(circle at 50% 0%, #1C1A11 0%, #0B0D11 58%);
   }
   body.deck-open .canvas-stage {
-    height: calc(100vh - 310px);
+    height: calc(100vh - 304px);
   }
   .canvas-stage.visible { display: flex; flex-direction: column; align-items: center; }
 
@@ -499,119 +562,113 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
 
   .toast-bar {
     position: fixed;
-    top: 48px;
-    right: 16px;
+    top: 6px;
+    right: 10px;
     z-index: 9999;
-    background: #1D2230;
+    background: #1B202D;
     border: 1px solid var(--banana);
     color: var(--text-main);
-    padding: 7px 14px;
-    border-radius: 8px;
-    font-size: 12px;
+    padding: 4px 12px;
+    border-radius: 6px;
+    font-size: 11.5px;
     font-weight: 600;
+    max-width: 440px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    pointer-events: none;
     display: none;
   }
 </style>
 </head>
 <body>
-  <!-- ROW 1: BRAND + CONTAINER SELECTOR + TABS + UPDATE PILL + UNDO + LANG -->
+  <!-- ROW 1: CLEAN ZEN TAB BAR (CONTAINER PICKER + TABS + ADJACENT '+' + CONDITIONAL UPDATE/UNDO) -->
   <div class="tab-row">
-    <div class="brand-pill" onclick="sendCmd({type:'toggle_deck', tab:'updates'})" title="Banana Browser Engine & Software Updates">
-      <span>🍌</span>
-      <span>BANANA</span>
-    </div>
-
-    <button class="container-Cycle-btn" id="container-picker-btn" onclick="sendCmd({type:'toggle_deck', tab:'containers'})" title="Select isolated Multi-Account Container for new tabs">
+    <button class="container-Cycle-btn" id="container-picker-btn" onclick="sendCmd({type:'toggle_deck', tab:'containers'})" title="Switch or open isolated Multi-Account Container">
       <span class="c-dot" id="default-c-dot" style="background:#3B82F6"></span>
-      <span id="default-c-name">👤 Personal</span>
-      <span style="color:var(--text-dim);font-size:10px">▾</span>
+      <span id="default-c-name">Personal</span>
+      <span style="color:var(--text-dim);font-size:9px">▾</span>
     </button>
 
     <div class="tabs-strip" id="tabs-strip"></div>
 
-    <button class="pill-btn" onclick="sendCmd({type:'new_tab'})" id="btn-new-tab" title="New Tab in selected Container (Ctrl+T)">+ Tab</button>
+    <button class="new-tab-btn" onclick="sendCmd({type:'new_tab'})" id="btn-new-tab" title="New Tab (Ctrl+T)">+</button>
 
-    <button class="pill-btn update-ready-pill" id="update-pill" style="display:none" onclick="sendCmd({type:'toggle_deck', tab:'updates'})" title="New Banana Browser release ready!">
+    <div class="tab-spacer"></div>
+
+    <button class="pill-btn undo-pill" id="undo-btn" style="display:none;height:24px" onclick="sendCmd({type:'undo_close_tab'})"></button>
+
+    <button class="pill-btn update-ready-pill" id="update-pill" style="display:none;height:24px;font-size:11px" onclick="sendCmd({type:'toggle_deck', tab:'updates'})" title="New Banana Browser release ready!">
       ⬆️ Update
     </button>
-
-    <button class="pill-btn undo-pill" id="undo-btn" style="display:none" onclick="sendCmd({type:'undo_close_tab'})"></button>
-
-    <button class="pill-btn" onclick="sendCmd({type:'toggle_deck', tab:'updates'})" id="check-upd-icon" title="Software Update Status">🔄</button>
-
-    <button class="pill-btn" onclick="toggleLang()" id="lang-btn" title="Switch Language EN / VI">🇬🇧 EN</button>
   </div>
 
-  <!-- ROW 2: NAVIGATION + SMART URL BAR + POWER PILLS -->
+  <!-- ROW 2: MINIMALIST NAVIGATION + UNIFIED SMART OMNIBOX + [RAM] + [MENU] -->
   <div class="nav-row">
-    <button class="icon-btn" onclick="sendCmd({type:'nav_back'})" title="Back">←</button>
-    <button class="icon-btn" onclick="sendCmd({type:'nav_forward'})" title="Forward">→</button>
-    <button class="icon-btn" onclick="sendCmd({type:'nav_reload'})" title="Reload (F5)">↻</button>
-    <button class="icon-btn" onclick="sendCmd({type:'navigate', url:'banana://newtab'})" title="Speed Dial Home (0 MB)">🏠</button>
+    <button class="nav-ghost-btn" onclick="sendCmd({type:'nav_back'})" title="Back">←</button>
+    <button class="nav-ghost-btn" onclick="sendCmd({type:'nav_forward'})" title="Forward">→</button>
+    <button class="nav-ghost-btn" onclick="sendCmd({type:'nav_reload'})" title="Reload (F5)">↻</button>
 
     <div class="url-wrap">
-      <span class="url-container-tag" id="active-c-tag">
-        <span class="c-dot" id="active-c-dot" style="background:#3B82F6"></span>
-        <span id="active-c-label">Personal</span>
-      </span>
+      <button class="omni-chip active-green" id="shield-pill" onclick="sendCmd({type:'toggle_deck', tab:'shield'})" title="Banana Shield (Native adblock-rust + Anti-Phishing)">
+        <span>🛡️</span>
+        <span class="mono-num" id="shield-count">0</span>
+      </button>
+
+      <span class="c-dot" id="active-c-dot" style="background:#3B82F6" title="Active Tab Isolated Container"></span>
+      <span id="active-c-label" style="display:none">Personal</span>
+
       <input id="url-input" type="text" spellcheck="false" autocomplete="off"
-        placeholder="Enter URL or search query (auto-strips fbclid/utm tracking params)..." />
+        placeholder="Search or enter web address..." />
+
+      <!-- Contextual Smart Omnibox Chips: appear automatically ONLY when media/video is detected! -->
+      <button class="omni-chip active-gold" id="media-pill" style="display:none" onclick="sendCmd({type:'toggle_deck', tab:'media'})" title="Detected Video / Audio — Click to Download">
+        <span>⬇️</span>
+        <span id="lbl-media" style="display:none">Media</span>
+        <span class="mono-num" id="media-count">0</span>
+      </button>
+
+      <button class="omni-chip" id="audio-pill" style="display:none" onclick="sendCmd({type:'toggle_audio_only'})" title="Audio-Only Mode (0% GPU Video Paint)">
+        <span>🎧</span>
+        <span id="lbl-audio" style="display:none">0% GPU</span>
+      </button>
+
+      <button class="omni-chip icon-only" id="pip-pill" style="display:none" onclick="sendCmd({type:'trigger_pip'})" title="Picture-in-Picture Floating Video">
+        <span>📺</span>
+      </button>
+
+      <button class="omni-chip icon-only" id="trans-omni-btn" onclick="sendCmd({type:'trigger_translate'})" title="Smart Bidirectional Bilingual Translate EN ↔ VI (Alt+A)">
+        <span>🌐</span>
+      </button>
     </div>
 
-    <button class="pill-btn active-green" id="shield-pill" onclick="sendCmd({type:'toggle_deck', tab:'shield'})" title="Banana Shield (Native adblock-rust + Anti-Phishing)">
-      <span>🛡️</span>
-      <span class="mono-num" id="shield-count">0</span>
-    </button>
-
-    <button class="pill-btn" id="audio-pill" onclick="sendCmd({type:'toggle_audio_only'})" title="Audio-Only Video Mode (0% GPU Paint for Gaming)">
-      <span>🎧</span>
-      <span id="lbl-audio">0% GPU</span>
-    </button>
-
-    <button class="pill-btn" onclick="sendCmd({type:'trigger_pip'})" title="Float video in Picture-in-Picture">
-      <span>📺</span>
-      <span>PiP</span>
-    </button>
-
-    <button class="pill-btn" id="media-pill" onclick="sendCmd({type:'toggle_deck', tab:'media'})" title="HTML5 Video/Audio Sniffer & 4-Thread Turbo Downloader">
-      <span>⬇️</span>
-      <span id="lbl-media">Media</span>
-      <span class="mono-num" id="media-count">0</span>
-    </button>
-
-    <button class="pill-btn" onclick="sendCmd({type:'trigger_translate'})" title="Inline Bilingual Paragraph Translation (Alt+A)">
-      <span>🌐</span>
-      <span id="lbl-trans">Translate</span>
-    </button>
-
-    <button class="pill-btn" onclick="sendCmd({type:'extract_digest'})" title="Instant Article & Video Key-Point Digest">
-      <span>✨</span>
-      <span id="lbl-digest">Digest</span>
-    </button>
-
-    <button class="pill-btn" onclick="sendCmd({type:'hibernate_background_tabs'})" title="Hibernate background tabs to 0 MB RAM">
-      <span>💤</span>
-      <span id="lbl-sleep">Sleep BG</span>
-    </button>
-
-    <button class="pill-btn active-gold" id="ram-pill" onclick="sendCmd({type:'toggle_deck', tab:'ram'})" title="Actual Physical RAM & Hard Gaming RAM Limiter">
-      <span>⚡</span>
+    <button class="pill-btn" id="ram-pill" style="height:28px;padding:0 9px;border-color:#2C3344" onclick="sendCmd({type:'toggle_deck', tab:'ram'})" title="Actual Physical RAM & Hard Gaming RAM Cap">
+      <span style="color:var(--banana)">⚡</span>
       <span class="mono-num" id="ram-mb">-- MB</span>
     </button>
+
+    <button class="icon-btn" id="menu-btn" style="height:28px;width:28px" onclick="sendCmd({type:'toggle_deck'})" title="Tools, Downloads, Shield & Settings">☰</button>
   </div>
 
   <!-- EXPANDABLE TOP COMMAND DECK (ZERO HWND OVERLAP) -->
   <div class="command-deck" id="command-deck">
     <div class="deck-header">
       <div class="deck-tabs">
-        <button class="pill-btn" id="dtab-containers" onclick="switchDeckTab('containers')">🗂️ <span data-i18n="deck_containers">Isolated Containers</span></button>
-        <button class="pill-btn" id="dtab-media" onclick="switchDeckTab('media')">⬇️ <span data-i18n="deck_media">Media & Turbo Downloads</span></button>
-        <button class="pill-btn" id="dtab-ram" onclick="switchDeckTab('ram')">⚡ <span data-i18n="deck_ram">RAM & Gaming Limiter</span></button>
-        <button class="pill-btn" id="dtab-shield" onclick="switchDeckTab('shield')">🛡️ <span data-i18n="deck_shield">Banana Shield (Adblock + Anti-Scam)</span></button>
-        <button class="pill-btn" id="dtab-digest" onclick="switchDeckTab('digest')">✨ <span data-i18n="deck_digest">Instant Page Digest</span></button>
-        <button class="pill-btn" id="dtab-updates" onclick="switchDeckTab('updates')">🔄 <span data-i18n="deck_updates">Software Update</span></button>
+        <button class="pill-btn" id="dtab-containers" onclick="switchDeckTab('containers')">🗂️ <span data-i18n="deck_containers">Containers</span></button>
+        <button class="pill-btn" id="dtab-media" onclick="switchDeckTab('media')">⬇️ <span data-i18n="deck_media">Media Grabber</span></button>
+        <button class="pill-btn" id="dtab-ram" onclick="switchDeckTab('ram')">⚡ <span data-i18n="deck_ram">RAM & Gaming</span></button>
+        <button class="pill-btn" id="dtab-shield" onclick="switchDeckTab('shield')">🛡️ <span data-i18n="deck_shield">Shield</span></button>
+        <button class="pill-btn" id="dtab-digest" onclick="switchDeckTab('digest')">✨ <span data-i18n="deck_digest">Digest</span></button>
+        <button class="pill-btn" id="dtab-updates" onclick="switchDeckTab('updates')">🔄 <span data-i18n="deck_updates">Update</span></button>
       </div>
-      <button class="pill-btn" onclick="sendCmd({type:'close_deck'})">✕ <span data-i18n="close">Close</span></button>
+      <div style="display:flex;align-items:center;gap:5px;flex-shrink:0">
+        <button class="pill-btn" style="height:26px;padding:0 8px" onclick="sendCmd({type:'navigate', url:'banana://newtab'})" title="Speed Dial Home">🏠</button>
+        <button class="pill-btn" style="height:26px;padding:0 8px" onclick="sendCmd({type:'trigger_translate'})" title="Inline Bilingual Translate EN ↔ VI (Alt+A)">🌐 <span id="lbl-trans">Alt+A</span></button>
+        <button class="pill-btn" style="height:26px;padding:0 8px" onclick="sendCmd({type:'extract_digest'})" title="Extract Instant Page Digest">✨ <span id="lbl-digest">Digest</span></button>
+        <button class="pill-btn" style="height:26px;padding:0 8px" onclick="sendCmd({type:'hibernate_background_tabs'})" title="Hibernate background tabs to 0 MB">💤 <span id="lbl-sleep">0MB BG</span></button>
+        <button class="pill-btn" style="height:26px;padding:0 8px" onclick="toggleLang()" id="lang-btn" title="Switch UI Language EN / VI">🇬🇧 EN</button>
+        <button class="icon-btn" style="height:26px;width:26px" onclick="sendCmd({type:'close_deck'})" title="Close">✕</button>
+      </div>
     </div>
 
     <!-- DECK PANE 1: MULTI-ACCOUNT CONTAINERS -->
@@ -798,38 +855,38 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
   const SPEED_CARDS = {
     en: [
       { url: 'https://www.youtube.com', icon: '▶️', tag: 'GPU Decode · 0 Ads', name: 'YouTube 4K60', host: 'youtube.com' },
-      { url: 'https://news.ycombinator.com', icon: '📰', tag: 'Tech & Startup', name: 'Hacker News', host: 'news.ycombinator.com' },
+      { url: 'https://www.tiktok.com', icon: '🎵', tag: '1-Click Video Grab', name: 'TikTok Feed', host: 'tiktok.com' },
       { url: 'https://github.com/duongbirken2510/Banana-Browser', icon: '🐙', tag: 'MIT Open Source', name: 'Banana GitHub Repo', host: 'github.com' },
-      { url: 'https://en.wikipedia.org/wiki/Rust_(programming_language)', icon: '🌐', tag: 'Try Alt+A Translate', name: 'Wikipedia (Rust)', host: 'en.wikipedia.org' },
-      { url: 'https://www.reddit.com/r/rust/', icon: '🦀', tag: 'Strips utm/trackers', name: 'Reddit r/rust', host: 'reddit.com' },
+      { url: 'https://en.wikipedia.org/wiki/Rust_(programming_language)', icon: '🌐', tag: 'Try Alt+A EN↔VI', name: 'Wikipedia (Rust)', host: 'en.wikipedia.org' },
+      { url: 'https://news.ycombinator.com', icon: '📰', tag: 'Tech & Startup', name: 'Hacker News', host: 'news.ycombinator.com' },
       { url: 'https://vnexpress.net', icon: '🛡️', tag: 'Live Adblock Test', name: 'News Portal Test', host: 'vnexpress.net' },
       { url: 'https://duckduckgo.com', icon: '🔍', tag: 'Private Search', name: 'DuckDuckGo', host: 'duckduckgo.com' },
       { url: 'https://vietcombank-verify-login.com/auth', icon: '🚨', tag: 'Offline Anti-Scam', name: 'Phishing Shield Demo', host: 'Zero-Latency Guard' }
     ],
     vi: [
       { url: 'https://www.youtube.com', icon: '▶️', tag: 'GPU Decode · 0 Ads', name: 'YouTube 4K60', host: 'youtube.com' },
+      { url: 'https://www.tiktok.com', icon: '🎵', tag: 'Tự bắt Video MP4', name: 'TikTok Web', host: 'tiktok.com' },
       { url: 'https://vnexpress.net', icon: '📰', tag: 'Test ABPVN Shield', name: 'VnExpress', host: 'vnexpress.net' },
       { url: 'https://chat.zalo.me', icon: '💬', tag: 'Đa Nick Cô Lập', name: 'Zalo Web', host: 'chat.zalo.me' },
       { url: 'https://banhang.shopee.vn', icon: '🛍️', tag: 'Multi-Shop', name: 'Shopee Kênh Người Bán', host: 'banhang.shopee.vn' },
-      { url: 'https://en.wikipedia.org/wiki/Rust_(programming_language)', icon: '🌐', tag: 'Thử Alt+A Dịch', name: 'Wikipedia (Test Dịch)', host: 'en.wikipedia.org' },
+      { url: 'https://en.wikipedia.org/wiki/Rust_(programming_language)', icon: '🌐', tag: 'Thử Alt+A Song Ngữ', name: 'Wikipedia (Test Dịch)', host: 'en.wikipedia.org' },
       { url: 'https://www.facebook.com', icon: '📘', tag: 'Xóa mã fbclid', name: 'Facebook', host: 'facebook.com' },
-      { url: 'https://github.com/duongbirken2510/Banana-Browser', icon: '🐙', tag: 'Mã Nguồn Mở', name: 'Banana GitHub', host: 'github.com' },
       { url: 'https://vietcombank-verify-login.com/xac-minh', icon: '🚨', tag: 'ChongLuaDao Guard', name: 'Thử Cảnh Báo Phishing', host: 'Chặn < 0.01ms' }
     ]
   };
 
   const I18N = {
     en: {
-      url_ph: 'Enter URL or search query (auto-strips fbclid/utm tracking params)...',
-      trans: 'Translate',
+      url_ph: 'Search or enter web address...',
+      trans: 'Alt+A',
       digest: 'Digest',
-      sleep: 'Sleep BG',
-      deck_containers: 'Isolated Containers',
-      deck_media: 'Media & Turbo Downloads',
-      deck_ram: 'RAM & Gaming Limiter',
-      deck_shield: 'Banana Shield (Adblock + Anti-Scam)',
-      deck_digest: 'Instant Page Digest',
-      deck_updates: 'Software Update',
+      sleep: '0MB BG',
+      deck_containers: 'Containers',
+      deck_media: 'Media Grabber',
+      deck_ram: 'RAM & Gaming',
+      deck_shield: 'Shield',
+      deck_digest: 'Digest',
+      deck_updates: 'Update',
       close: 'Close',
       ram_actual: 'Actual Physical Browser RAM',
       ram_vs_chrome: 'Saved vs Chrome Multi-Profile',
@@ -863,16 +920,16 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
       digest_hint: 'Click "✨ Digest" on the toolbar while reading any article or webpage to extract key bullet points instantly (0 MB AI Extension).'
     },
     vi: {
-      url_ph: 'Nhập địa chỉ web hoặc từ khóa tìm kiếm (tự động xóa mã theo dõi fbclid/utm)...',
-      trans: 'Dịch',
+      url_ph: 'Tìm kiếm hoặc nhập địa chỉ web...',
+      trans: 'Alt+A',
       digest: 'Tóm tắt',
       sleep: 'Ngủ đông',
-      deck_containers: 'Đa Tài Khoản Cô Lập',
-      deck_media: 'Tải Video / Nhạc Đa Luồng',
-      deck_ram: 'Tối Ưu RAM & Gaming Cap',
-      deck_shield: 'Banana Shield (Adblock + Anti-Scam)',
-      deck_digest: 'Tóm Tắt Trang Nhanh',
-      deck_updates: 'Cập Nhật Phần Mềm',
+      deck_containers: 'Đa Tài Khoản',
+      deck_media: 'Tải Video / Nhạc',
+      deck_ram: 'Tối Ưu RAM',
+      deck_shield: 'Shield',
+      deck_digest: 'Tóm Tắt',
+      deck_updates: 'Cập Nhật',
       close: 'Đóng',
       ram_actual: 'RAM Thực Tế Toàn Trình Duyệt',
       ram_vs_chrome: 'So Với Chrome (Cùng Số Tab & Profile)',
@@ -1099,13 +1156,14 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
     const deck = document.getElementById('command-deck');
     deck.classList.toggle('open', state.deck_open);
     document.body.classList.toggle('deck-open', state.deck_open);
+    const menuBtn = document.getElementById('menu-btn');
+    if (menuBtn) menuBtn.classList.toggle('active-gold', state.deck_open);
     if (state.deck_tab) switchDeckTab(state.deck_tab);
 
-    // Default container button
+    // Default container button (Clean Zen compact label)
     const defC = state.containers.find(c => c.id === state.default_container_id) || state.containers[0];
     document.getElementById('default-c-dot').style.background = defC.color;
-    document.getElementById('default-c-name').textContent =
-      `${defC.icon} ${isEn ? defC.name_en : defC.name_vi}`;
+    document.getElementById('default-c-name').textContent = isEn ? defC.name_en : defC.name_vi;
 
     // Render Tab Strip
     const strip = document.getElementById('tabs-strip');
@@ -1151,11 +1209,13 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
       strip.appendChild(div);
     });
 
-    // Active tab URL & Container tag (Dirty-state protected!)
+    // Active tab URL & Contextual Omnibox Icons (Dirty-state protected!)
     const activeTab = state.tabs.find(t => t.id === state.active_tab_id);
     if (activeTab) {
       const actC = state.containers.find(x => x.id === activeTab.container_id) || defC;
-      document.getElementById('active-c-dot').style.background = actC.color;
+      const actDot = document.getElementById('active-c-dot');
+      actDot.style.background = actC.color;
+      actDot.title = `${actC.icon} ${isEn ? actC.name_en : actC.name_vi}`;
       document.getElementById('active-c-label').textContent = isEn ? actC.name_en : actC.name_vi;
       document.getElementById('hero-c-dot').style.background = actC.color;
       document.getElementById('hero-c-name').textContent = `${actC.icon} ${isEn ? actC.name_en : actC.name_vi}`;
@@ -1165,7 +1225,14 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
         urlInput.value = activeTab.url === 'banana://newtab' ? '' : activeTab.url;
       }
 
-      document.getElementById('audio-pill').classList.toggle('active-gold', !!activeTab.audio_only);
+      const showVideoControls = !!activeTab.has_video || !!activeTab.audio_only;
+      const audioPill = document.getElementById('audio-pill');
+      const lblAudio = document.getElementById('lbl-audio');
+      const pipPill = document.getElementById('pip-pill');
+      audioPill.style.display = showVideoControls ? 'inline-flex' : 'none';
+      audioPill.classList.toggle('active-gold', !!activeTab.audio_only);
+      if (lblAudio) lblAudio.style.display = activeTab.audio_only ? 'inline' : 'none';
+      if (pipPill) pipPill.style.display = activeTab.has_video ? 'inline-flex' : 'none';
 
       const isNewTab = activeTab.url === 'banana://newtab' && !activeTab.hibernated;
       const isHib = !!activeTab.hibernated;
@@ -1227,33 +1294,29 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
       const detectedCount = (m.active_tab_media || []).length;
       const activeDl = m.active_downloads_count || 0;
       const mediaPill = document.getElementById('media-pill');
+      const showMediaChip = detectedCount > 0 || activeDl > 0;
+      mediaPill.style.display = showMediaChip ? 'inline-flex' : 'none';
       document.getElementById('media-count').textContent = activeDl > 0 ? `${activeDl}↓` : String(detectedCount);
-      mediaPill.classList.toggle('active-gold', detectedCount > 0 || activeDl > 0);
+      mediaPill.classList.toggle('active-gold', showMediaChip);
       document.getElementById('lbl-media').textContent = isEn ? 'Media' : 'Tải về';
       document.getElementById('direct-dl-input').placeholder = isEn
         ? 'Paste direct MP4 / MP3 / ZIP / EXE URL for 4-Thread Turbo...'
         : 'Dán link trực tiếp MP4 / MP3 / ZIP / EXE để tải nhanh 4 luồng...';
 
-      // External yt-dlp optional bridge controls
+      // External yt-dlp 1-click page extractors (auto-installs yt-dlp.exe if missing!)
       const ytBox = document.getElementById('ytdlp-controls');
-      if (m.ytdlp_available) {
-        ytBox.innerHTML = `
-          <button class="pill-btn active-gold" style="height:24px;font-size:11px" onclick="sendCmd({type:'ytdlp_extract', audio_only:false})">🎬 ${isEn ? 'Page Video (MP4)' : 'Tải Video Trang'}</button>
-          <button class="pill-btn active-green" style="height:24px;font-size:11px" onclick="sendCmd({type:'ytdlp_extract', audio_only:true})">🎵 ${isEn ? 'Audio (MP3/M4A)' : 'Tách Nhạc'}</button>
-        `;
-      } else {
-        ytBox.innerHTML = `
-          <button class="pill-btn" style="height:24px;font-size:11px" onclick="sendCmd({type:'install_ytdlp'})">⚙️ ${isEn ? 'Enable yt-dlp Plugin' : 'Bật Plugin yt-dlp'}</button>
-        `;
-      }
+      ytBox.innerHTML = `
+        <button class="pill-btn active-gold" style="height:24px;font-size:11px" onclick="sendCmd({type:'ytdlp_extract', audio_only:false})">🎬 ${isEn ? 'Page Video (MP4)' : 'Tải Video Trang'}</button>
+        <button class="pill-btn active-green" style="height:24px;font-size:11px" onclick="sendCmd({type:'ytdlp_extract', audio_only:true})">🎵 ${isEn ? 'Audio (MP3/M4A)' : 'Tách Nhạc'}</button>
+      `;
 
-      // Detected HTML5 streams list
+      // Detected HTML5 & SPA (TikTok / YouTube / Reels) streams list
       const detBox = document.getElementById('detected-media-list');
       if (!m.active_tab_media || m.active_tab_media.length === 0) {
         detBox.innerHTML = `<div style="color:var(--text-dim);padding:4px 0">${
           isEn
-            ? 'Play any open HTML5 video/audio to auto-capture streams, or use yt-dlp / paste a URL below.'
-            : 'Phát video/nhạc HTML5 trên web để tự bắt link, hoặc dùng plugin yt-dlp / dán link bên dưới.'
+            ? 'Open any TikTok, YouTube, or HTML5 video/audio page to auto-capture streams, or paste a URL below.'
+            : 'Mở video TikTok, YouTube hoặc web video/nhạc HTML5 để tự bắt link ngay trên thanh địa chỉ!'
         }</div>`;
       } else {
         detBox.innerHTML = '';
@@ -1269,17 +1332,59 @@ pub const SHELL_HTML: &str = r#"<!DOCTYPE html>
           const badgeCol = item.kind === 'audio' ? '#34D399' : '#F5C518';
           const resTxt = item.resolution ? ` ${item.resolution}` : '';
           left.innerHTML = `<span style="color:${badgeCol};font-weight:700">[${item.format}${resTxt}]</span> <span style="color:#E5E7EB">${item.title}</span>`;
-
-          const btn = document.createElement('button');
-          btn.className = 'pill-btn active-gold';
-          btn.style.height = '22px';
-          btn.style.fontSize = '11px';
-          btn.style.padding = '0 8px';
-          btn.textContent = isEn ? '⬇️ 4x Turbo' : '⬇️ Tải 4x';
-          btn.onclick = () => sendCmd({ type: 'start_media_download', url: item.url, title: item.title });
-
           row.appendChild(left);
-          row.appendChild(btn);
+
+          const actions = document.createElement('div');
+          actions.style.display = 'flex';
+          actions.style.gap = '5px';
+          actions.style.flexShrink = '0';
+
+          if (item.in_page_fetch) {
+            const btn = document.createElement('button');
+            btn.className = 'pill-btn active-gold';
+            btn.style.height = '22px';
+            btn.style.fontSize = '11px';
+            btn.style.padding = '0 8px';
+            btn.textContent = isEn ? '⬇️ Save MP4' : '⬇️ Tải MP4';
+            btn.onclick = () => sendCmd({
+              type: 'in_page_media_download',
+              url: item.url,
+              title: item.title,
+              fallback_url: item.page_permalink || item.url
+            });
+            actions.appendChild(btn);
+          } else if (item.use_ytdlp) {
+            const targetUrl = item.page_permalink || item.url;
+            const vBtn = document.createElement('button');
+            vBtn.className = 'pill-btn active-gold';
+            vBtn.style.height = '22px';
+            vBtn.style.fontSize = '11px';
+            vBtn.style.padding = '0 7px';
+            vBtn.textContent = '🎬 MP4';
+            vBtn.onclick = () => sendCmd({ type: 'ytdlp_extract_url', url: targetUrl, audio_only: false });
+
+            const aBtn = document.createElement('button');
+            aBtn.className = 'pill-btn active-green';
+            aBtn.style.height = '22px';
+            aBtn.style.fontSize = '11px';
+            aBtn.style.padding = '0 7px';
+            aBtn.textContent = isEn ? '🎵 Audio' : '🎵 Nhạc';
+            aBtn.onclick = () => sendCmd({ type: 'ytdlp_extract_url', url: targetUrl, audio_only: true });
+
+            actions.appendChild(vBtn);
+            actions.appendChild(aBtn);
+          } else {
+            const btn = document.createElement('button');
+            btn.className = 'pill-btn active-gold';
+            btn.style.height = '22px';
+            btn.style.fontSize = '11px';
+            btn.style.padding = '0 8px';
+            btn.textContent = isEn ? '⬇️ 4x Turbo' : '⬇️ Tải 4x';
+            btn.onclick = () => sendCmd({ type: 'start_media_download', url: item.url, title: item.title });
+            actions.appendChild(btn);
+          }
+
+          row.appendChild(actions);
           detBox.appendChild(row);
         });
       }

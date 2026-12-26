@@ -11,8 +11,8 @@ mod updater;
 
 use containers::{ContainerManager, ContainerProfile};
 use downloader::{
-    build_safe_output_filename, classify_open_media_url, MediaDownloadManager,
-    MediaDownloaderSnapshot,
+    build_safe_output_filename, classify_open_media_url, is_tiktok_cdn_video_url,
+    MediaDownloadManager, MediaDownloaderSnapshot,
 };
 use installer::{
     create_desktop_shortcut_for_current_exe, create_windows_shortcut, installed_exe_path,
@@ -43,8 +43,8 @@ use updater::{
 use url::Url;
 use wry::{PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder, WebViewExtWindows};
 
-const TOP_BAR_HEIGHT: f64 = 86.0;
-const DECK_OPEN_HEIGHT: f64 = 310.0;
+const TOP_BAR_HEIGHT: f64 = 80.0;
+const DECK_OPEN_HEIGHT: f64 = 304.0;
 const AUTO_HIBERNATE_IDLE_SECS: u64 = 240;
 
 #[derive(Debug, Clone)]
@@ -60,7 +60,11 @@ enum AppEvent {
     MediaSniffedFromNetwork { tab_id: u64, url: String, is_media_ctx: bool },
     DownloaderStateUpdated,
     YtDlpInstallFinished(Result<(), String>),
-    NativeDownloadCompleted { filename: String, success: bool },
+    NativeDownloadCompleted {
+        filename: String,
+        save_path: Option<PathBuf>,
+        success: bool,
+    },
     ExitForUpdateRestart,
 }
 
@@ -129,6 +133,14 @@ enum ShellCommand {
     InstallYtDlp,
     #[serde(rename = "ytdlp_extract")]
     YtDlpExtract { audio_only: bool },
+    #[serde(rename = "ytdlp_extract_url")]
+    YtDlpExtractUrl { url: String, audio_only: bool },
+    #[serde(rename = "in_page_media_download")]
+    InPageMediaDownload {
+        url: String,
+        title: Option<String>,
+        fallback_url: Option<String>,
+    },
 }
 
 #[derive(Clone, Serialize)]
@@ -139,6 +151,7 @@ struct TabSnapshot {
     container_id: String,
     hibernated: bool,
     audio_only: bool,
+    has_video: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -165,6 +178,7 @@ struct TabEntry {
     container_id: String,
     hibernated: bool,
     audio_only: bool,
+    has_video: bool,
     last_active: Instant,
     webview: Option<WebView>,
 }
@@ -193,6 +207,7 @@ struct BrowserApp {
     deck_tab: String,
     eco_qos_enabled: bool,
     update_state: UpdateStateSnapshot,
+    pending_ytdlp_request: Option<(String, bool)>,
 }
 
 impl BrowserApp {
@@ -224,6 +239,7 @@ impl BrowserApp {
             deck_tab: "ram".to_string(),
             eco_qos_enabled: true,
             update_state: UpdateStateSnapshot::default(),
+            pending_ytdlp_request: None,
         };
 
         app.create_tab(&init_container, "banana://newtab", true);
@@ -405,11 +421,28 @@ impl BrowserApp {
                 }
                 false
             })
+            .with_download_started_handler(move |_url, default_path| {
+                let dl_dir = MediaDownloadManager::downloads_folder();
+                let _ = std::fs::create_dir_all(&dl_dir);
+                if let Some(fname) = default_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.to_string())
+                {
+                    *default_path = dl_dir.join(fname);
+                }
+                true
+            })
             .with_download_completed_handler(move |url, path, success| {
                 let filename = path
+                    .as_ref()
                     .and_then(|p| p.file_name().and_then(|s| s.to_str()).map(String::from))
                     .unwrap_or_else(|| BrowserApp::short_host_label(&url));
-                let _ = proxy_dl.send_event(AppEvent::NativeDownloadCompleted { filename, success });
+                let _ = proxy_dl.send_event(AppEvent::NativeDownloadCompleted {
+                    filename,
+                    save_path: path,
+                    success,
+                });
             })
             .build_as_child(&*self.window);
 
@@ -480,6 +513,7 @@ impl BrowserApp {
             container_id: container_id.to_string(),
             hibernated: false,
             audio_only: false,
+            has_video: false,
             last_active: Instant::now(),
             webview,
         });
@@ -509,6 +543,7 @@ impl BrowserApp {
         let is_en = self.is_en();
         self.downloader.clear_tab_media(tab_id);
         self.tabs[idx].hibernated = false;
+        self.tabs[idx].has_video = false;
         self.tabs[idx].last_active = Instant::now();
         self.tabs[idx].url = target.clone();
 
@@ -629,6 +664,7 @@ impl BrowserApp {
                 tab.webview = None;
                 tab.hibernated = true;
                 tab.audio_only = false;
+                tab.has_video = false;
                 count += 1;
             }
         }
@@ -751,6 +787,7 @@ impl BrowserApp {
                     container_id: t.container_id.clone(),
                     hibernated: t.hibernated,
                     audio_only: t.audio_only,
+                    has_video: t.has_video,
                 })
                 .collect(),
             active_tab_id: self.active_tab_id,
@@ -956,12 +993,9 @@ impl BrowserApp {
                 );
             }
             ShellCommand::TriggerTranslate => {
-                let target_lang = if self.is_en() { "en" } else { "vi" };
-                let js = format!(
-                    "window.__bananaToggleTranslate && window.__bananaToggleTranslate('{target_lang}');"
-                );
+                // Smart bidirectional translation: auto-detects page text language (EN <-> VI)!
                 self.eval_on_active_tab(
-                    &js,
+                    "window.__bananaToggleTranslate && window.__bananaToggleTranslate();",
                     "Open an article or webpage first to translate paragraphs inline.",
                     "Hãy mở một bài viết trước để dịch song ngữ.",
                 );
@@ -1105,41 +1139,99 @@ impl BrowserApp {
                 });
             }
             ShellCommand::YtDlpExtract { audio_only } => {
-                let active_url = self
-                    .tabs
-                    .iter()
-                    .find(|t| t.id == self.active_tab_id)
-                    .map(|t| t.url.clone())
-                    .unwrap_or_default();
-                if active_url.is_empty() || active_url == "banana://newtab" {
-                    self.show_toast(if self.is_en() {
-                        "Open a video or music page first before extracting media."
-                    } else {
-                        "Hãy mở trang có video hoặc nhạc trước khi trích xuất."
-                    });
-                    return;
-                }
-                let proxy = self.proxy.clone();
-                match self.downloader.start_ytdlp_extraction(active_url, audio_only, move || {
-                    let _ = proxy.send_event(AppEvent::DownloaderStateUpdated);
-                }) {
-                    Ok(_) => {
-                        self.push_state_to_shell();
-                        self.show_toast(if self.is_en() {
-                            if audio_only {
-                                "🎵 Extracting best audio stream to Downloads..."
-                            } else {
-                                "🎬 Extracting HD MP4 video to Downloads..."
-                            }
-                        } else if audio_only {
-                            "🎵 Đang tách nhạc chất lượng cao về thư mục Downloads..."
-                        } else {
-                            "🎬 Đang tải Video HD MP4 về thư mục Downloads..."
-                        });
-                    }
-                    Err(err) => self.show_toast(&err),
+                // Prefer the newest detected permalink on the active tab (handles TikTok /foryou & YouTube SPA!)
+                let detected_permalink = self
+                    .downloader
+                    .snapshot(self.active_tab_id)
+                    .active_tab_media
+                    .into_iter()
+                    .find(|item| !item.page_permalink.is_empty())
+                    .map(|item| item.page_permalink);
+                let active_url = detected_permalink.unwrap_or_else(|| {
+                    self.tabs
+                        .iter()
+                        .find(|t| t.id == self.active_tab_id)
+                        .map(|t| t.url.clone())
+                        .unwrap_or_default()
+                });
+                self.launch_or_queue_ytdlp(active_url, audio_only);
+            }
+            ShellCommand::YtDlpExtractUrl { url, audio_only } => {
+                self.launch_or_queue_ytdlp(url, audio_only);
+            }
+            ShellCommand::InPageMediaDownload {
+                url,
+                title,
+                fallback_url,
+            } => {
+                let safe_name =
+                    build_safe_output_filename(title.as_deref(), &url, "mp4");
+                let fb = fallback_url.unwrap_or_default();
+                if let (Ok(u_json), Ok(n_json), Ok(fb_json)) = (
+                    serde_json::to_string(&url),
+                    serde_json::to_string(&safe_name),
+                    serde_json::to_string(&fb),
+                ) {
+                    let js = format!(
+                        "window.__bananaFetchDownload && window.__bananaFetchDownload({u_json}, {n_json}, {fb_json});"
+                    );
+                    self.eval_on_active_tab(
+                        &js,
+                        "Active tab is not ready for session download.",
+                        "Tab hiện tại chưa sẵn sàng để tải video.",
+                    );
                 }
             }
+        }
+    }
+
+    fn launch_or_queue_ytdlp(&mut self, target_url: String, audio_only: bool) {
+        if target_url.is_empty() || target_url == "banana://newtab" {
+            self.show_toast(if self.is_en() {
+                "Open a video or music page first before extracting media."
+            } else {
+                "Hãy mở trang có video hoặc nhạc trước khi trích xuất."
+            });
+            return;
+        }
+        if self.downloader.locate_ytdlp().is_none() {
+            self.pending_ytdlp_request = Some((target_url, audio_only));
+            self.show_toast(if self.is_en() {
+                "⚙️ Auto-enabling official yt-dlp.exe plugin (~2s), download will start automatically..."
+            } else {
+                "⚙️ Đang tự động kích hoạt yt-dlp.exe (~2s) và tải video ngay..."
+            });
+            let proxy = self.proxy.clone();
+            self.downloader.install_external_ytdlp(move |res| {
+                let _ = proxy.send_event(AppEvent::YtDlpInstallFinished(res));
+            });
+            return;
+        }
+
+        let proxy = self.proxy.clone();
+        match self
+            .downloader
+            .start_ytdlp_extraction(target_url, audio_only, move || {
+                let _ = proxy.send_event(AppEvent::DownloaderStateUpdated);
+            }) {
+            Ok(_) => {
+                self.deck_open = true;
+                self.deck_tab = "media".to_string();
+                self.relayout();
+                self.push_state_to_shell();
+                self.show_toast(if self.is_en() {
+                    if audio_only {
+                        "🎵 Extracting best audio stream to Downloads..."
+                    } else {
+                        "🎬 Extracting HD MP4 video to Downloads..."
+                    }
+                } else if audio_only {
+                    "🎵 Đang tách nhạc chất lượng cao về thư mục Downloads..."
+                } else {
+                    "🎬 Đang tải Video HD MP4 về thư mục Downloads..."
+                });
+            }
+            Err(err) => self.show_toast(&err),
         }
     }
 
@@ -1201,16 +1293,77 @@ impl BrowserApp {
                     format!("window.__bananaShowDigest && window.__bananaShowDigest({payload});");
                 let _ = self.shell_webview.evaluate_script(&script);
             }
+            "spa_url_changed" => {
+                let new_url = val.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                let new_title = val.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                if !new_url.is_empty()
+                    && !new_url.starts_with("about:blank")
+                    && !new_url.starts_with("data:")
+                {
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        if t.url != new_url {
+                            t.url = new_url.to_string();
+                            self.downloader.prune_stale_spa_permalinks(tab_id, new_url);
+                        }
+                        if !new_title.trim().is_empty() {
+                            t.title = new_title.trim().to_string();
+                        }
+                    }
+                    self.push_state_to_shell();
+                }
+            }
+            "video_presence" => {
+                let has_video = val
+                    .get("has_video")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    if t.has_video != has_video {
+                        t.has_video = has_video;
+                        self.push_state_to_shell();
+                    }
+                }
+            }
             "media_detected" => {
                 let url = val.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                let page_permalink = val
+                    .get("page_permalink")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
                 let title = val.get("title").and_then(|v| v.as_str()).unwrap_or("");
                 let res = val.get("resolution").and_then(|v| v.as_str()).unwrap_or("");
+                let format_override = val
+                    .get("format_override")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let in_page_fetch = val
+                    .get("in_page_fetch")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let use_ytdlp = val
+                    .get("use_ytdlp")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let is_media = val.get("is_media").and_then(|v| v.as_bool()).unwrap_or(true);
-                if self
-                    .downloader
-                    .record_media_candidate(tab_id, url, title, res, is_media)
-                {
+                if self.downloader.record_rich_media_candidate(
+                    tab_id,
+                    url,
+                    page_permalink,
+                    title,
+                    res,
+                    format_override,
+                    in_page_fetch,
+                    use_ytdlp,
+                    is_media,
+                ) {
                     self.push_state_to_shell();
+                }
+            }
+            "fallback_ytdlp" => {
+                if let Some(fb_url) = val.get("url").and_then(|v| v.as_str()) {
+                    if !fb_url.is_empty() {
+                        self.launch_or_queue_ytdlp(fb_url.to_string(), false);
+                    }
                 }
             }
             _ => {}
@@ -1343,13 +1496,21 @@ fn run_headless_self_test() -> i32 {
     let mp4_det = classify_open_media_url("https://cdn.example.com/lectures/rust-intro.mp4", true);
     let mp3_det = classify_open_media_url("https://cdn.example.com/podcast/ep01.mp3", false);
     let hls_det = classify_open_media_url("https://stream.example.com/live/master.m3u8", true);
+    let tiktok_cdn_det = classify_open_media_url(
+        "https://v16-webapp-prime.tiktok.com/video/tos/alisg/tos-alisg-pve-0037c001/o0ABCD/?a=1988&mime_type=video_mp4",
+        false,
+    );
+    let tiktok_chunk_ignored = classify_open_media_url(
+        "https://v16-webapp-prime.tiktok.com/video/tos/alisg/tos-alisg-pve-0037c001/o0ABCD/?mime_type=video_mp4&bytestart=0&byteend=65535",
+        false,
+    );
     let drm_blocked = classify_open_media_url("https://widevine.license.example.com/drm/video.mp4", true);
     let safe_fn = build_safe_output_filename(Some("Rust: Fast & Safe? *2026*"), "https://a.com/v.mp4", "mp4");
     println!(
-        "[9/9] Media Sniffer & 4-Thread Engine -> MP4={:?}, MP3={:?}, HLS={:?}, DRM skipped={}, SafeFile='{}'",
+        "[9/9] Media Sniffer (TikTok CDN + HTML5) -> MP4={:?}, TikTokCDN={:?}, PartialChunkIgnored={}, DRM skipped={}, SafeFile='{}'",
         mp4_det,
-        mp3_det,
-        hls_det,
+        tiktok_cdn_det,
+        tiktok_chunk_ignored.is_none(),
         drm_blocked.is_none(),
         safe_fn
     );
@@ -1357,6 +1518,9 @@ fn run_headless_self_test() -> i32 {
         mp4_det == Some(("video".into(), "MP4".into()))
             && mp3_det == Some(("audio".into(), "MP3".into()))
             && hls_det == Some(("hls".into(), "HLS".into()))
+            && tiktok_cdn_det == Some(("video".into(), "TIKTOK MP4".into()))
+            && is_tiktok_cdn_video_url("https://v19-webapp-prime.tiktok.com/video/tos/useast2a/abc/?mime_type=video_mp4")
+            && tiktok_chunk_ignored.is_none()
             && drm_blocked.is_none()
             && safe_fn.ends_with(".mp4")
             && !safe_fn.contains('?')
@@ -1605,16 +1769,24 @@ fn main() {
                     url,
                     is_media_ctx,
                 } => {
-                    let tab_title = app
+                    let (tab_title, tab_url) = app
                         .tabs
                         .iter()
                         .find(|t| t.id == tab_id)
-                        .map(|t| t.title.clone())
+                        .map(|t| (t.title.clone(), t.url.clone()))
                         .unwrap_or_default();
-                    if app
-                        .downloader
-                        .record_media_candidate(tab_id, &url, &tab_title, "", is_media_ctx)
-                    {
+                    let is_tt = is_tiktok_cdn_video_url(&url);
+                    if app.downloader.record_rich_media_candidate(
+                        tab_id,
+                        &url,
+                        &tab_url,
+                        &tab_title,
+                        "",
+                        if is_tt { "TIKTOK MP4" } else { "" },
+                        is_tt,
+                        false,
+                        is_media_ctx,
+                    ) {
                         app.push_state_to_shell();
                     }
                 }
@@ -1625,27 +1797,47 @@ fn main() {
                     app.push_state_to_shell();
                     match res {
                         Ok(()) => {
-                            app.show_toast(if app.is_en() {
-                                "✅ Official yt-dlp.exe plugin enabled! You can now extract page Video & Audio."
+                            if let Some((pending_url, pending_audio)) =
+                                app.pending_ytdlp_request.take()
+                            {
+                                app.launch_or_queue_ytdlp(pending_url, pending_audio);
                             } else {
-                                "✅ Đã bật plugin yt-dlp.exe! Bạn có thể tải Video & tách Nhạc trên trang ngay."
-                            });
+                                app.show_toast(if app.is_en() {
+                                    "✅ Official yt-dlp.exe plugin enabled! You can now extract page Video & Audio."
+                                } else {
+                                    "✅ Đã bật plugin yt-dlp.exe! Bạn có thể tải Video & tách Nhạc trên trang ngay."
+                                });
+                            }
                         }
-                        Err(err) => app.show_toast(&err),
+                        Err(err) => {
+                            app.pending_ytdlp_request = None;
+                            app.show_toast(&err);
+                        }
                     }
                 }
-                AppEvent::NativeDownloadCompleted { filename, success } => {
+                AppEvent::NativeDownloadCompleted {
+                    filename,
+                    save_path,
+                    success,
+                } => {
+                    if success {
+                        if let Some(p) = save_path {
+                            app.downloader
+                                .record_completed_browser_download(p, filename.clone());
+                            app.push_state_to_shell();
+                        }
+                    }
                     let msg = if success {
                         if app.is_en() {
-                            format!("✅ Download finished: {filename}")
+                            format!("✅ Saved to Downloads: {filename}")
                         } else {
-                            format!("✅ Đã tải xong: {filename}")
+                            format!("✅ Đã lưu vào thư mục Downloads: {filename}")
                         }
                     } else if app.is_en() {
                         format!("⚠️ Download interrupted: {filename}")
                     } else {
                         format!("⚠️ Tải file bị gián đoạn: {filename}")
-                    };
+                    } ;
                     app.show_toast(&msg);
                 }
                 AppEvent::ExitForUpdateRestart => {
