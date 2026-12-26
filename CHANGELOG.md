@@ -2,6 +2,13 @@
 
 All notable changes to **Banana Browser** are documented in this file.
 
+## [0.6.0] - 2026-12-26
+
+### Added
+- **Frameless Win32 Tab-Titlebar (`src/main.rs` + `src/ui_html.rs`)**: Merged native Win32 window dragging (`drag_window`), double-click maximize/restore, multi-edge resize hit-strips (`drag_resize_window`), and flush Windows 11 `— ▢ ✕` caption controls directly into Row 1, reclaiming `30px` of vertical screen height.
+- **Connected Chrome Material You Folder Tabs & Live Website Favicons**: Seamless `#2B2D31` active-tab-to-toolbar continuity with `8px` radial inverted corner fillets, borderless inactive tabs with auto-hiding `16px` dividers, and live DOM `<link rel="icon">` favicon extraction (`favicon_detected` IPC) with crisp SVG vector fallbacks.
+- **100% Monochrome Vector SVG System & `999px` Pill Omnibox**: Replaced all system emojis with `1.65px`-stroke monochrome SVG icons, introduced a counter-free `#1E1F23` `999px` Pill Omnibox with contextual inline vector actions, and moved Multi-Account Container selection to a right-side Chrome-style circular Profile Avatar Ring (`[⬇️]`, `[Memory Saver]`, `[Profile Ring]`, `[⋮]`).
+
 ## [0.5.0] - 2026-12-26
 
 ### Added

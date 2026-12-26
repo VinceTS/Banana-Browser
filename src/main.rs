@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-use tao::window::{Icon, Window, WindowBuilder};
+use tao::window::{Icon, ResizeDirection, Window, WindowBuilder};
 use updater::{
     apply_staged_update_and_restart, check_and_stage_github_update, cleanup_old_update_files,
     is_newer_version, parse_semver, verify_windows_pe_executable, UpdateStateSnapshot,
@@ -43,8 +43,8 @@ use updater::{
 use url::Url;
 use wry::{PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder, WebViewExtWindows};
 
-const TOP_BAR_HEIGHT: f64 = 80.0;
-const DECK_OPEN_HEIGHT: f64 = 304.0;
+const TOP_BAR_HEIGHT: f64 = 82.0;
+const DECK_OPEN_HEIGHT: f64 = 308.0;
 const AUTO_HIBERNATE_IDLE_SECS: u64 = 240;
 
 #[derive(Debug, Clone)]
@@ -65,6 +65,7 @@ enum AppEvent {
         save_path: Option<PathBuf>,
         success: bool,
     },
+    CloseWindowRequested,
     ExitForUpdateRestart,
 }
 
@@ -141,6 +142,16 @@ enum ShellCommand {
         title: Option<String>,
         fallback_url: Option<String>,
     },
+    #[serde(rename = "window_drag")]
+    WindowDrag,
+    #[serde(rename = "window_resize")]
+    WindowResize { dir: String },
+    #[serde(rename = "window_minimize")]
+    WindowMinimize,
+    #[serde(rename = "window_toggle_maximize")]
+    WindowToggleMaximize,
+    #[serde(rename = "window_close")]
+    WindowClose,
 }
 
 #[derive(Clone, Serialize)]
@@ -148,6 +159,7 @@ struct TabSnapshot {
     id: u64,
     title: String,
     url: String,
+    favicon_url: String,
     container_id: String,
     hibernated: bool,
     audio_only: bool,
@@ -158,6 +170,7 @@ struct TabSnapshot {
 struct UiStateSnapshot {
     language: String,
     auto_check_updates: bool,
+    is_maximized: bool,
     tabs: Vec<TabSnapshot>,
     active_tab_id: u64,
     default_container_id: String,
@@ -175,6 +188,7 @@ struct TabEntry {
     id: u64,
     title: String,
     url: String,
+    favicon_url: String,
     container_id: String,
     hibernated: bool,
     audio_only: bool,
@@ -506,10 +520,12 @@ impl BrowserApp {
             self.spawn_tab_webview(id, container_id, &cleaned)
         };
 
+        let favicon_url = Self::default_favicon_for_url(&cleaned);
         self.tabs.push(TabEntry {
             id,
             title,
             url: cleaned,
+            favicon_url,
             container_id: container_id.to_string(),
             hibernated: false,
             audio_only: false,
@@ -546,6 +562,7 @@ impl BrowserApp {
         self.tabs[idx].has_video = false;
         self.tabs[idx].last_active = Instant::now();
         self.tabs[idx].url = target.clone();
+        self.tabs[idx].favicon_url = Self::default_favicon_for_url(&target);
 
         if target == "banana://newtab" {
             self.tabs[idx].webview = None;
@@ -777,6 +794,7 @@ impl BrowserApp {
         let snapshot = UiStateSnapshot {
             language: self.settings.language.clone(),
             auto_check_updates: self.settings.auto_check_updates,
+            is_maximized: self.window.is_maximized(),
             tabs: self
                 .tabs
                 .iter()
@@ -784,6 +802,7 @@ impl BrowserApp {
                     id: t.id,
                     title: t.title.clone(),
                     url: t.url.clone(),
+                    favicon_url: t.favicon_url.clone(),
                     container_id: t.container_id.clone(),
                     hibernated: t.hibernated,
                     audio_only: t.audio_only,
@@ -1182,6 +1201,33 @@ impl BrowserApp {
                     );
                 }
             }
+            ShellCommand::WindowDrag => {
+                let _ = self.window.drag_window();
+            }
+            ShellCommand::WindowResize { dir } => {
+                let direction = match dir.as_str() {
+                    "n" => Some(ResizeDirection::North),
+                    "nw" => Some(ResizeDirection::NorthWest),
+                    "ne" => Some(ResizeDirection::NorthEast),
+                    "w" => Some(ResizeDirection::West),
+                    "e" => Some(ResizeDirection::East),
+                    _ => None,
+                };
+                if let Some(d) = direction {
+                    let _ = self.window.drag_resize_window(d);
+                }
+            }
+            ShellCommand::WindowMinimize => {
+                self.window.set_minimized(true);
+            }
+            ShellCommand::WindowToggleMaximize => {
+                self.window.set_maximized(!self.window.is_maximized());
+                self.relayout();
+                self.push_state_to_shell();
+            }
+            ShellCommand::WindowClose => {
+                let _ = self.proxy.send_event(AppEvent::CloseWindowRequested);
+            }
         }
     }
 
@@ -1293,6 +1339,17 @@ impl BrowserApp {
                     format!("window.__bananaShowDigest && window.__bananaShowDigest({payload});");
                 let _ = self.shell_webview.evaluate_script(&script);
             }
+            "favicon_detected" => {
+                let fav = val.get("favicon_url").and_then(|v| v.as_str()).unwrap_or("");
+                if fav.starts_with("http://") || fav.starts_with("https://") || fav.starts_with("data:image/") {
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        if t.favicon_url != fav {
+                            t.favicon_url = fav.to_string();
+                            self.push_state_to_shell();
+                        }
+                    }
+                }
+            }
             "spa_url_changed" => {
                 let new_url = val.get("url").and_then(|v| v.as_str()).unwrap_or("");
                 let new_title = val.get("title").and_then(|v| v.as_str()).unwrap_or("");
@@ -1368,6 +1425,17 @@ impl BrowserApp {
             }
             _ => {}
         }
+    }
+
+    fn default_favicon_for_url(raw_url: &str) -> String {
+        if let Ok(parsed) = Url::parse(raw_url) {
+            if parsed.scheme() == "http" || parsed.scheme() == "https" {
+                if let Some(host) = parsed.host_str() {
+                    return format!("{}://{}/favicon.ico", parsed.scheme(), host);
+                }
+            }
+        }
+        String::new()
     }
 
     fn short_host_label(raw_url: &str) -> String {
@@ -1595,6 +1663,7 @@ fn main() {
     let window = Rc::new(
         WindowBuilder::new()
             .with_title("Banana Browser — Ultra-Light Rust Browser")
+            .with_decorations(false)
             .with_window_icon(window_icon)
             .with_inner_size(LogicalSize::new(1280.0, 820.0))
             .with_min_inner_size(LogicalSize::new(760.0, 480.0))
@@ -1699,6 +1768,7 @@ fn main() {
                 }
                 WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                     app.relayout();
+                    app.push_state_to_shell();
                 }
                 _ => {}
             },
@@ -1720,7 +1790,12 @@ fn main() {
                 AppEvent::TabUrlChanged { tab_id, url } => {
                     if !url.starts_with("about:blank") && !url.starts_with("data:") {
                         if let Some(t) = app.tabs.iter_mut().find(|t| t.id == tab_id) {
-                            t.url = url;
+                            if t.url != url {
+                                if t.favicon_url.is_empty() {
+                                    t.favicon_url = BrowserApp::default_favicon_for_url(&url);
+                                }
+                                t.url = url;
+                            }
                         }
                         app.push_state_to_shell();
                     }
@@ -1840,7 +1915,7 @@ fn main() {
                     } ;
                     app.show_toast(&msg);
                 }
-                AppEvent::ExitForUpdateRestart => {
+                AppEvent::CloseWindowRequested | AppEvent::ExitForUpdateRestart => {
                     *control_flow = ControlFlow::Exit;
                 }
             },

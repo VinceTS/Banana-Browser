@@ -1,4 +1,4 @@
-# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.5.0`)
+# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.6.0`)
 
 ![Banana Browser Open-Source Rust Engine](docs/media/banana_brand_banner.png)
 
@@ -6,7 +6,20 @@
 
 ---
 
-## `v0.5.0` *(Latest Release — TikTok & YouTube SPA Video Grabber, Clean Zen UI & Bidirectional `Alt+A`)*
+## `v0.6.0` *(Latest Release — Frameless Chrome Material UI, Connected Folder Tabs, Real Favicons & 100% SVG Vector Icons)*
+
+- **Editions**:
+  - **`BananaBrowser-Setup-x64.exe` (`2.88 MB` — Recommended)**: 1-Click Zero-UAC Windows installer (`< 0.25s`), automatically creates **Desktop** and **Start Menu** shortcuts and registers in *Windows Installed Apps*.
+  - **`BananaBrowser-Portable-x64.exe` (`2.88 MB`)**: Zero-install standalone executable for USB drives and portable workspaces.
+- **What's New in `v0.6.0`**:
+  1. **Frameless Win32 Tab-Titlebar (`-30px` Vertical Overhead)**: Eliminated the redundant OS window titlebar by merging native Win32 caption dragging, double-click maximize/restore, edge resize hit-strips, and flush Windows 11 Minimize / Maximize / Close (`— ▢ ✕`) SVG controls directly into the top tab strip—matching Google Chrome's native window geometry.
+  2. **Connected Material You Folder Tabs & Live Website Favicons**: Active tabs now feature Google Chrome's signature `#2B2D31` seamless toolbar flow with `8px` inverted bottom corner fillets, borderless inactive tabs with `16px` vertical dividers, real `16×16` website favicons extracted directly from page `<link rel="icon">` metadata (with deterministic offline vector brand fallbacks), and subtle profile accent dots for multi-account tabs.
+  3. **100% Monochrome `1.65px` SVG Vector Iconography & `999px` Pill Omnibox**: Replaced 100% of Windows system emojis across the entire browser chrome, drawer, and Speed Dial with crisp monochrome SVG vector icons; upgraded the address bar to a recessed `#1E1F23` `999px` full-pill Omnibox free of distracting counters, featuring contextual inline vector buttons (`Download`, `0% GPU Audio`, `PiP`, `Translate`).
+  4. **Right-Side Chrome Profile Avatar Ring & Circular Toolbar Controls**: Relocated the Multi-Account Container switcher (`Personal`, `Shop 1`, `Shop 2`, `Work`, `Private`) to a Chrome-style color-ringed circular Profile Avatar on the right side of the Omnibox alongside circular `Downloads`, `Memory Saver`, and `⋮` menu icons.
+
+---
+
+## `v0.5.0` *(TikTok & YouTube SPA Video Grabber, Clean Zen UI & Bidirectional `Alt+A`)*
 
 - **Editions**:
   - **`BananaBrowser-Setup-x64.exe` (`2.86 MB` — Recommended)**: 1-Click Zero-UAC Windows installer (`< 0.25s`), automatically creates **Desktop** and **Start Menu** shortcuts and registers in *Windows Installed Apps*.

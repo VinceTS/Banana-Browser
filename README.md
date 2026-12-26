@@ -4,12 +4,12 @@
 
 # Banana Browser
 
-**The 2.86 MB Open-Source Rust Desktop Browser Built for Minimal RAM, Clean Zen Minimalism, Native Adblocking, Single-Window Multi-Account Isolation, and TikTok / YouTube / 4-Thread Media Downloading.**
+**The Open-Source Rust Desktop Browser Featuring a Frameless Chrome Material UI, Minimal RAM (`71.4 MB`), Native Adblocking, Single-Window Multi-Account Isolation, and TikTok / YouTube / 4-Thread Media Downloading.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-F5C518.svg?style=flat-square)](LICENSE)
 [![Built with Rust](https://img.shields.io/badge/Engine-Rust%20%2B%20WebView2-0B0D11?style=flat-square&logo=rust)](Cargo.toml)
 [![Adblock Core](https://img.shields.io/badge/Shield-Brave%20adblock--rust%20v0.14-10B981?style=flat-square)](src/shield.rs)
-[![1-Click Setup](https://img.shields.io/badge/1--Click%20Setup-2.86%20MB-F5C518?style=flat-square)](https://github.com/duongbirken2510/Banana-Browser/releases/latest)
+[![1-Click Setup](https://img.shields.io/badge/1--Click%20Setup-2.88%20MB-F5C518?style=flat-square)](https://github.com/duongbirken2510/Banana-Browser/releases/latest)
 [![Cold-Start RAM](https://img.shields.io/badge/Cold--Start%20RAM-71.4%20MB-3B82F6?style=flat-square)](src/memory.rs)
 
 [**Download 1-Click Windows Setup (`.EXE`)**](https://github.com/duongbirken2510/Banana-Browser/releases/latest/download/BananaBrowser-Setup-x64.exe) · [**Portable `.EXE`**](https://github.com/duongbirken2510/Banana-Browser/releases/latest/download/BananaBrowser-Portable-x64.exe) · [**Watch 1080p Promo Video**](docs/media/banana_browser_promo.mp4) · [**Technical Whitepaper**](info/Introduce_BananaBrowser.md) · [**Product Page**](https://duongbirken.deta.vn/banana-browser)
@@ -35,12 +35,12 @@ Modern web browsers have turned into memory-hungry operating systems—bundling 
 
 **Banana Browser** rethinks desktop browsing from first principles in **Rust**:
 
-1. **2.86 MB 1-Click Setup & 71.4 MB Cold-Start RAM**: Uses a `2.40 MB` zero-GC Rust native host paired with the OS-shared WebView2 runtime—delivering full hardware-accelerated 4K60fps video (`AV1`/`VP9`/`HEVC`) at **~75% lower baseline memory** than Chrome.
+1. **2.88 MB 1-Click Setup & 71.4 MB Cold-Start RAM**: Uses a `2.40 MB` zero-GC Rust native host paired with the OS-shared WebView2 runtime—delivering full hardware-accelerated 4K60fps video (`AV1`/`VP9`/`HEVC`) at **~75% lower baseline memory** than Chrome.
 2. **Manifest V3-Immune Native Adblocking (`adblock-rust` v0.14)**: Executes Brave's Zero-Copy FlatBuffers adblock engine directly at the COM network boundary (`ICoreWebView2::WebResourceRequested`). Ads, popups, and analytics beacons are terminated (`HTTP 204`) before a single byte touches the DOM—with **0 MB of extension worker overhead**.
 3. **5 Hardware-Isolated Multi-Account Containers in One Window**: Run completely isolated cookie jars, `localStorage`, and `IndexedDB` sessions (**Personal**, **Shop 1**, **Shop 2**, **Work**, **Private**) side-by-side on a single color-coded tab strip.
 4. **True `0-MB` Tab Hibernation & Hard Gaming RAM Cap**: Automatically tears down idle background tab renderers (`0 MB` RAM) while preserving authenticated Container sessions, trims physical memory via Win32 `EmptyWorkingSet`, schedules background processes onto CPU efficiency cores (`EcoQoS`), and enforces hard RAM ceilings (`500 MB` / `800 MB` / `1.2 GB`) while you game or stream.
 5. **Audio-Only `0% GPU` Video Mode & Instant `PiP`**: Listen to YouTube music, podcasts, or lectures in the background with video frame painting suspended (`~0% GPU` load, zero FPS drops in games), or pop any video into an Always-on-Top Picture-in-Picture frame in 1 click.
-6. **Clean Zen Minimalist Omnibox & Smart Bidirectional `Alt + A` Translation**: Unifies `🛡️` Shield telemetry and **contextual media/video chips** (`⬇️`, `🎧 0% GPU`, `📺 PiP` — hidden on plain text pages, auto-illuminating only when media is active) directly inside the address bar, paired with **auto-detecting `EN ↔ VI` inline paragraph translation**, **1-Click Offline Article Digest**, **Automatic URL Tracker Stripping** (`fbclid`, `gclid`, `ttclid`, `utm_*`), and an **Offline Sub-Millisecond Anti-Phishing Shield**.
+6. **Chrome-Grade Frameless Material UI & Smart Bidirectional `Alt + A` Translation**: Merges the Windows titlebar directly into a **frameless connected Material You tab strip** (`— ▢ ✕`, liquid inverted bottom tab fillets, real website favicons, 100% crisp `1.65px` monochrome SVG vector icons with zero emoji clutter, a `999px` full-pill Omnibox without distracting counters, and a right-side Chrome Profile Avatar Ring), paired with **auto-detecting `EN ↔ VI` inline paragraph translation**, **1-Click Offline Article Digest**, **Automatic URL Tracker Stripping** (`fbclid`, `gclid`, `ttclid`, `utm_*`), and an **Offline Sub-Millisecond Anti-Phishing Shield**.
 7. **Zero-Bloat Silent OTA Self-Updater (`WinHTTP` TLS 1.3)**: Checks GitHub Releases silently 5 seconds after boot using native Windows TLS (`0 KB` third-party HTTP crate bloat), pre-stages & verifies PE64 (`MZ`/`PE\0\0`) integrity in `%TEMP%`, illuminates a non-intrusive `⬆️ Update` badge, and applies updates with **1-Click Atomic Hot-Swap & Auto-Restart**.
 8. **1-Click Zero-UAC Windows Setup & Retina Desktop Icon (`BananaBrowser-Setup-x64.exe`)**: Installs cleanly to `%LOCALAPPDATA%\Programs\BananaBrowser\`, automatically creates **Windows Desktop & Start Menu shortcuts** (OneDrive-redirect safe via `SHGetKnownFolderPath`), embeds a 6-layer Retina `.ICO` (`16px → 256px`), and registers a 1-click uninstaller in Windows *Installed Apps*—alongside a zero-install `BananaBrowser-Portable-x64.exe` edition.
 9. **TikTok, YouTube & HTML5 Smart Media Grabber + 4-Thread Turbo Downloader (`src/downloader.rs`)**: Real-time SPA URL synchronization (`pushState`/`replaceState`) + authenticated browser-session TikTok CDN `.mp4` capture (`v16-webapp-prime` / `tiktokcdn`), 1-click YouTube Watch/Shorts & Reels `MP4` / `Audio` extraction (auto-enabling official `yt-dlp.exe` with Node.js EJS runtime support), and **4 parallel `WinHTTP` TLS 1.3 byte-range connections** for open HTML5 `.mp4`, `.mp3`, and `.m3u8` streams—keeping the core MIT repo 100% DMCA-clean and under `3 MB`.
@@ -51,7 +51,7 @@ Modern web browsers have turned into memory-hungry operating systems—bundling 
 
 | Benchmark / Capability | **Banana Browser** | **Google Chrome** | **Microsoft Edge** | **Opera GX** | **Brave** |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **1-Click Installer / Binary Size** | **`2.86 MB`** *(Auto Desktop Icon)* | ~130 MB | ~150 MB (OS) | ~145 MB | ~135 MB |
+| **1-Click Installer / Binary Size** | **`2.88 MB`** *(Auto Desktop Icon)* | ~130 MB | ~150 MB (OS) | ~145 MB | ~135 MB |
 | **Cold-Start Physical RAM** | **`71.42 MB`** | ~290 – 380 MB | ~260 – 340 MB | ~380 – 490 MB | ~270 – 350 MB |
 | **5 Accounts + 10 Tabs RAM** | **`~680 – 980 MB`** *(1 Window)* | ~2.6 – 3.6 GB *(5 Windows)* | ~2.4 – 3.3 GB *(5 Windows)* | ~2.9+ GB | ~2.3 – 3.1 GB |
 | **Sleeping Tab Renderer RAM** | **`0 MB`** *(Full Teardown)* | ~45 – 110 MB | ~40 – 95 MB | ~60 – 120 MB | ~45 – 100 MB |
@@ -103,7 +103,7 @@ flowchart LR
 - **[`src/updater.rs`](src/updater.rs)** — Zero-dependency `WinHTTP` TLS 1.3 GitHub Releases OTA updater, PE64 magic-byte integrity verifier, 1-click atomic binary hot-swap, and boot-time two-phase update garbage collector.
 - **[`src/installer.rs`](src/installer.rs)** — Native Win32 1-Click Setup & Uninstaller (`IShellLinkW` COM Desktop/Start Menu `.lnk` creation, `SHGetKnownFolderPath` OneDrive-safe Desktop lookup, and `HKCU` Installed Apps registration).
 - **[`src/settings.rs`](src/settings.rs)** — Persistent JSON user configuration (`%LOCALAPPDATA%\BananaBrowser\settings.json`) defaulting to 100% English (`en`) with instant `EN / VI` switching.
-- **[`src/ui_html.rs`](src/ui_html.rs)** — Precision Industrial *Obsidian & Banana Gold* UI with zero GPU-draining CSS blur filters, instant `EN / VI` localization, non-intrusive update badge, and 5-second auto-hiding tab-close undo.
+- **[`src/ui_html.rs`](src/ui_html.rs)** — Frameless Chrome Material You Dark UI (`#1F2024` / `#2B2D31`) with connected liquid folder tabs, real website favicons, 100% monochrome SVG vector icons, `999px` Pill Omnibox, zero GPU-draining CSS blur filters, instant `EN / VI` localization, and 5-second auto-hiding tab-close undo.
 
 ---
 

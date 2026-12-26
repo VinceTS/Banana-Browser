@@ -139,8 +139,8 @@ async function launchHeadlessChrome(port = 9345) {
 
 function extractShellHtml() {
   const rs = fs.readFileSync(path.join(ROOT, 'src', 'ui_html.rs'), 'utf8');
-  const startMarker = 'pub const SHELL_HTML: &str = r#"';
-  const endMarker = '"#;';
+  const startMarker = 'pub const SHELL_HTML: &str = r##"';
+  const endMarker = '"##;';
   const s = rs.indexOf(startMarker);
   const e = rs.lastIndexOf(endMarker);
   if (s === -1 || e === -1) throw new Error('Could not extract SHELL_HTML from src/ui_html.rs');
@@ -372,12 +372,13 @@ const MOCK_CONTAINERS = [
 
 function makeState(overrides = {}) {
   return {
+    is_maximized: false,
     tabs: [
-      { id: 1, title: 'New Tab — Speed Dial', url: 'banana://newtab', container_id: 'personal', hibernated: false, audio_only: false, has_video: false },
-      { id: 2, title: 'Seller Center — Storefront A', url: 'https://seller.example.com/store-a', container_id: 'shop1', hibernated: false, audio_only: false, has_video: false },
-      { id: 3, title: 'Seller Center — Storefront B', url: 'https://seller.example.com/store-b', container_id: 'shop2', hibernated: false, audio_only: false, has_video: false },
-      { id: 4, title: 'Lo-Fi Coding Stream (4K)', url: 'https://www.youtube.com/watch?v=banana4k', container_id: 'personal', hibernated: false, audio_only: true, has_video: true },
-      { id: 5, title: 'Rust Systems Documentation', url: 'https://doc.rust-lang.org/book/', container_id: 'work', hibernated: true, audio_only: false, has_video: false },
+      { id: 1, title: 'New Tab — Speed Dial', url: 'banana://newtab', favicon_url: '', container_id: 'personal', hibernated: false, audio_only: false, has_video: false },
+      { id: 2, title: 'Seller Center — Storefront A', url: 'https://seller.example.com/store-a', favicon_url: '', container_id: 'shop1', hibernated: false, audio_only: false, has_video: false },
+      { id: 3, title: 'Seller Center — Storefront B', url: 'https://seller.example.com/store-b', favicon_url: '', container_id: 'shop2', hibernated: false, audio_only: false, has_video: false },
+      { id: 4, title: 'Lo-Fi Coding Stream (4K)', url: 'https://www.youtube.com/watch?v=banana4k', favicon_url: '', container_id: 'personal', hibernated: false, audio_only: true, has_video: true },
+      { id: 5, title: 'Rust Systems Documentation', url: 'https://doc.rust-lang.org/book/', favicon_url: '', container_id: 'work', hibernated: true, audio_only: false, has_video: false },
     ],
     active_tab_id: 1,
     default_container_id: 'personal',
@@ -414,13 +415,13 @@ function makeState(overrides = {}) {
     auto_check_updates: true,
     update: {
       status: 'up_to_date',
-      current_version: '0.5.0',
-      latest_version: '0.5.0',
+      current_version: '0.6.0',
+      latest_version: '0.6.0',
       release_url: 'https://github.com/duongbirken2510/Banana-Browser/releases',
       download_url: '',
       staged_exe_path: null,
-      message_en: 'You are running the latest version (v0.5.0).',
-      message_vi: 'Bạn đang dùng phiên bản mới nhất (v0.5.0).',
+      message_en: 'You are running the latest version (v0.6.0).',
+      message_vi: 'Bạn đang dùng phiên bản mới nhất (v0.6.0).',
     },
     media: {
       active_tab_media: [
@@ -459,7 +460,6 @@ const PROMO_STAGE_ENHANCER_JS = `
     ];
     cards.forEach((c, idx) => {
       if (!enCards[idx]) return;
-      c.querySelector('.speed-icon').textContent = enCards[idx][0];
       c.querySelector('.speed-tag').textContent = enCards[idx][1];
       c.querySelector('.speed-name').textContent = enCards[idx][2];
       c.querySelector('.speed-url').textContent = enCards[idx][3];

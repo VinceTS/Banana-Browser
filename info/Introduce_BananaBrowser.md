@@ -3,7 +3,7 @@
 ![Banana Browser Brand Banner](../docs/media/banana_brand_banner.png)
 
 > **Open-Source Ultra-Lightweight Rust Desktop Web Browser**  
-> **2.86 MB 1-Click Setup · 71.4 MB Cold-Start RAM · Clean Zen Minimalist UI · Native `adblock-rust` Network Shield · Multi-Account Container Isolation · TikTok / YouTube / 4-Thread Media Grabber · Silent `WinHTTP` OTA**
+> **2.88 MB 1-Click Setup · 71.4 MB Cold-Start RAM · Frameless Chrome Material UI · Native `adblock-rust` Network Shield · Multi-Account Container Isolation · TikTok / YouTube / 4-Thread Media Grabber · Silent `WinHTTP` OTA**
 
 ---
 

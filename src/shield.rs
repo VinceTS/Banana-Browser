@@ -1074,6 +1074,19 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
   };
 
   // Hook SPA history.pushState / replaceState / popstate so YouTube & TikTok URLs ALWAYS stay in sync!
+  let lastReportedFavicon = '';
+  const detectAndReportFavicon = () => {
+    if (!window.ipc || !location.href.startsWith('http')) return;
+    const iconEl = document.querySelector(
+      'link[rel="icon"], link[rel="shortcut icon"], link[rel*="icon"]'
+    );
+    const fav = (iconEl && iconEl.href) ? iconEl.href : (location.origin + '/favicon.ico');
+    if (fav && fav !== lastReportedFavicon) {
+      lastReportedFavicon = fav;
+      window.ipc.postMessage(JSON.stringify({ type: 'favicon_detected', favicon_url: fav }));
+    }
+  };
+
   const notifySpaUrlIfChanged = () => {
     if (location.href !== lastReportedHref) {
       lastReportedHref = location.href;
@@ -1086,6 +1099,7 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
           title: document.title || ''
         }));
       }
+      detectAndReportFavicon();
       setTimeout(scanHtml5MediaElements, 350);
     }
   };
@@ -1114,6 +1128,10 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
 
   document.addEventListener('loadedmetadata', scanHtml5MediaElements, true);
   document.addEventListener('play', scanHtml5MediaElements, true);
-  window.addEventListener('load', () => setTimeout(scanHtml5MediaElements, 700));
+  window.addEventListener('DOMContentLoaded', detectAndReportFavicon);
+  window.addEventListener('load', () => {
+    detectAndReportFavicon();
+    setTimeout(scanHtml5MediaElements, 700);
+  });
 })();
 "#;
