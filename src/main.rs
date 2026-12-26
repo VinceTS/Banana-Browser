@@ -12,7 +12,7 @@ mod updater;
 use containers::{ContainerManager, ContainerProfile};
 use downloader::{
     build_safe_output_filename, classify_open_media_url, is_tiktok_cdn_video_url,
-    MediaDownloadManager, MediaDownloaderSnapshot,
+    normalize_social_video_url, MediaDownloadManager, MediaDownloaderSnapshot,
 };
 use installer::{
     create_desktop_shortcut_for_current_exe, create_windows_shortcut, installed_exe_path,
@@ -1582,6 +1582,10 @@ fn run_headless_self_test() -> i32 {
         drm_blocked.is_none(),
         safe_fn
     );
+    let yt_clean = normalize_social_video_url(
+        "https://www.youtube.com/watch?v=fdFRy9zBdMo&list=RDfdFRy9zBdMo&start_radio=1",
+    );
+    assert_eq!(yt_clean, "https://www.youtube.com/watch?v=fdFRy9zBdMo");
     assert!(
         mp4_det == Some(("video".into(), "MP4".into()))
             && mp3_det == Some(("audio".into(), "MP3".into()))
@@ -1602,6 +1606,43 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.iter().any(|a| a == "--self-test") {
         std::process::exit(run_headless_self_test());
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--verify-ytdlp") {
+        if let Some(test_url) = args.get(pos + 1).cloned() {
+            let data_dir = resolve_app_data_dir();
+            let mgr = MediaDownloadManager::new(data_dir.clone());
+            let log_file = env::temp_dir().join("banana_verify_ytdlp_result.txt");
+            let _ = std::fs::remove_file(&log_file);
+            match mgr.start_ytdlp_extraction(test_url, false, || {}) {
+                Ok(_) => {
+                    for _ in 0..90 {
+                        std::thread::sleep(Duration::from_millis(500));
+                        let snap = mgr.snapshot(1);
+                        if let Some(j) = snap.jobs.first() {
+                            if j.status == "completed" {
+                                let _ = std::fs::write(
+                                    &log_file,
+                                    format!("COMPLETED|{}|{}|{} MB", j.filename, j.save_path, j.downloaded_mb),
+                                );
+                                std::process::exit(0);
+                            } else if j.status == "error" {
+                                let _ = std::fs::write(
+                                    &log_file,
+                                    format!("ERROR|{}", j.error.clone().unwrap_or_default()),
+                                );
+                                std::process::exit(2);
+                            }
+                        }
+                    }
+                    let _ = std::fs::write(&log_file, "TIMEOUT");
+                    std::process::exit(3);
+                }
+                Err(e) => {
+                    let _ = std::fs::write(&log_file, format!("START_ERR|{e}"));
+                    std::process::exit(1);
+                }
+            }
+        }
     }
     let silent_flag = args.iter().any(|a| a == "--silent");
     let no_launch_flag = args.iter().any(|a| a == "--no-launch");

@@ -1,6 +1,6 @@
 [package]
 name = "banana-browser"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2021"
 description = "Banana Browser - Ultra-lightweight Rust Multi-Container & Adblock Desktop Browser"
 authors = ["Duong Birken"]

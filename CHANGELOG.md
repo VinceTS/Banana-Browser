@@ -2,6 +2,11 @@
 
 All notable changes to **Banana Browser** are documented in this file.
 
+## [0.6.1] - 2026-12-26
+
+### Fixed
+- **Windows GUI `Stdio::null()` & YouTube 1080p MP4 Extraction (`src/downloader.rs` + `src/shield.rs`)**: Fixed `OSError: [Errno 22] Invalid argument` when spawning Python-based `yt-dlp.exe` from the `windows_subsystem = "windows"` GUI host, isolated Banana's managed standalone `yt-dlp.exe` from stale system `pip` scripts, normalized YouTube Radio/Mix URLs (`&list=RD...&start_radio=1`), added anti-403 `<=1080p` MP4 merging + live `MiB` progress parsing, and added live YouTube DOM `h1` title & resolution updating.
+
 ## [0.6.0] - 2026-12-26
 
 ### Added

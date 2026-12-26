@@ -837,6 +837,7 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
   // 6. Real-Time SPA URL Sync + TikTok / YouTube / Reels / Open HTML5 Media Sniffer (100% DRM-Respecting)
   let lastReportedHref = location.href;
   const reportedMedia = new Set();
+  const reportedYtMeta = new Map();
 
   // Finds the primary visible <video> near the center of the viewport (crucial for TikTok For-You & Shorts/Reels feeds!)
   const findActiveViewportVideo = () => {
@@ -1005,20 +1006,28 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
       }
     }
 
-    // B) YouTube Watch & Shorts Detection (MSE blob: streams -> auto-register active video permalink!)
+    // B) YouTube Watch & Shorts Detection (MSE blob: streams -> auto-register active video permalink + live title/res refresh!)
     if (host.includes('youtube.com') && (location.pathname === '/watch' || location.pathname.startsWith('/shorts/'))) {
-      const cleanYtUrl = location.href.split('&list=')[0].split('&index=')[0];
-      if (!reportedMedia.has(cleanYtUrl)) {
-        reportedMedia.add(cleanYtUrl);
-        const res = (activeVid && activeVid.videoHeight > 0) ? (activeVid.videoHeight + 'p') : 'HD';
-        const ytTitle = (document.title || 'YouTube Video').replace(/\s*-\s*YouTube$/i, '').trim();
+      let cleanYtUrl = location.origin + location.pathname;
+      if (location.pathname === '/watch') {
+        const vParam = new URLSearchParams(location.search).get('v');
+        if (vParam) cleanYtUrl = 'https://www.youtube.com/watch?v=' + vParam;
+      }
+      const domH1 = document.querySelector('ytd-watch-metadata h1 yt-formatted-string, #title h1 yt-formatted-string, ytd-reel-video-renderer[is-active] h2')?.textContent?.trim() || '';
+      const docTitle = (document.title || '').replace(/^\(\d+\)\s*/, '').replace(/\s*-\s*YouTube$/i, '').trim();
+      const ytTitle = domH1 || (docTitle && docTitle.toLowerCase() !== 'youtube' ? docTitle : 'YouTube Video (MP4)');
+      const res = (activeVid && activeVid.videoHeight > 0) ? (activeVid.videoHeight + 'p') : '1080p';
+      const metaSig = ytTitle + '|' + res;
+
+      if (reportedYtMeta.get(cleanYtUrl) !== metaSig) {
+        reportedYtMeta.set(cleanYtUrl, metaSig);
         window.ipc.postMessage(JSON.stringify({
           type: 'media_detected',
           url: cleanYtUrl,
           page_permalink: cleanYtUrl,
           title: ytTitle,
           resolution: res,
-          format_override: 'YOUTUBE',
+          format_override: 'YOUTUBE MP4',
           use_ytdlp: true,
           is_media: true
         }));
@@ -1090,8 +1099,8 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
   const notifySpaUrlIfChanged = () => {
     if (location.href !== lastReportedHref) {
       lastReportedHref = location.href;
-      reportedMedia.delete(location.href.split('&list=')[0].split('&index=')[0]);
       reportedMedia.delete(location.href);
+      reportedYtMeta.clear();
       if (window.ipc) {
         window.ipc.postMessage(JSON.stringify({
           type: 'spa_url_changed',

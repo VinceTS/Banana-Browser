@@ -1,4 +1,4 @@
-# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.6.0`)
+# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.6.1`)
 
 ![Banana Browser Open-Source Rust Engine](docs/media/banana_brand_banner.png)
 
@@ -6,7 +6,19 @@
 
 ---
 
-## `v0.6.0` *(Latest Release — Frameless Chrome Material UI, Connected Folder Tabs, Real Favicons & 100% SVG Vector Icons)*
+## `v0.6.1` *(Latest Release — Windows GUI `Stdio` Fix & 100% Reliable YouTube 1080p MP4 / Audio Extraction)*
+
+- **Editions**:
+  - **`BananaBrowser-Setup-x64.exe` (`2.88 MB` — Recommended)**: 1-Click Zero-UAC Windows installer (`< 0.25s`), automatically creates **Desktop** and **Start Menu** shortcuts and registers in *Windows Installed Apps*.
+  - **`BananaBrowser-Portable-x64.exe` (`2.88 MB`)**: Zero-install standalone executable for USB drives and portable workspaces.
+- **What's New in `v0.6.1`**:
+  1. **Eliminated Windows GUI Subsystem `OSError: [Errno 22] Invalid argument`**: Configured explicit `Stdio::null()` standard input + `PYTHONIOENCODING=utf-8` / `PYTHONUTF8=1` and `--windows-filenames` on child media extractors spawned from the `windows_subsystem = "windows"` GUI executable, preventing Python 3.12 / PyInstaller `EINVAL` handle crashes when no console is attached.
+  2. **Managed Standalone `yt-dlp.exe` Isolation & Anti-403 1080p MP4 Selector**: Prioritizes Banana Browser's self-managed standalone `yt-dlp.exe` (`%LOCALAPPDATA%\BananaBrowser\tools\`) over outdated global `pip` wrapper scripts on `PATH`, strips YouTube Radio/Mix playlist noise (`&list=RD...&start_radio=1`), merges 1080p `MP4 + M4A` cleanly (`--merge-output-format mp4`), and streams live `MiB` progress directly into the Download Queue.
+  3. **Live YouTube Watch/Shorts Title & Resolution Auto-Refresh**: Automatically updates detected `[YOUTUBE MP4 1080p]` entries in place as YouTube's `ytd-watch-metadata` DOM heading and `<video>` frame height finish hydrating after SPA navigation.
+
+---
+
+## `v0.6.0` *(Frameless Chrome Material UI, Connected Folder Tabs, Real Favicons & 100% SVG Vector Icons)*
 
 - **Editions**:
   - **`BananaBrowser-Setup-x64.exe` (`2.88 MB` — Recommended)**: 1-Click Zero-UAC Windows installer (`< 0.25s`), automatically creates **Desktop** and **Start Menu** shortcuts and registers in *Windows Installed Apps*.

@@ -127,24 +127,11 @@ impl MediaDownloadManager {
     }
 
     pub fn locate_ytdlp(&self) -> Option<PathBuf> {
+        // Always use Banana Browser's own up-to-date standalone yt-dlp.exe binary in %LOCALAPPDATA%\BananaBrowser\tools\
+        // rather than falling back to potentially outdated global Python pip script wrappers on PATH!
         let local = self.tools_ytdlp_path();
         if local.exists() {
             return Some(local);
-        }
-        if let Ok(out) = Command::new("where.exe")
-            .arg("yt-dlp.exe")
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-        {
-            if out.status.success() {
-                let s = String::from_utf8_lossy(&out.stdout);
-                if let Some(line) = s.lines().next() {
-                    let p = PathBuf::from(line.trim());
-                    if p.exists() {
-                        return Some(p);
-                    }
-                }
-            }
         }
         None
     }
@@ -152,9 +139,10 @@ impl MediaDownloadManager {
     /// Prunes stale SPA page-permalink entries when navigating to a new video within an SPA,
     /// while preserving direct CDN media streams captured milliseconds earlier.
     pub fn prune_stale_spa_permalinks(&self, tab_id: u64, active_page_url: &str) {
+        let norm = normalize_social_video_url(active_page_url);
         if let Ok(mut map) = self.detected_by_tab.lock() {
             if let Some(list) = map.get_mut(&tab_id) {
-                list.retain(|item| !item.use_ytdlp || item.url == active_page_url || item.url.contains("/video/"));
+                list.retain(|item| !item.use_ytdlp || item.url == norm || item.url.contains("/video/"));
             }
         }
     }
@@ -207,8 +195,26 @@ impl MediaDownloadManager {
             return false;
         };
         let list = map.entry(tab_id).or_default();
-        if list.iter().any(|item| item.url == raw_url) {
-            return false;
+        if let Some(existing) = list.iter_mut().find(|item| item.url == raw_url) {
+            let mut updated = false;
+            let clean_hint = hint_title.trim();
+            if !clean_hint.is_empty()
+                && clean_hint != "YouTube"
+                && clean_hint != "TikTok"
+                && existing.title != clean_hint
+            {
+                existing.title = clean_hint.to_string();
+                updated = true;
+            }
+            if !hint_res.is_empty() && hint_res != "HD" && existing.resolution != hint_res {
+                existing.resolution = hint_res.to_string();
+                updated = true;
+            }
+            if !format_override.trim().is_empty() && existing.format != format_override.trim() {
+                existing.format = format_override.trim().to_string();
+                updated = true;
+            }
+            return updated;
         }
         if list.len() >= 18 {
             list.remove(0);
@@ -478,12 +484,13 @@ impl MediaDownloadManager {
             .locate_ytdlp()
             .ok_or_else(|| "External yt-dlp.exe is not installed yet.".to_string())?;
 
+        let clean_page_url = normalize_social_video_url(&page_url);
         let dl_dir = Self::downloads_folder();
         let _ = fs::create_dir_all(&dl_dir);
 
         let job_id = self.next_job_id.fetch_add(1, Ordering::Relaxed);
         let label = if audio_only {
-            "yt-dlp Audio (M4A/MP3)"
+            "yt-dlp Audio (MP3/M4A)"
         } else {
             "yt-dlp HD Video (MP4)"
         };
@@ -493,8 +500,8 @@ impl MediaDownloadManager {
                 id: job_id,
                 filename: format!(
                     "{} ({})",
-                    if audio_only { "Audio Extraction" } else { "Video Extraction" },
-                    short_url_host(&page_url)
+                    if audio_only { "Audio Extraction" } else { "MP4 Video Extraction" },
+                    short_url_host(&clean_page_url)
                 ),
                 save_path: dl_dir.clone(),
                 mode_label: label.to_string(),
@@ -513,21 +520,50 @@ impl MediaDownloadManager {
             let out_template = dl_dir.join("%(title).90s.%(ext)s");
             let out_str = out_template.to_string_lossy().into_owned();
 
-            let mut cmd = Command::new(&ytdlp_exe);
-            cmd.args(["--newline", "--no-playlist", "-N", "4", "-o", &out_str]);
-
-            // Enable Node.js EJS challenge solver automatically when Node.js is installed (required by YouTube in yt-dlp 2026+)
             let has_node = Command::new("where.exe")
                 .arg("node.exe")
+                .stdin(Stdio::null())
                 .creation_flags(CREATE_NO_WINDOW)
                 .output()
                 .map(|o| o.status.success())
                 .unwrap_or(false);
+
+            let has_ffmpeg = Command::new("where.exe")
+                .arg("ffmpeg.exe")
+                .stdin(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+
+            let mut cmd = Command::new(&ytdlp_exe);
+            // CRITICAL ON WINDOWS GUI SUBSYSTEM: explicit Stdio::null() stdin + UTF-8 IO prevents
+            // Python 3.12 / PyInstaller `OSError: [Errno 22] Invalid argument` when no console is attached!
+            cmd.stdin(Stdio::null());
+            cmd.stdout(Stdio::piped());
+            cmd.stderr(Stdio::piped());
+            cmd.env("PYTHONIOENCODING", "utf-8");
+            cmd.env("PYTHONUTF8", "1");
+            cmd.creation_flags(CREATE_NO_WINDOW);
+
+            cmd.args([
+                "--no-mtime",
+                "--encoding",
+                "utf-8",
+                "--newline",
+                "--no-playlist",
+                "--windows-filenames",
+                "-N",
+                "4",
+                "-o",
+                &out_str,
+            ]);
+
             if has_node {
                 cmd.args(["--js-runtimes", "node", "--remote-components", "ejs:github"]);
             }
 
-            if page_url.to_ascii_lowercase().contains("tiktok.com") {
+            if clean_page_url.to_ascii_lowercase().contains("tiktok.com") {
                 cmd.args([
                     "--referer",
                     "https://www.tiktok.com/",
@@ -537,28 +573,25 @@ impl MediaDownloadManager {
             }
 
             if audio_only {
-                let has_ffmpeg = Command::new("where.exe")
-                    .arg("ffmpeg.exe")
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .output()
-                    .map(|o| o.status.success())
-                    .unwrap_or(false);
                 if has_ffmpeg {
                     cmd.args(["-x", "--audio-format", "mp3"]);
                 } else {
-                    // Clean native M4A/WebM audio stream without requiring 80 MB FFmpeg!
                     cmd.args(["-f", "bestaudio[ext=m4a]/bestaudio"]);
                 }
+            } else if has_ffmpeg {
+                cmd.args([
+                    "-f",
+                    "bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4][height<=1080]/best[ext=mp4]/best[height<=1080]/best",
+                    "--merge-output-format",
+                    "mp4",
+                ]);
             } else {
                 cmd.args([
                     "-f",
-                    "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best",
+                    "best[ext=mp4][height<=1080]/best[ext=mp4]/best",
                 ]);
             }
-            cmd.arg(&page_url);
-            cmd.creation_flags(CREATE_NO_WINDOW);
-            cmd.stdout(Stdio::piped());
-            cmd.stderr(Stdio::piped());
+            cmd.arg(&clean_page_url);
 
             let result = match cmd.spawn() {
                 Ok(mut child) => {
@@ -568,7 +601,10 @@ impl MediaDownloadManager {
                             let mut last_err = String::new();
                             for l in reader.lines().map_while(Result::ok) {
                                 let t = l.trim();
-                                if t.starts_with("ERROR:") || (!t.is_empty() && !t.starts_with("WARNING:")) {
+                                if t.starts_with("ERROR:")
+                                    || t.contains("OSError:")
+                                    || (!t.is_empty() && !t.starts_with("WARNING:") && last_err.is_empty())
+                                {
                                     last_err = t.to_string();
                                 }
                             }
@@ -577,8 +613,13 @@ impl MediaDownloadManager {
                     });
 
                     if let Some(stdout) = child.stdout.take() {
-                        let reader = BufReader::new(stdout);
-                        for line in reader.lines().map_while(Result::ok) {
+                        let mut reader = BufReader::new(stdout);
+                        let mut raw_buf = Vec::with_capacity(512);
+                        while reader.read_until(b'\n', &mut raw_buf).unwrap_or(0) > 0 {
+                            let line = String::from_utf8_lossy(&raw_buf)
+                                .trim_end_matches(&['\r', '\n'][..])
+                                .to_string();
+                            raw_buf.clear();
                             if let Some(p) = parse_ytdlp_destination_path(&line) {
                                 if let Ok(mut list) = jobs_ref.lock() {
                                     if let Some(j) = list.iter_mut().find(|x| x.id == job_id) {
@@ -588,10 +629,16 @@ impl MediaDownloadManager {
                                         j.save_path = p;
                                     }
                                 }
-                            } else if let Some(pct) = parse_ytdlp_percent(&line) {
+                                on_notify();
+                            } else if let Some((pct, opt_total_bytes)) = parse_ytdlp_progress(&line) {
                                 if let Ok(mut list) = jobs_ref.lock() {
                                     if let Some(j) = list.iter_mut().find(|x| x.id == job_id) {
                                         j.progress_override = Some(pct.min(99));
+                                        if let Some(tot) = opt_total_bytes {
+                                            j.total_bytes.store(tot, Ordering::Relaxed);
+                                            let dl = ((tot as f64) * (pct as f64) / 100.0) as u64;
+                                            j.downloaded_bytes.store(dl, Ordering::Relaxed);
+                                        }
                                     }
                                 }
                             }
@@ -1188,14 +1235,56 @@ fn parse_ytdlp_destination_path(line: &str) -> Option<PathBuf> {
     None
 }
 
-fn parse_ytdlp_percent(line: &str) -> Option<u8> {
+/// Strips radio/playlist query noise (`&list=RD...`, `&start_radio=1`, `&index=...`, `&pp=...`)
+/// from YouTube Watch URLs while preserving the exact case-sensitive 11-char `v=` video ID.
+pub fn normalize_social_video_url(raw_url: &str) -> String {
+    if let Ok(parsed) = Url::parse(raw_url) {
+        if let Some(host) = parsed.host_str() {
+            if host.to_ascii_lowercase().contains("youtube.com") && parsed.path() == "/watch" {
+                if let Some((_, vid)) = parsed.query_pairs().find(|(k, _)| k == "v") {
+                    if !vid.is_empty() {
+                        return format!("https://www.youtube.com/watch?v={vid}");
+                    }
+                }
+            }
+        }
+    }
+    raw_url.to_string()
+}
+
+fn parse_ytdlp_progress(line: &str) -> Option<(u8, Option<u64>)> {
     if !line.contains("[download]") || !line.contains('%') {
         return None;
     }
     let before_pct = line.split('%').next()?;
     let token = before_pct.split_whitespace().last()?;
     let val: f64 = token.parse().ok()?;
-    Some(val.round().clamp(0.0, 100.0) as u8)
+    let pct = val.round().clamp(0.0, 100.0) as u8;
+
+    // Parse optional total size token after `of` (e.g. `of   14.13MiB` or `of ~ 48.20MiB`)
+    let mut total_bytes = None;
+    if let Some(after_of) = line.split(" of ").nth(1) {
+        let size_tok = after_of
+            .trim()
+            .trim_start_matches('~')
+            .split_whitespace()
+            .next()
+            .unwrap_or("");
+        if let Some(num_s) = size_tok.strip_suffix("MiB") {
+            if let Ok(mb) = num_s.parse::<f64>() {
+                total_bytes = Some((mb * 1024.0 * 1024.0) as u64);
+            }
+        } else if let Some(num_s) = size_tok.strip_suffix("GiB") {
+            if let Ok(gb) = num_s.parse::<f64>() {
+                total_bytes = Some((gb * 1024.0 * 1024.0 * 1024.0) as u64);
+            }
+        } else if let Some(num_s) = size_tok.strip_suffix("KiB") {
+            if let Ok(kb) = num_s.parse::<f64>() {
+                total_bytes = Some((kb * 1024.0) as u64);
+            }
+        }
+    }
+    Some((pct, total_bytes))
 }
 
 fn guess_extension(raw_url: &str) -> &'static str {
