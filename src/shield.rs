@@ -682,7 +682,7 @@ pub fn render_phishing_warning_html(blocked_url: &str, is_en: bool) -> String {
     <p>{desc1}</p>
     <div class="url-box">{safe_url}</div>
     <p>{desc2}</p>
-    <button onclick="history.length > 1 ? history.back() : location.href='https://duckduckgo.com'">{btn_text}</button>
+    <button onclick="history.length > 1 ? history.back() : location.href='https://www.google.com'">{btn_text}</button>
   </div>
 </body>
 </html>"#
@@ -896,6 +896,74 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
 
   // Keyboard shortcuts inside content tab (Alt+A / Option+A bilingual translate, Ctrl/Cmd+T new tab, Ctrl/Cmd+W close tab, Ctrl/Cmd+L focus Omnibox)
   const IS_MAC_TAB = /Mac|iPhone|iPod|iPad/i.test(navigator.platform || navigator.userAgent || '');
+  let lastUserGestureAt = 0;
+  const markUserGesture = () => { lastUserGestureAt = Date.now(); };
+  window.addEventListener('pointerdown', markUserGesture, true);
+  window.addEventListener('mousedown', markUserGesture, true);
+  window.addEventListener('keydown', markUserGesture, true);
+  window.addEventListener('touchend', markUserGesture, true);
+
+  // macOS Safe New-Tab Bridge (replaces wry's WKNavigationDelegate subframe handler so <iframe>s NEVER spawn phantom tabs!)
+  if (IS_MAC_TAB && window === window.top) {
+    const resolveHttpPopupUrl = (rawHref) => {
+      if (!rawHref || typeof rawHref !== 'string') return null;
+      const t = rawHref.trim();
+      if (!t || t === '#' || /^javascript:|^about:|^data:|^blob:|^mailto:|^tel:/i.test(t)) return null;
+      try {
+        const u = new URL(t, location.href);
+        if (u.protocol === 'http:' || u.protocol === 'https:') return u.href;
+      } catch (_) {}
+      return null;
+    };
+
+    const onMacLinkClick = (e) => {
+      if (e.defaultPrevented) return;
+      const isMiddle = e.type === 'auxclick' && e.button === 1;
+      const isPrimary = e.type === 'click' && e.button === 0;
+      if (!isMiddle && !isPrimary) return;
+      const anchor = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+      if (!anchor) return;
+      if (anchor.hasAttribute('download')) return;
+      const targetAttr = (anchor.getAttribute('target') || '').toLowerCase();
+      const wantsBlank = targetAttr === '_blank' || targetAttr === 'blank';
+      const wantsBgTab = isMiddle || (isPrimary && e.metaKey);
+      if (!wantsBlank && !wantsBgTab) return;
+      const resolved = resolveHttpPopupUrl(anchor.getAttribute('href') || anchor.href);
+      if (!resolved) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (window.ipc) {
+        window.ipc.postMessage(JSON.stringify({
+          type: 'open_new_tab',
+          url: resolved,
+          background: wantsBgTab
+        }));
+      }
+    };
+
+    document.addEventListener('click', onMacLinkClick, true);
+    document.addEventListener('auxclick', onMacLinkClick, true);
+
+    window.open = function(rawUrl, target) {
+      const tgt = String(target || '_blank').toLowerCase();
+      const hasGesture = (navigator.userActivation && navigator.userActivation.isActive) || (Date.now() - lastUserGestureAt < 1500);
+      const resolved = resolveHttpPopupUrl(typeof rawUrl === 'string' ? rawUrl : (rawUrl && rawUrl.href ? rawUrl.href : ''));
+      if (tgt === '_self' || tgt === '_top' || tgt === '_parent') {
+        if (resolved && hasGesture) location.href = resolved;
+        return window;
+      }
+      if (resolved && hasGesture && window.ipc) {
+        window.ipc.postMessage(JSON.stringify({
+          type: 'open_new_tab',
+          url: resolved,
+          background: false
+        }));
+        return { closed: false, focus() {}, blur() {}, close() { this.closed = true; }, postMessage() {} };
+      }
+      return null;
+    };
+  }
+
   window.addEventListener('keydown', (e) => {
     const primaryMod = IS_MAC_TAB ? e.metaKey : e.ctrlKey;
     if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyA' || e.key === 'a' || e.key === 'A')) {

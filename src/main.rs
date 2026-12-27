@@ -96,6 +96,7 @@ enum AppEvent {
     TabIpc { tab_id: u64, payload: String },
     TabTitleChanged { tab_id: u64, title: String },
     TabUrlChanged { tab_id: u64, url: String },
+    #[allow(dead_code)]
     TabNewWindowReq { container_id: String, url: String },
     PhishingBlocked { tab_id: u64, blocked_url: String },
     TrackerCleanedRedirect { tab_id: u64, clean_url: String },
@@ -300,6 +301,7 @@ struct BrowserApp {
     is_msix_store: bool,
     update_state: UpdateStateSnapshot,
     pending_ytdlp_request: Option<(String, bool)>,
+    last_popup_spawn: Option<(String, Instant)>,
 }
 
 impl BrowserApp {
@@ -355,6 +357,7 @@ impl BrowserApp {
             is_msix_store,
             update_state: UpdateStateSnapshot::default(),
             pending_ytdlp_request: None,
+            last_popup_spawn: None,
         };
 
         app.create_tab(&init_container, "banana://newtab", true);
@@ -476,7 +479,42 @@ impl BrowserApp {
             return format!("https://{trimmed}");
         }
         let encoded: String = url::form_urlencoded::byte_serialize(trimmed.as_bytes()).collect();
-        format!("https://duckduckgo.com/?q={encoded}")
+        format!("https://www.google.com/search?q={encoded}")
+    }
+
+    fn is_valid_new_tab_popup_url(raw_url: &str) -> bool {
+        let trimmed = raw_url.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let Ok(parsed) = Url::parse(trimmed) else {
+            return false;
+        };
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return false;
+        }
+        parsed.host_str().map_or(false, |h| !h.is_empty())
+    }
+
+    fn spawn_popup_tab_deduped(&mut self, container_id: &str, url: &str, make_active: bool) {
+        let trimmed = url.trim();
+        if !Self::is_valid_new_tab_popup_url(trimmed) {
+            return;
+        }
+        if self
+            .shield
+            .should_block_request(trimmed, trimmed, "sub_frame")
+        {
+            return;
+        }
+        let now = Instant::now();
+        if let Some((ref prev_url, prev_at)) = self.last_popup_spawn {
+            if prev_url == trimmed && now.duration_since(prev_at) < Duration::from_millis(550) {
+                return;
+            }
+        }
+        self.last_popup_spawn = Some((trimmed.to_string(), now));
+        self.create_tab(container_id, trimmed, make_active);
     }
 
     fn spawn_tab_webview(
@@ -513,13 +551,16 @@ impl BrowserApp {
         let proxy_title = self.proxy.clone();
         let proxy_load = self.proxy.clone();
         let proxy_nav = self.proxy.clone();
+        #[cfg(not(target_os = "macos"))]
         let proxy_newwin = self.proxy.clone();
         let proxy_ipc = self.proxy.clone();
         let proxy_dl = self.proxy.clone();
         #[cfg(target_os = "windows")]
         let proxy_media_net = self.proxy.clone();
         let shield_nav = self.shield.clone();
+        #[cfg(not(target_os = "macos"))]
         let shield_popup = self.shield.clone();
+        #[cfg(not(target_os = "macos"))]
         let cid_owned = container_id.to_string();
 
         #[cfg(target_os = "windows")]
@@ -562,7 +603,7 @@ impl BrowserApp {
         let last_dl_for_start = last_dl_target.clone();
         let last_dl_for_end = last_dl_target;
 
-        let built = builder
+        let builder = builder
             .with_bounds(bounds)
             .with_visible(false)
             .with_clipboard(true)
@@ -603,15 +644,6 @@ impl BrowserApp {
                 }
                 true
             })
-            .with_new_window_req_handler(move |popup_url| {
-                if !shield_popup.should_block_request(&popup_url, &popup_url, "sub_frame") {
-                    let _ = proxy_newwin.send_event(AppEvent::TabNewWindowReq {
-                        container_id: cid_owned.clone(),
-                        url: popup_url,
-                    });
-                }
-                false
-            })
             .with_download_started_handler(move |_url, default_path| {
                 let dl_dir = MediaDownloadManager::downloads_folder();
                 let _ = std::fs::create_dir_all(&dl_dir);
@@ -644,8 +676,28 @@ impl BrowserApp {
                     save_path: resolved_path,
                     success,
                 });
-            })
-            .build_as_child(&*self.window);
+            });
+
+        // NOTE: Do NOT attach `wry`'s `with_new_window_req_handler` on macOS!
+        // Upstream `wry 0.48` routes ALL non-main-frame `WKNavigationAction`s (including every
+        // `<iframe>` load like `accounts.google.com` or `about:blank` subframes) into
+        // `new_window_req_handler`. On macOS, genuine user new-tab actions (`<a target="_blank">`,
+        // `⌘+Click`, Middle-Click, and user-gesture `window.open`) are handled in the main frame
+        // via `CONTENT_ENHANCER_JS` -> `"open_new_tab"` IPC while `<iframe>`s load undisturbed!
+        #[cfg(not(target_os = "macos"))]
+        let builder = builder.with_new_window_req_handler(move |popup_url| {
+            if BrowserApp::is_valid_new_tab_popup_url(&popup_url)
+                && !shield_popup.should_block_request(&popup_url, &popup_url, "sub_frame")
+            {
+                let _ = proxy_newwin.send_event(AppEvent::TabNewWindowReq {
+                    container_id: cid_owned.clone(),
+                    url: popup_url,
+                });
+            }
+            false
+        });
+
+        let built = builder.build_as_child(&*self.window);
 
         match built {
             Ok(wv) => {
@@ -1914,6 +1966,20 @@ impl BrowserApp {
                     }
                 }
             }
+            "open_new_tab" => {
+                let target_url = val.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                let background = val
+                    .get("background")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let container_id = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == tab_id)
+                    .map(|t| t.container_id.clone())
+                    .unwrap_or_else(|| self.settings.default_container_id.clone());
+                self.spawn_popup_tab_deduped(&container_id, target_url, !background);
+            }
             "page_digest" => {
                 let script =
                     format!("window.__bananaShowDigest && window.__bananaShowDigest({payload});");
@@ -2322,9 +2388,26 @@ fn run_headless_self_test() -> i32 {
     println!("[11/12] Per-Profile Proxy Engine -> HTTP/SOCKS5 Parser, RFC 1929 User/Pass Auth & Loopback CONNECT Tunnel verified=true");
 
     run_dns_engine_self_test();
-    println!("[12/12] 1-Click Secure DNS + TLS 1.3 ECH -> Unified Chromium Flags, Local State Merger & DoH JSON Resolver verified=true");
+    println!("[12/13] 1-Click Secure DNS + TLS 1.3 ECH -> Unified Chromium Flags, Local State Merger & DoH JSON Resolver verified=true");
 
-    println!("=== ALL 12 SELF-TESTS PASSED ===");
+    // Stage 13: Default Google Search Normalization & Phantom/Iframe Popup Guard
+    assert_eq!(
+        BrowserApp::normalize_input_url("banana browser rust"),
+        "https://www.google.com/search?q=banana+browser+rust"
+    );
+    assert_eq!(
+        BrowserApp::normalize_input_url("youtube.com"),
+        "https://youtube.com"
+    );
+    assert!(!BrowserApp::is_valid_new_tab_popup_url(""));
+    assert!(!BrowserApp::is_valid_new_tab_popup_url("about:blank"));
+    assert!(!BrowserApp::is_valid_new_tab_popup_url("javascript:void(0)"));
+    assert!(BrowserApp::is_valid_new_tab_popup_url(
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    ));
+    println!("[13/13] Google Default Search & macOS Phantom-Tab Guard -> Google query URL & popup filter verified=true");
+
+    println!("=== ALL 13 SELF-TESTS PASSED ===");
     0
 }
 
@@ -2582,7 +2665,7 @@ fn main() {
                     }
                 }
                 AppEvent::TabNewWindowReq { container_id, url } => {
-                    app.create_tab(&container_id, &url, true);
+                    app.spawn_popup_tab_deduped(&container_id, &url, true);
                 }
                 AppEvent::PhishingBlocked {
                     tab_id,

@@ -1311,7 +1311,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       </button>
 
       <input id="url-input" type="text" spellcheck="false" autocomplete="off"
-        placeholder="Search Google / DuckDuckGo or type a URL" />
+        placeholder="Search Google or type a URL" />
 
       <button class="omni-icon-btn gold-active" id="media-pill" style="display:none" onclick="sendCmd({type:'toggle_deck', tab:'media'})" title="Video / Audio Detected — Click to Download">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1726,7 +1726,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
           <circle cx="11" cy="11" r="8"></circle>
           <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
         </svg>
-        <input id="hero-search-input" type="text" placeholder="Search Google / DuckDuckGo or type a URL" />
+        <input id="hero-search-input" type="text" placeholder="Search Google or type a URL" />
         <button class="hero-enter-hint" onclick="submitHeroSearch()" id="hero-go-btn" title="Open (Enter)">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <line x1="5" y1="12" x2="19" y2="12"></line>
@@ -1820,7 +1820,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       { url: 'https://en.wikipedia.org/wiki/Rust_(programming_language)', svg: 'book', tag: 'Alt+A EN↔VI', name: 'Wikipedia', host: 'en.wikipedia.org' },
       { url: 'https://news.ycombinator.com', svg: 'globe', tag: 'Tech News', name: 'Hacker News', host: 'news.ycombinator.com' },
       { url: 'https://medium.com', svg: 'book', tag: 'DoH Ready', name: 'Medium', host: 'medium.com' },
-      { url: 'https://duckduckgo.com', svg: 'search', tag: 'Zero Tracking', name: 'DuckDuckGo', host: 'duckduckgo.com' },
+      { url: 'https://www.google.com', svg: 'search', tag: 'Default Search', name: 'Google Search', host: 'google.com' },
       { url: 'https://vietcombank-verify-login.com/auth', svg: 'shield', tag: 'Anti-Scam', name: 'Phishing Guard', host: 'Offline <0.01ms' }
     ],
     vi: [
@@ -1837,7 +1837,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
   const I18N = {
     en: {
-      url_ph: 'Search Google / DuckDuckGo or type a URL',
+      url_ph: 'Search Google or type a URL',
       menu_title: 'Banana Browser',
       menu_new_tab: 'New Tab',
       menu_private_tab: 'New Private Tab',
@@ -1889,7 +1889,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       digest_hint: 'Open any article and click "Extract Key Points" to summarize instantly (0 MB AI Extension).'
     },
     vi: {
-      url_ph: 'Tìm kiếm Google / DuckDuckGo hoặc nhập địa chỉ web',
+      url_ph: 'Tìm kiếm trên Google hoặc nhập địa chỉ web',
       menu_title: 'Banana Browser',
       menu_new_tab: 'Tab mới',
       menu_private_tab: 'Tab ẩn danh mới',

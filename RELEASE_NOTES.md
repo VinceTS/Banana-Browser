@@ -1,4 +1,4 @@
-# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.8.1`)
+# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.8.2`)
 
 ![Banana Browser Open-Source Rust Engine](docs/media/banana_brand_banner.png)
 
@@ -6,7 +6,21 @@
 
 ---
 
-## `v0.8.1` *(Latest Release — 1-Click Secure DNS `DoH + TLS 1.3 ECH`, Chrome Right-Popover UI & Minimalist New Tab)*
+## `v0.8.2` *(Latest Release — macOS `WKWebView` Phantom-Tab / Iframe Fix & Google Default Search)*
+
+- **Cross-Platform Editions**:
+  - **🍎 `BananaBrowser-macOS-Universal.dmg` *(Recommended for all Macs — Apple Silicon M1/M2/M3/M4 & Intel x86_64)***: Drag-and-drop Retina `Banana Browser.app` disk image powered by Apple's OS-shared `WKWebView` engine (`~3.6 MB` download).
+  - **🍎 `BananaBrowser-macOS-AppleSilicon-arm64.dmg` *(Ultra-Light M1/M2/M3/M4 Native Edition)***: Pure `arm64` native build (`~2.3 MB`) for Apple Silicon MacBooks, Mac mini, and Mac Studio.
+  - **🪟 `BananaBrowser-Setup-x64.exe` (`~3.1 MB` — Recommended for Windows 10/11)**: 1-Click Zero-UAC Windows installer (`< 0.25s`), automatically creates **Desktop** and **Start Menu** shortcuts and registers in *Windows Installed Apps*.
+  - **🪟 `BananaBrowser-Portable-x64.exe` (`~3.1 MB`)**: Zero-install standalone Windows executable.
+- **What's New in `v0.8.2` (🇬🇧 English & 🇻🇳 Tiếng Việt)**:
+  1. **Fixes macOS `WKWebView` Phantom Tab Spawning on Embedded `<iframe>`s (`src/main.rs` · `src/shield.rs`)**: Eliminated an upstream `wry 0.48` `WKNavigationDelegate` behavior on macOS where non-main-frame `<iframe>` subframes (`accounts.google.com`, `about:blank`, widget sandboxes) were routed into `new_window_req_handler` and spawned unwanted background tabs. On macOS, `<iframe>`s now load natively inside their host page undisturbed while genuine user-initiated new-tab actions (`<a target="_blank">`, `⌘ + Click`, Middle-Click, and user-gesture `window.open`) open cleanly via a main-frame-only bridge with burst deduplication and strict `http(s)` URL validation.
+  2. **Google Search (`https://www.google.com`) as Default Omnibox & New-Tab Search Engine (`src/main.rs` · `src/ui_html.rs`)**: Typing any search query directly into the top Pill Omnibox or the `New Tab` search box now searches **Google** (`https://www.google.com/search?q=...`) out of the box, with updated Chrome-standard placeholders (`Search Google or type a URL` / `Tìm kiếm trên Google hoặc nhập địa chỉ web`).
+  3. **Expanded Deterministic Engine Self-Tests (`13/13` Checks)**: Added automated verification for Google Search query normalization and `about:blank` / `javascript:` phantom-popup rejection across Windows and macOS CI.
+
+---
+
+## `v0.8.1` *(1-Click Secure DNS `DoH + TLS 1.3 ECH`, Chrome Right-Popover UI & Minimalist New Tab)*
 
 - **Cross-Platform Editions**:
   - **🍎 `BananaBrowser-macOS-Universal.dmg` *(Recommended for all Macs — Apple Silicon M1/M2/M3/M4 & Intel x86_64)***: Drag-and-drop Retina `Banana Browser.app` disk image powered by Apple's OS-shared `WKWebView` engine (`~3.6 MB` download).
