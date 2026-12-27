@@ -14,7 +14,8 @@ mod updater;
 
 use bookmarks::{
     detect_installed_browsers, import_from_source, run_bookmarks_and_brave_import_self_test,
-    BookmarkEntry, BookmarkManager, DetectedBrowserSource,
+    show_native_bookmark_popup_menu, BookmarkEntry, BookmarkManager, DetectedBrowserSource,
+    PopupMenuAction, TopBarNodeSnapshot,
 };
 use containers::{verify_profile_crud_in_temp, ContainerManager, ContainerProfile};
 use dns::{
@@ -192,6 +193,20 @@ enum ShellCommand {
     DeleteBookmark { id: u64 },
     #[serde(rename = "toggle_bookmarks_bar")]
     ToggleBookmarksBar,
+    #[serde(rename = "toggle_compact_bookmarks_bar")]
+    ToggleCompactBookmarksBar,
+    #[serde(rename = "open_bookmark_menu")]
+    OpenBookmarkMenu {
+        kind: String,
+        #[serde(default)]
+        folder: String,
+        #[serde(default)]
+        start_index: usize,
+        #[serde(default)]
+        x: f64,
+        #[serde(default)]
+        y: f64,
+    },
     #[serde(rename = "import_browser_data")]
     ImportBrowserData {
         source: String,
@@ -284,7 +299,10 @@ struct UiStateSnapshot {
     is_default_browser: bool,
     search_engine: String,
     show_bookmarks_bar: bool,
+    compact_bookmarks_bar: bool,
     active_tab_bookmarked: bool,
+    bar_nodes: Vec<TopBarNodeSnapshot>,
+    other_bookmarks_count: usize,
     bookmarks: Vec<BookmarkEntry>,
     detected_browsers: Vec<DetectedBrowserSource>,
     tabs: Vec<TabSnapshot>,
@@ -1163,6 +1181,7 @@ impl BrowserApp {
             .set_title(&format!("{active_title} — Banana Browser"));
 
         let active_tab_bookmarked = self.bookmarks.is_bookmarked(&active_url);
+        let (bar_nodes, other_bookmarks_count) = self.bookmarks.compute_bar_layout();
 
         let snapshot = UiStateSnapshot {
             platform: std::env::consts::OS.to_string(),
@@ -1173,7 +1192,10 @@ impl BrowserApp {
             is_default_browser: self.is_default_browser,
             search_engine: self.settings.search_engine.clone(),
             show_bookmarks_bar: self.settings.show_bookmarks_bar,
+            compact_bookmarks_bar: self.settings.compact_bookmarks_bar,
             active_tab_bookmarked,
+            bar_nodes,
+            other_bookmarks_count,
             bookmarks: self.bookmarks.items.clone(),
             detected_browsers: self.detected_browsers.clone(),
             tabs: self
@@ -1898,6 +1920,115 @@ impl BrowserApp {
                 self.settings.save(&self.data_dir);
                 self.relayout();
                 self.push_state_to_shell();
+            }
+            ShellCommand::ToggleCompactBookmarksBar => {
+                self.settings.compact_bookmarks_bar = !self.settings.compact_bookmarks_bar;
+                self.settings.save(&self.data_dir);
+                self.push_state_to_shell();
+                let msg = if self.settings.compact_bookmarks_bar {
+                    if self.is_en() {
+                        "★ Compact Icon-Only Bookmarks Bar enabled (fits 3x more bookmarks)"
+                    } else {
+                        "★ Đã bật Thanh dấu trang thu gọn (Chỉ hiện Icon — chứa gấp 3 lần dấu trang)"
+                    }
+                } else if self.is_en() {
+                    "★ Standard Bookmarks Bar enabled (Icon + Title)"
+                } else {
+                    "★ Đã chuyển sang Thanh dấu trang tiêu chuẩn (Icon + Tên trang)"
+                };
+                self.show_toast(msg);
+            }
+            ShellCommand::OpenBookmarkMenu {
+                kind,
+                folder,
+                start_index,
+                x,
+                y,
+            } => {
+                let (entries, actions) = self.bookmarks.build_popup_menu_model(
+                    &kind,
+                    &folder,
+                    start_index,
+                    self.is_en(),
+                );
+                let scale = self.window.scale_factor();
+                let origin = self.window.inner_position().unwrap_or_default();
+                let screen_x = origin.x + (x * scale).round() as i32;
+                let screen_y = origin.y + (y * scale).round() as i32;
+
+                if let Some(cmd_id) = show_native_bookmark_popup_menu(
+                    &entries,
+                    &self.shell_webview,
+                    screen_x,
+                    screen_y,
+                    x,
+                    y,
+                ) {
+                    if let Some(act) = actions.get(cmd_id.saturating_sub(1)).cloned() {
+                        match act {
+                            PopupMenuAction::OpenUrl(target_url) => {
+                                self.navigate_active_tab(&target_url);
+                            }
+                            PopupMenuAction::OpenAllUrls(urls) => {
+                                let cid = self
+                                    .tabs
+                                    .iter()
+                                    .find(|t| t.id == self.active_tab_id)
+                                    .map(|t| t.container_id.clone())
+                                    .unwrap_or_else(|| self.settings.default_container_id.clone());
+                                for (i, u) in urls.iter().enumerate() {
+                                    self.create_tab(&cid, u, i == 0);
+                                }
+                            }
+                            PopupMenuAction::BookmarkCurrentHere(target_folder) => {
+                                let cur_tab = self
+                                    .tabs
+                                    .iter()
+                                    .find(|t| t.id == self.active_tab_id)
+                                    .map(|t| (t.title.clone(), t.url.clone()));
+                                if let Some((t_title, t_url)) = cur_tab {
+                                    if t_url.starts_with("http://")
+                                        || t_url.starts_with("https://")
+                                        || t_url.starts_with("file://")
+                                    {
+                                        let _ = self.bookmarks.import_upsert(
+                                            &t_title,
+                                            &t_url,
+                                            &target_folder,
+                                        );
+                                        self.bookmarks.save();
+                                        self.relayout();
+                                        self.push_state_to_shell();
+                                        let msg = if self.is_en() {
+                                            format!("⭐ Saved current tab into \"{target_folder}\"")
+                                        } else {
+                                            format!("⭐ Đã lưu Tab hiện tại vào thư mục \"{target_folder}\"")
+                                        };
+                                        self.show_toast(&msg);
+                                    } else {
+                                        self.show_toast(if self.is_en() {
+                                            "Open a webpage first to save it into this folder."
+                                        } else {
+                                            "Hãy mở một trang web trước khi lưu vào thư mục này."
+                                        });
+                                    }
+                                }
+                            }
+                            PopupMenuAction::ManageAndSearch(query) => {
+                                self.deck_open = true;
+                                self.deck_tab = "bookmarks".to_string();
+                                self.relayout();
+                                self.push_state_to_shell();
+                                if let Ok(q_json) = serde_json::to_string(&query) {
+                                    let js = format!(
+                                        "window.__bananaFocusBookmarkSearch && window.__bananaFocusBookmarkSearch({q_json});"
+                                    );
+                                    let _ = self.shell_webview.evaluate_script(&js);
+                                }
+                            }
+                        }
+                    }
+                }
             }
             ShellCommand::ImportBrowserData {
                 source,
@@ -2837,9 +2968,10 @@ fn run_headless_self_test() -> i32 {
         Some("https://duongbirken.deta.vn")
     );
     let _ = std::fs::remove_dir_all(&tmp_si_dir);
-    println!("[14/14] Bookmarks Bar, Brave/Chrome/HTML Importer & Single-Instance Default Browser IPC -> verified=true");
+    println!("[14/15] Bookmarks Bar, Brave/Chrome/HTML Importer & Single-Instance Default Browser IPC -> verified=true");
+    println!("[15/15] Multi-Level Bookmark Folders, Other-Bookmarks Partitioning & Overflow Popup Tree -> verified=true");
 
-    println!("=== ALL 14 SELF-TESTS PASSED ===");
+    println!("=== ALL 15 SELF-TESTS PASSED ===");
     0
 }
 

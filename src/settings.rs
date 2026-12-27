@@ -25,6 +25,9 @@ pub struct AppSettings {
     /// Show the 28px Bookmarks Bar under the Omnibox when bookmarks exist.
     #[serde(default = "default_true")]
     pub show_bookmarks_bar: bool,
+    /// Compact Icon-Only mode on the 28px Bookmarks Bar so 25-35+ links fit on one row.
+    #[serde(default)]
+    pub compact_bookmarks_bar: bool,
 }
 
 fn default_lang() -> String {
@@ -61,6 +64,7 @@ impl Default for AppSettings {
             secure_dns_mode: default_dns_mode(),
             search_engine: default_search_engine(),
             show_bookmarks_bar: true,
+            compact_bookmarks_bar: false,
         }
     }
 }

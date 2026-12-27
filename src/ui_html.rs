@@ -404,13 +404,11 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     gap: 3px;
     flex: 1;
     min-width: 0;
-    overflow-x: auto;
-    scrollbar-width: none;
+    overflow: hidden;
   }
-  .bm-strip::-webkit-scrollbar { display: none; }
   .bm-pill {
     height: 22px;
-    max-width: 168px;
+    max-width: 154px;
     padding: 0 8px;
     border-radius: 999px;
     border: none;
@@ -431,9 +429,23 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   .bm-pill:hover {
     background: var(--chrome-hover-strong);
   }
+  .bm-pill.bm-compact-icon {
+    width: 26px;
+    max-width: 26px;
+    padding: 0;
+    justify-content: center;
+  }
+  .bm-pill.bm-folder-pill {
+    max-width: 142px;
+    font-weight: 500;
+  }
+  body.bm-compact .bm-pill.bm-folder-pill {
+    max-width: 114px;
+    padding: 0 7px;
+  }
   .bm-pill img {
-    width: 13px;
-    height: 13px;
+    width: 14px;
+    height: 14px;
     border-radius: 3px;
     flex-shrink: 0;
   }
@@ -442,15 +454,28 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .bm-folder-tag {
-    font-size: 9.5px;
-    color: var(--banana);
+  .bm-folder-cnt {
+    font-size: 10px;
+    color: var(--text-muted);
     font-family: var(--mono);
-    opacity: 0.9;
+    flex-shrink: 0;
+  }
+  .bm-right-cluster {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .bm-vsep {
+    width: 1px;
+    height: 14px;
+    background: var(--chrome-divider);
+    margin: 0 2px;
+    flex-shrink: 0;
   }
   .bm-more-btn {
     height: 22px;
-    padding: 0 9px;
+    padding: 0 8px;
     border-radius: 999px;
     border: 1px solid #3A3D46;
     background: #23252B;
@@ -463,10 +488,25 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     display: inline-flex;
     align-items: center;
     gap: 4px;
+    transition: background 0.1s ease, color 0.1s ease, border-color 0.1s ease;
   }
   .bm-more-btn:hover {
     background: var(--chrome-hover-strong);
     color: #FFFFFF;
+  }
+  .bm-more-btn.bm-overflow-trig {
+    border-color: rgba(245, 197, 24, 0.38);
+    color: #FDE68A;
+    background: rgba(245, 197, 24, 0.08);
+  }
+  .bm-more-btn.bm-overflow-trig:hover {
+    background: rgba(245, 197, 24, 0.18);
+    color: #FFFFFF;
+  }
+  .bm-more-btn.bm-compact-active {
+    border-color: rgba(138, 180, 248, 0.45);
+    color: #8AB4F8;
+    background: rgba(138, 180, 248, 0.1);
   }
 
   .chrome-icon-btn {
@@ -1490,10 +1530,24 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   <!-- ================= ROW 3: CHROME MATERIAL BOOKMARKS BAR ================= -->
   <div class="bookmarks-bar" id="bookmarks-bar">
     <div class="bm-strip" id="bm-strip"></div>
-    <button class="bm-more-btn" id="bm-all-btn" onclick="sendCmd({type:'toggle_deck', tab:'bookmarks'})" title="All Bookmarks & Brave/Chrome Importer">
-      <span>★</span>
-      <span id="bm-all-lbl">Bookmarks</span>
-    </button>
+    <div class="bm-right-cluster" id="bm-right-cluster">
+      <button class="bm-more-btn bm-overflow-trig" id="bm-overflow-btn" style="display:none" onclick="openOverflowBookmarkMenu(this)" title="Hidden Bookmarks">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="13 17 18 12 13 7"/><polyline points="6 17 11 12 6 7"/></svg>
+        <span id="bm-overflow-lbl">0</span>
+      </button>
+      <div class="bm-vsep" id="bm-right-sep" style="display:none"></div>
+      <button class="bm-more-btn" id="bm-other-btn" style="display:none" onclick="openNativeBookmarkPopup(this, 'other', '', 0)" title="Other Bookmarks">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#F5C518" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        <span id="bm-other-lbl">Other</span>
+      </button>
+      <button class="bm-more-btn" id="bm-compact-bar-btn" onclick="sendCmd({type:'toggle_compact_bookmarks_bar'})" title="Toggle Compact Icon-Only Mode">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="7" height="7" rx="1.5"/><rect x="14" y="4" width="7" height="7" rx="1.5"/><rect x="3" y="13" width="7" height="7" rx="1.5"/><rect x="14" y="13" width="7" height="7" rx="1.5"/></svg>
+      </button>
+      <button class="bm-more-btn" id="bm-all-btn" onclick="sendCmd({type:'toggle_deck', tab:'bookmarks'})" title="Search & Manage All Bookmarks">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <span id="bm-all-lbl">All</span>
+      </button>
+    </div>
   </div>
 
   <!-- Click-outside backdrop on New Tab + Right Side Rail when docked beside live webpage -->
@@ -1849,7 +1903,10 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
           <div class="deck-card">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px">
               <span style="font-weight:600;font-size:12.5px" data-i18n="bm_import_hdr">Import from Brave / Chrome / Edge</span>
-              <button class="pill-btn" style="height:22px;padding:0 8px;font-size:10.5px" id="btn-toggle-bm-bar" onclick="sendCmd({type:'toggle_bookmarks_bar'})">Bar: ON</button>
+              <div style="display:flex;gap:4px">
+                <button class="pill-btn" style="height:22px;padding:0 7px;font-size:10.5px" id="btn-toggle-bm-compact" onclick="sendCmd({type:'toggle_compact_bookmarks_bar'})">Icons: OFF</button>
+                <button class="pill-btn" style="height:22px;padding:0 8px;font-size:10.5px" id="btn-toggle-bm-bar" onclick="sendCmd({type:'toggle_bookmarks_bar'})">Bar: ON</button>
+              </div>
             </div>
             <div class="sub-metric" style="margin-bottom:8px;line-height:1.38" data-i18n="bm_import_sub">
               1-click import of Bookmarks, Folders, Extra Profiles, Brave Shield custom rules, Search &amp; Secure DNS.
@@ -2631,6 +2688,134 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     msgEl.textContent = isEn ? (rep.message_en || '') : (rep.message_vi || rep.message_en || '');
   };
 
+  let visibleBarNodeCount = 0;
+  let cachedBarNodesTotal = 0;
+
+  function openNativeBookmarkPopup(anchorEl, kind, folder, startIndex) {
+    if (!anchorEl) return;
+    const r = anchorEl.getBoundingClientRect();
+    sendCmd({
+      type: 'open_bookmark_menu',
+      kind,
+      folder: folder || '',
+      start_index: startIndex || 0,
+      x: Math.round(r.left),
+      y: Math.round(r.bottom + 2)
+    });
+  }
+
+  function openOverflowBookmarkMenu(anchorEl) {
+    openNativeBookmarkPopup(anchorEl, 'overflow', '', visibleBarNodeCount);
+  }
+
+  function createBookmarkFaviconNode(url) {
+    const wrap = document.createElement('span');
+    wrap.style.display = 'inline-flex';
+    wrap.style.alignItems = 'center';
+    wrap.style.justifyContent = 'center';
+    wrap.style.width = '14px';
+    wrap.style.height = '14px';
+    wrap.style.flexShrink = '0';
+    try {
+      const host = new URL(url).hostname;
+      if (host && host.includes('.')) {
+        const img = document.createElement('img');
+        img.src = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=32`;
+        img.alt = '';
+        img.decoding = 'async';
+        img.onerror = () => {
+          wrap.innerHTML = fallbackSvgForUrl(url, '');
+        };
+        wrap.appendChild(img);
+        return wrap;
+      }
+    } catch (_) {}
+    wrap.innerHTML = fallbackSvgForUrl(url, '');
+    return wrap;
+  }
+
+  function recalculateBookmarksBarOverflow() {
+    const bmBar = document.getElementById('bookmarks-bar');
+    const bmStrip = document.getElementById('bm-strip');
+    const ovBtn = document.getElementById('bm-overflow-btn');
+    const ovLbl = document.getElementById('bm-overflow-lbl');
+    const rightSep = document.getElementById('bm-right-sep');
+    const otherBtn = document.getElementById('bm-other-btn');
+    if (!bmBar || !bmStrip || !ovBtn || !ovLbl || !document.body.classList.contains('has-bm-bar')) return;
+
+    const pills = Array.from(bmStrip.children);
+    const total = cachedBarNodesTotal;
+    if (total === 0) {
+      ovBtn.style.display = 'none';
+      visibleBarNodeCount = 0;
+      if (rightSep) rightSep.style.display = (otherBtn && otherBtn.style.display !== 'none') ? 'block' : 'none';
+      return;
+    }
+
+    // Pass 1: check if 100% of bar nodes fit without showing the `»` overflow button
+    ovBtn.style.display = 'none';
+    pills.forEach(p => { p.style.display = 'inline-flex'; });
+
+    const fullAvailW = bmStrip.clientWidth;
+    if (total <= pills.length) {
+      let sumW = 0;
+      for (let i = 0; i < pills.length; i++) {
+        sumW += (i > 0 ? 3 : 0) + pills[i].offsetWidth;
+      }
+      if (sumW <= fullAvailW) {
+        visibleBarNodeCount = total;
+        if (rightSep) rightSep.style.display = (otherBtn && otherBtn.style.display !== 'none') ? 'block' : 'none';
+        return;
+      }
+    }
+
+    // Pass 2: show `»` button first so Flexbox reserves its exact width, then fit whole pills cleanly!
+    ovLbl.textContent = `${total}`;
+    ovBtn.style.display = 'inline-flex';
+    const constrainedW = bmStrip.clientWidth;
+    let usedW = 0;
+    let fitCount = 0;
+    for (let i = 0; i < pills.length; i++) {
+      const nextW = usedW + (i > 0 ? 3 : 0) + pills[i].offsetWidth;
+      if (nextW <= constrainedW || (i === 0 && constrainedW >= 44)) {
+        pills[i].style.display = 'inline-flex';
+        usedW = nextW;
+        fitCount = i + 1;
+      } else {
+        pills[i].style.display = 'none';
+      }
+    }
+    visibleBarNodeCount = fitCount;
+    const hiddenCount = Math.max(1, total - fitCount);
+    ovLbl.textContent = `${hiddenCount}`;
+    const isEn = currentLang === 'en';
+    ovBtn.title = isEn
+      ? `${hiddenCount} more bookmark(s) / folder(s) — Click to open dropdown`
+      : `Còn ${hiddenCount} dấu trang / thư mục bị ẩn — Bấm để xổ danh sách`;
+    if (rightSep) rightSep.style.display = 'block';
+  }
+
+  window.__bananaFocusBookmarkSearch = function(query) {
+    const inp = document.getElementById('bm-search-input');
+    if (inp) {
+      inp.value = query || '';
+      renderBookmarksManagerList();
+      setTimeout(() => { inp.focus(); inp.select(); }, 30);
+    }
+  };
+
+  if (typeof ResizeObserver !== 'undefined') {
+    let bmResizeRaf = 0;
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(bmResizeRaf);
+      bmResizeRaf = requestAnimationFrame(recalculateBookmarksBarOverflow);
+    });
+    const barEl = document.getElementById('bookmarks-bar');
+    if (barEl) ro.observe(barEl);
+  } else {
+    window.addEventListener('resize', recalculateBookmarksBarOverflow);
+  }
+
   function renderBookmarksManagerList() {
     const box = document.getElementById('bm-manager-list');
     if (!box || !lastState) return;
@@ -3357,8 +3542,12 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
     // ================= BOOKMARKS BAR, OMNIBOX STAR, BRAVE IMPORTER & DEFAULT BROWSER =================
     const bms = state.bookmarks || [];
+    const barNodes = state.bar_nodes || [];
+    const otherCount = Number(state.other_bookmarks_count || 0);
+    const isCompactBar = !!state.compact_bookmarks_bar;
     const showBmBar = !!state.show_bookmarks_bar && bms.length > 0;
     document.body.classList.toggle('has-bm-bar', showBmBar);
+    document.body.classList.toggle('bm-compact', isCompactBar);
 
     const starBtn = document.getElementById('bookmark-star-btn');
     const starSvg = document.getElementById('bookmark-star-svg');
@@ -3375,13 +3564,45 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     const menuBmBadge = document.getElementById('menu-badge-bm');
     if (menuBmBadge) menuBmBadge.textContent = `${bms.length}`;
     const bmAllLbl = document.getElementById('bm-all-lbl');
-    if (bmAllLbl) bmAllLbl.textContent = isEn ? `All (${bms.length})` : `Tất cả (${bms.length})`;
+    if (bmAllLbl) bmAllLbl.textContent = `${bms.length}`;
+    const bmAllBtn = document.getElementById('bm-all-btn');
+    if (bmAllBtn) {
+      bmAllBtn.title = isEn
+        ? `Search & Manage All ${bms.length} Bookmarks`
+        : `Tìm kiếm & Quản lý toàn bộ ${bms.length} dấu trang`;
+    }
 
     const bmBarToggleBtn = document.getElementById('btn-toggle-bm-bar');
     if (bmBarToggleBtn) {
       const barOn = !!state.show_bookmarks_bar;
       bmBarToggleBtn.textContent = isEn ? `Bar: ${barOn ? 'ON' : 'OFF'}` : `Thanh: ${barOn ? 'BẬT' : 'TẮT'}`;
       bmBarToggleBtn.classList.toggle('active-green', barOn);
+    }
+    const bmCompactPaneBtn = document.getElementById('btn-toggle-bm-compact');
+    if (bmCompactPaneBtn) {
+      bmCompactPaneBtn.textContent = isEn
+        ? `Icons: ${isCompactBar ? 'ON' : 'OFF'}`
+        : `Thu gọn: ${isCompactBar ? 'BẬT' : 'TẮT'}`;
+      bmCompactPaneBtn.classList.toggle('active-gold', isCompactBar);
+    }
+    const bmCompactBarBtn = document.getElementById('bm-compact-bar-btn');
+    if (bmCompactBarBtn) {
+      bmCompactBarBtn.classList.toggle('bm-compact-active', isCompactBar);
+      bmCompactBarBtn.title = isCompactBar
+        ? (isEn ? 'Compact Icon-Only Bar: ON (Click to show page titles)' : 'Chế độ Chỉ hiện Icon: ĐANG BẬT (Bấm để hiện lại tên trang)')
+        : (isEn ? 'Switch to Compact Icon-Only Bar (fits 3x more links)' : 'Bật chế độ Thu gọn Chỉ hiện Icon (chứa gấp 3 lần dấu trang)');
+    }
+
+    const otherBtn = document.getElementById('bm-other-btn');
+    const otherLbl = document.getElementById('bm-other-lbl');
+    if (otherBtn && otherLbl) {
+      otherBtn.style.display = otherCount > 0 ? 'inline-flex' : 'none';
+      otherLbl.textContent = isEn
+        ? (isCompactBar ? `${otherCount}` : `Other (${otherCount})`)
+        : (isCompactBar ? `${otherCount}` : `Khác (${otherCount})`);
+      otherBtn.title = isEn
+        ? `Other Bookmarks (${otherCount} items) — Click to open folder menu`
+        : `Dấu trang khác (${otherCount} mục) — Bấm để xổ danh sách thư mục`;
     }
 
     const bmHdr = document.getElementById('bm-saved-count-hdr');
@@ -3393,42 +3614,60 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         : (isEn ? '+ Bookmark Tab' : '+ Lưu Tab này');
     }
 
-    // Render Top Bookmarks Bar (prioritizing top-level bar items first, up to 28 items)
+    // Render Grouped Top-Level Bookmarks Bar (`📁 Folders` + Root Links) with Exact-Fit `»` Overflow!
     if (showBmBar) {
       const bmStrip = document.getElementById('bm-strip');
       bmStrip.innerHTML = '';
-      const barItems = bms.filter(b => !b.folder).concat(bms.filter(b => !!b.folder)).slice(0, 28);
-      barItems.forEach(b => {
+      cachedBarNodesTotal = barNodes.length;
+      const maxDomCandidates = 52; // Even at 26px icon-only width, 52 items > 1500px; rest go straight into `»`!
+      barNodes.slice(0, maxDomCandidates).forEach(node => {
         const btn = document.createElement('button');
-        btn.className = 'bm-pill';
-        btn.title = `${b.title}${b.folder ? ' [' + b.folder + ']' : ''}\n${b.url}`;
-        btn.onclick = () => sendCmd({ type: 'navigate', url: b.url });
-        btn.onauxclick = (ev) => {
-          if (ev.button === 1) {
-            ev.preventDefault();
-            const cid = state.default_container_id || 'personal';
-            sendCmd({ type: 'new_tab_in_container', container_id: cid });
-            setTimeout(() => sendCmd({ type: 'navigate', url: b.url }), 40);
-          }
-        };
-        if (b.folder) {
-          const fTag = document.createElement('span');
-          fTag.className = 'bm-folder-tag';
-          fTag.textContent = b.folder.slice(0, 8) + '›';
-          btn.appendChild(fTag);
+        if (node.kind === 'folder') {
+          btn.className = 'bm-pill bm-folder-pill';
+          btn.title = isEn
+            ? `Folder: ${node.label} (${node.count} bookmarks) — Click to open dropdown`
+            : `Thư mục: ${node.label} (${node.count} dấu trang) — Bấm để xổ menu`;
+          btn.onclick = () => openNativeBookmarkPopup(btn, 'folder', node.folder, 0);
+
+          const fIcon = document.createElement('span');
+          fIcon.style.display = 'inline-flex';
+          fIcon.style.flexShrink = '0';
+          fIcon.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="rgba(245,197,24,0.2)" stroke="#F5C518" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
+          btn.appendChild(fIcon);
+
+          const txt = document.createElement('span');
+          txt.className = 'bm-pill-txt';
+          txt.textContent = node.label;
+          btn.appendChild(txt);
+
+          const chev = document.createElement('span');
+          chev.className = 'bm-folder-cnt';
+          chev.textContent = '▾';
+          btn.appendChild(chev);
         } else {
-          const ico = document.createElement('span');
-          ico.style.display = 'inline-flex';
-          ico.style.flexShrink = '0';
-          ico.innerHTML = fallbackSvgForUrl(b.url, '');
-          btn.appendChild(ico);
+          btn.className = 'bm-pill' + (isCompactBar ? ' bm-compact-icon' : '');
+          btn.title = `${node.label || node.url}\n${node.url}`;
+          btn.onclick = () => sendCmd({ type: 'navigate', url: node.url });
+          btn.onauxclick = (ev) => {
+            if (ev.button === 1) {
+              ev.preventDefault();
+              const cid = state.default_container_id || 'personal';
+              sendCmd({ type: 'new_tab_in_container', container_id: cid });
+              setTimeout(() => sendCmd({ type: 'navigate', url: node.url }), 40);
+            }
+          };
+          btn.appendChild(createBookmarkFaviconNode(node.url));
+          if (!isCompactBar) {
+            const txt = document.createElement('span');
+            txt.className = 'bm-pill-txt';
+            txt.textContent = node.label || node.url;
+            btn.appendChild(txt);
+          }
         }
-        const txt = document.createElement('span');
-        txt.className = 'bm-pill-txt';
-        txt.textContent = b.title || b.url;
-        btn.appendChild(txt);
         bmStrip.appendChild(btn);
       });
+
+      recalculateBookmarksBarOverflow();
     }
 
     // Render Auto-Detected Browsers (Brave, Chrome, Edge, Cốc Cốc, HTML)

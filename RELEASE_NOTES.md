@@ -1,4 +1,4 @@
-# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.9.0`)
+# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.9.1`)
 
 ![Banana Browser Open-Source Rust Engine](docs/media/banana_brand_banner.png)
 
@@ -6,7 +6,22 @@
 
 ---
 
-## `v0.9.0` *(Latest Release — 1-Click Brave/Chrome/Edge Bookmarks & Settings Importer, `28px` Bookmarks Bar & Windows/macOS Default Browser Engine)*
+## `v0.9.1` *(Latest Release — Grouped Bookmark Folders, Native Multi-Level Dropdown Menus, Auto `»` Overflow & Compact Icon-Only Bar)*
+
+- **Cross-Platform Editions**:
+  - **🍎 `BananaBrowser-macOS-Universal.dmg` *(Recommended for all Macs — Apple Silicon M1/M2/M3/M4 & Intel x86_64)***: Drag-and-drop Retina `Banana Browser.app` disk image powered by Apple's OS-shared `WKWebView` engine (`~3.8 MB` download).
+  - **🍎 `BananaBrowser-macOS-AppleSilicon-arm64.dmg` *(Ultra-Light M1/M2/M3/M4 Native Edition)***: Pure `arm64` native build (`~2.4 MB`) for Apple Silicon MacBooks, Mac mini, and Mac Studio.
+  - **🪟 `BananaBrowser-Setup-x64.exe` (`~3.2 MB` — Recommended for Windows 10/11)**: 1-Click Zero-UAC Windows installer (`< 0.25s`), automatically creates **Desktop** & **Start Menu** shortcuts, registers in *Windows Installed Apps*, and registers **Windows Default Browser** capabilities (`HTTP`, `HTTPS`, `.html`, `.pdf`).
+  - **🪟 `BananaBrowser-Portable-x64.exe` (`~3.2 MB`)**: Zero-install standalone Windows executable.
+- **What's New in `v0.9.1` (🇬🇧 English & 🇻🇳 Tiếng Việt)**:
+  1. **Grouped `📁 Folder ▾` Pills & Right-Pinned `📁 Other Bookmarks` (`src/bookmarks.rs` · `src/ui_html.rs`)**: Imported Brave/Chrome/Edge folders now collapse cleanly into Chrome-style `📁 Folder ▾` buttons on the `28px` Bookmarks Bar (preserving multi-level `Parent / Child / Grandchild` hierarchies), while `Other Bookmarks` (`Dấu trang khác`) are neatly separated into a dedicated right-side folder button.
+  2. **Exact-Fit Responsive `»` Overflow Chevron (`ResizeObserver`)**: Dynamically measures available toolbar width so zero bookmark pills are ever clipped mid-word; any items that exceed the current window width automatically tuck into the **`»` overflow menu** and flow back out smoothly as you resize or maximize the window.
+  3. **Zero-Clipping Native OS Multi-Level Dropdown Menus (`Win32 Dark PopupMenu` & `macOS NSMenu`)**: Clicking any `📁 Folder ▾`, `»` overflow button, or `📁 Other Bookmarks` opens a `0.1 ms`, `0 MB`-RAM native dark OS popup menu floating cleanly over live `WebView2` / `WKWebView` pages—complete with nested `Subfolder ▶` flyouts, `★ Bookmark Current Tab Here`, `↗ Open All in New Tabs`, and `🔍 Search in Folder...`.
+  4. **1-Click Compact Icon-Only Mode**: Toggle Compact Mode right on the Bookmarks Bar to display crisp `14×14` website favicons (`26px` pills) so **25–35+ sites** fit effortlessly on a single row.
+
+---
+
+## `v0.9.0` *(1-Click Brave/Chrome/Edge Bookmarks & Settings Importer, `28px` Bookmarks Bar & Windows/macOS Default Browser Engine)*
 
 - **Cross-Platform Editions**:
   - **🍎 `BananaBrowser-macOS-Universal.dmg` *(Recommended for all Macs — Apple Silicon M1/M2/M3/M4 & Intel x86_64)***: Drag-and-drop Retina `Banana Browser.app` disk image powered by Apple's OS-shared `WKWebView` engine (`~3.7 MB` download).

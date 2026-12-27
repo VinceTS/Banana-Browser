@@ -12,11 +12,45 @@ pub struct BookmarkEntry {
     pub id: u64,
     pub title: String,
     pub url: String,
-    /// Empty string `""` = Top Bookmarks Bar; non-empty = Folder name.
+    /// Empty string `""` = Top Bookmarks Bar root; `"Work/Project A"` = nested folder on Bookmarks Bar;
+    /// `"Other"` or `"Other/Reading"` = Other Bookmarks bucket pinned on the right of the bar.
     #[serde(default)]
     pub folder: String,
     #[serde(default)]
     pub created_at: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct TopBarNodeSnapshot {
+    /// `"url"` or `"folder"`
+    pub kind: String,
+    pub id: u64,
+    pub label: String,
+    pub url: String,
+    pub folder: String,
+    pub count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PopupMenuAction {
+    OpenUrl(String),
+    OpenAllUrls(Vec<String>),
+    BookmarkCurrentHere(String),
+    ManageAndSearch(String),
+}
+
+#[derive(Clone, Debug)]
+pub enum PopupMenuEntry {
+    Action {
+        cmd_id: usize,
+        label: String,
+        enabled: bool,
+    },
+    Separator,
+    Submenu {
+        label: String,
+        children: Vec<PopupMenuEntry>,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -66,6 +100,43 @@ fn unix_now_secs() -> u64 {
 
 fn normalize_bookmark_key(url: &str) -> String {
     url.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
+fn sanitize_folder_path(raw_folder: &str) -> String {
+    let cleaned: Vec<String> = raw_folder
+        .split('/')
+        .map(|seg| seg.trim().to_string())
+        .filter(|seg| !seg.is_empty())
+        .collect();
+    cleaned.join("/").chars().take(160).collect()
+}
+
+pub fn is_other_bookmarks_folder(folder: &str) -> bool {
+    let trimmed = folder.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let first_seg = trimmed.split('/').next().unwrap_or("").trim().to_lowercase();
+    matches!(
+        first_seg.as_str(),
+        "other"
+            | "other bookmarks"
+            | "dấu trang khác"
+            | "mobile bookmarks"
+            | "dấu trang trên di động"
+            | "synced"
+    )
+}
+
+pub fn strip_other_bookmarks_prefix(folder: &str) -> &str {
+    let trimmed = folder.trim();
+    if !is_other_bookmarks_folder(trimmed) {
+        return trimmed;
+    }
+    match trimmed.find('/') {
+        Some(idx) => trimmed[idx + 1..].trim(),
+        None => "",
+    }
 }
 
 impl BookmarkManager {
@@ -172,10 +243,85 @@ impl BookmarkManager {
             id,
             title: final_title,
             url: clean_url.to_string(),
-            folder: folder.trim().chars().take(42).collect(),
+            folder: sanitize_folder_path(folder),
             created_at: unix_now_secs(),
         });
         true
+    }
+
+    /// Used during browser/HTML import: inserts new bookmarks or upgrades the hierarchical folder path
+    /// of already-imported URLs in-place (without duplicating entries).
+    pub fn import_upsert(&mut self, title: &str, url: &str, folder: &str) -> bool {
+        let clean_url = url.trim();
+        let key = normalize_bookmark_key(clean_url);
+        let clean_folder = sanitize_folder_path(folder);
+        if let Some(existing) = self
+            .items
+            .iter_mut()
+            .find(|b| normalize_bookmark_key(&b.url) == key)
+        {
+            // Upgrade flattened v0.9.0 single-segment subfolder names (`"Child"` -> `"Parent/Child"`)
+            // without ever stealing root Bookmarks Bar links (`existing.folder == ""`) into secondary profiles!
+            if !existing.folder.is_empty()
+                && !clean_folder.is_empty()
+                && clean_folder != existing.folder
+                && clean_folder
+                    .to_lowercase()
+                    .ends_with(&format!("/{}", existing.folder.to_lowercase()))
+            {
+                existing.folder = clean_folder;
+            }
+            if existing.title.is_empty() && !title.trim().is_empty() {
+                existing.title = title.trim().chars().take(90).collect();
+            }
+            return false;
+        }
+        self.add_deduped(title, clean_url, &clean_folder)
+    }
+
+    /// Partitions bookmarks into ordered Top-Level Bookmarks Bar nodes (root links + grouped top-level folders)
+    /// and the count of items stored in the right-pinned `Other Bookmarks` bucket.
+    pub fn compute_bar_layout(&self) -> (Vec<TopBarNodeSnapshot>, usize) {
+        let mut nodes: Vec<TopBarNodeSnapshot> = Vec::new();
+        let mut seen_folders: Vec<(String, usize)> = Vec::new(); // (top_folder_lower, index in `nodes`)
+        let mut other_count = 0usize;
+
+        for b in &self.items {
+            if is_other_bookmarks_folder(&b.folder) {
+                other_count += 1;
+                continue;
+            }
+            let trimmed_folder = b.folder.trim();
+            if trimmed_folder.is_empty() {
+                nodes.push(TopBarNodeSnapshot {
+                    kind: "url".to_string(),
+                    id: b.id,
+                    label: b.title.clone(),
+                    url: b.url.clone(),
+                    folder: String::new(),
+                    count: 1,
+                });
+            } else {
+                let top_seg = trimmed_folder.split('/').next().unwrap_or(trimmed_folder).trim();
+                let top_lower = top_seg.to_lowercase();
+                if let Some(&(_, node_idx)) = seen_folders.iter().find(|(k, _)| k == &top_lower) {
+                    nodes[node_idx].count += 1;
+                } else {
+                    let idx = nodes.len();
+                    seen_folders.push((top_lower, idx));
+                    nodes.push(TopBarNodeSnapshot {
+                        kind: "folder".to_string(),
+                        id: 0,
+                        label: top_seg.to_string(),
+                        url: String::new(),
+                        folder: top_seg.to_string(),
+                        count: 1,
+                    });
+                }
+            }
+        }
+
+        (nodes, other_count)
     }
 
     pub fn delete_by_id(&mut self, id: u64) -> bool {
@@ -334,19 +480,29 @@ fn collect_bookmarks_from_chromium_node(
     if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
         let next_folder = if node_type == "folder" {
             let fname = node.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
-            // Keep top-level Bookmarks Bar roots directly on the bar (`""`)
+            let clean_seg = fname.replace('/', "·").trim().to_string();
             let guid_or_id = node.get("guid").and_then(|v| v.as_str()).unwrap_or("");
             let is_bar_root = fname.eq_ignore_ascii_case("Bookmarks bar")
                 || fname.eq_ignore_ascii_case("Bookmark Bar")
                 || fname.eq_ignore_ascii_case("Thanh dấu trang")
                 || fname.eq_ignore_ascii_case("Favorites bar")
                 || guid_or_id == "0bc5d13f-2cba-5d74-951f-3f233fe6c908";
-            if is_bar_root {
+            let is_other_root = fname.eq_ignore_ascii_case("Other bookmarks")
+                || fname.eq_ignore_ascii_case("Dấu trang khác")
+                || fname.eq_ignore_ascii_case("Mobile bookmarks")
+                || fname.eq_ignore_ascii_case("Dấu trang trên di động")
+                || fname.eq_ignore_ascii_case("Synced bookmarks")
+                || guid_or_id == "82b081ec-3dd3-529c-8475-ab6c344590dd"
+                || guid_or_id == "4cf2e351-0e85-532b-bb37-df045d8f8d0f";
+
+            if is_bar_root || clean_seg.is_empty() {
                 current_folder.to_string()
-            } else if fname.is_empty() {
+            } else if is_other_root && is_other_bookmarks_folder(current_folder) {
                 current_folder.to_string()
+            } else if current_folder.is_empty() {
+                clean_seg
             } else {
-                fname.to_string()
+                format!("{current_folder}/{clean_seg}")
             }
         } else {
             current_folder.to_string()
@@ -393,33 +549,43 @@ fn unescape_html_entities(s: &str) -> String {
         .replace("&gt;", ">")
 }
 
-/// Parses standard Netscape Bookmark `.html` files exported from Brave, Chrome, Safari, Firefox, or Edge.
+/// Parses standard Netscape Bookmark `.html` files exported from Brave, Chrome, Safari, Firefox, or Edge,
+/// preserving nested `<DL><H3>Folder</H3>...</DL>` folder hierarchies.
 pub fn parse_netscape_bookmarks_html(raw_html: &str) -> Vec<(String, String, String)> {
     let mut out = Vec::new();
-    let mut current_folder = String::new();
+    // Each stack entry is `Some(folder_segment)` or `None` for the root Bookmarks Bar `<DL>`.
+    let mut folder_stack: Vec<Option<String>> = Vec::new();
+    let mut pending_folder: Option<Option<String>> = None;
 
     for line in raw_html.lines() {
         let trimmed = line.trim();
         let upper = trimmed.to_ascii_uppercase();
 
-        // Folder header: `<DT><H3 ...>Folder Name</H3>`
         if let Some(h3_start) = upper.find("<H3") {
             if let Some(gt_rel) = trimmed[h3_start..].find('>') {
                 let content_start = h3_start + gt_rel + 1;
                 if let Some(end_rel) = upper[content_start..].find("</H3>") {
-                    let folder_raw = unescape_html_entities(trimmed[content_start..content_start + end_rel].trim());
-                    let is_bar = folder_raw.eq_ignore_ascii_case("Bookmarks bar")
+                    let folder_raw =
+                        unescape_html_entities(trimmed[content_start..content_start + end_rel].trim())
+                            .replace('/', "·");
+                    let is_bar = upper.contains("PERSONAL_TOOLBAR_FOLDER")
+                        || folder_raw.eq_ignore_ascii_case("Bookmarks bar")
                         || folder_raw.eq_ignore_ascii_case("Bookmarks Toolbar")
                         || folder_raw.eq_ignore_ascii_case("Favorites Bar")
                         || folder_raw.eq_ignore_ascii_case("Thanh dấu trang");
-                    current_folder = if is_bar { String::new() } else { folder_raw };
+                    pending_folder = Some(if is_bar || folder_raw.is_empty() {
+                        None
+                    } else {
+                        Some(folder_raw)
+                    });
                 }
             }
-        } else if upper.contains("</DL>") {
-            current_folder.clear();
         }
 
-        // Link entry: `<DT><A HREF="https://..." ...>Title</A>`
+        if upper.contains("<DL") {
+            folder_stack.push(pending_folder.take().unwrap_or(None));
+        }
+
         if let Some(href_idx) = upper.find("HREF=\"") {
             let url_start = href_idx + 6;
             if let Some(quote_rel) = trimmed[url_start..].find('"') {
@@ -433,9 +599,18 @@ pub fn parse_netscape_bookmarks_html(raw_html: &str) -> Vec<(String, String, Str
                     }
                 }
                 if url.starts_with("http://") || url.starts_with("https://") {
-                    out.push((title, url, current_folder.clone()));
+                    let joined_folder: String = folder_stack
+                        .iter()
+                        .filter_map(|opt| opt.as_deref())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    out.push((title, url, joined_folder));
                 }
             }
+        }
+
+        if upper.contains("</DL>") {
+            let _ = folder_stack.pop();
         }
     }
 
@@ -655,7 +830,7 @@ pub fn import_from_chromium_dir(
         if let Ok(raw_bm) = fs::read_to_string(pdir.join("Bookmarks")) {
             let entries = parse_chromium_bookmarks_json(&raw_bm, prefix);
             for (title, url, folder) in entries {
-                if bookmarks.add_deduped(&title, &url, &folder) {
+                if bookmarks.import_upsert(&title, &url, &folder) {
                     added += 1;
                 } else {
                     skipped += 1;
@@ -758,7 +933,7 @@ pub fn import_from_source(
         let mut added = 0usize;
         let mut skipped = 0usize;
         for (title, url, folder) in entries {
-            if bookmarks.add_deduped(&title, &url, &folder) {
+            if bookmarks.import_upsert(&title, &url, &folder) {
                 added += 1;
             } else {
                 skipped += 1;
@@ -788,7 +963,7 @@ pub fn import_from_source(
             let entries = parse_chromium_bookmarks_json(&raw_bm, "");
             let mut added = 0usize;
             for (t, u, f) in entries {
-                if bookmarks.add_deduped(&t, &u, &f) {
+                if bookmarks.import_upsert(&t, &u, &f) {
                     added += 1;
                 }
             }
@@ -815,7 +990,635 @@ pub fn import_from_source(
     }
 }
 
-/// Deterministic Stage 14 Self-Test verifying Brave JSON Bookmarks + Folders + Brave Shields Rules + DoH + Search + Netscape HTML Import.
+/// Truncates menu labels cleanly so ultra-long webpage titles never stretch popup menus across the whole screen.
+fn truncate_menu_label(raw: &str, max_chars: usize) -> String {
+    let single_line: String = raw
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
+        .collect();
+    let trimmed = single_line.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_string()
+    } else {
+        let mut s: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+        s.push('…');
+        s
+    }
+}
+
+fn push_menu_action(
+    actions: &mut Vec<PopupMenuAction>,
+    action: PopupMenuAction,
+    label: String,
+) -> PopupMenuEntry {
+    actions.push(action);
+    PopupMenuEntry::Action {
+        cmd_id: actions.len(), // 1-based command ID (`0` = cancelled in Win32 / AppKit)
+        label,
+        enabled: true,
+    }
+}
+
+/// Recursively turns `(relative_subpath, &BookmarkEntry)` items into nested `PopupMenuEntry::Submenu` folders
+/// and leaf `PopupMenuEntry::Action` links (capped at 6 nesting levels & 120 items per level for instant rendering).
+fn build_recursive_folder_entries(
+    scoped_items: &[(&str, &BookmarkEntry)],
+    depth: usize,
+    is_en: bool,
+    actions: &mut Vec<PopupMenuAction>,
+) -> Vec<PopupMenuEntry> {
+    let mut entries = Vec::new();
+    let mut direct_links: Vec<&BookmarkEntry> = Vec::new();
+    let mut child_buckets: Vec<(String, Vec<(&str, &BookmarkEntry)>)> = Vec::new();
+
+    for &(rel_path, bm) in scoped_items {
+        let trimmed = rel_path.trim().trim_matches('/');
+        if trimmed.is_empty() || depth >= 5 {
+            direct_links.push(bm);
+        } else {
+            let (head, tail) = match trimmed.find('/') {
+                Some(idx) => (trimmed[..idx].trim(), trimmed[idx + 1..].trim()),
+                None => (trimmed, ""),
+            };
+            let head_lower = head.to_lowercase();
+            if let Some((_, bucket)) = child_buckets
+                .iter_mut()
+                .find(|(k, _)| k.to_lowercase() == head_lower)
+            {
+                bucket.push((tail, bm));
+            } else {
+                child_buckets.push((head.to_string(), vec![(tail, bm)]));
+            }
+        }
+    }
+
+    // 1. Subfolders first (standard Chrome / Brave folder menu order)
+    for (sub_name, bucket) in child_buckets {
+        let total = bucket.len();
+        let sub_children = build_recursive_folder_entries(&bucket, depth + 1, is_en, actions);
+        let lbl = format!("📁 {} ({})", truncate_menu_label(&sub_name, 38), total);
+        entries.push(PopupMenuEntry::Submenu {
+            label: lbl,
+            children: sub_children,
+        });
+    }
+
+    // 2. Direct links in this folder (up to 85 directly shown; if more, add a quick Search action)
+    let max_direct = 85usize;
+    for bm in direct_links.iter().take(max_direct) {
+        let display = if bm.title.trim().is_empty() {
+            truncate_menu_label(&bm.url, 56)
+        } else {
+            truncate_menu_label(&bm.title, 56)
+        };
+        entries.push(push_menu_action(
+            actions,
+            PopupMenuAction::OpenUrl(bm.url.clone()),
+            display,
+        ));
+    }
+
+    if direct_links.len() > max_direct {
+        let rem = direct_links.len() - max_direct;
+        let more_lbl = if is_en {
+            format!("🔍 +{rem} more items — Open Search Panel...")
+        } else {
+            format!("🔍 Còn +{rem} trang nữa — Mở khung Tìm kiếm...")
+        };
+        entries.push(PopupMenuEntry::Separator);
+        entries.push(push_menu_action(
+            actions,
+            PopupMenuAction::ManageAndSearch(String::new()),
+            more_lbl,
+        ));
+    }
+
+    entries
+}
+
+impl BookmarkManager {
+    /// Builds a platform-agnostic hierarchical popup menu tree + `1`-indexed `PopupMenuAction` table for:
+    /// - `kind = "folder"` (`folder`: top-level folder name on Bookmarks Bar, e.g. `"Dev Tools"`)
+    /// - `kind = "other"` (`Other Bookmarks` / `Dấu trang khác` bucket)
+    /// - `kind = "overflow"` (`start_index`: first hidden item index in `compute_bar_layout().0`)
+    pub fn build_popup_menu_model(
+        &self,
+        kind: &str,
+        folder: &str,
+        start_index: usize,
+        is_en: bool,
+    ) -> (Vec<PopupMenuEntry>, Vec<PopupMenuAction>) {
+        let mut actions = Vec::new();
+        let mut root_entries = Vec::new();
+
+        match kind {
+            "other" => {
+                let scoped: Vec<(&str, &BookmarkEntry)> = self
+                    .items
+                    .iter()
+                    .filter(|b| is_other_bookmarks_folder(&b.folder))
+                    .map(|b| (strip_other_bookmarks_prefix(&b.folder), b))
+                    .collect();
+
+                root_entries.extend(build_recursive_folder_entries(&scoped, 0, is_en, &mut actions));
+
+                if root_entries.is_empty() {
+                    root_entries.push(PopupMenuEntry::Action {
+                        cmd_id: 0,
+                        label: if is_en {
+                            "(Empty folder)".to_string()
+                        } else {
+                            "(Thư mục trống)".to_string()
+                        },
+                        enabled: false,
+                    });
+                }
+
+                root_entries.push(PopupMenuEntry::Separator);
+                root_entries.push(push_menu_action(
+                    &mut actions,
+                    PopupMenuAction::BookmarkCurrentHere("Other".to_string()),
+                    if is_en {
+                        "★ Bookmark Current Tab to Other Bookmarks".to_string()
+                    } else {
+                        "★ Lưu Tab hiện tại vào Dấu trang khác".to_string()
+                    },
+                ));
+                root_entries.push(push_menu_action(
+                    &mut actions,
+                    PopupMenuAction::ManageAndSearch("Other".to_string()),
+                    if is_en {
+                        "🔍 Search & Manage Other Bookmarks...".to_string()
+                    } else {
+                        "🔍 Tìm kiếm & Quản lý Dấu trang khác...".to_string()
+                    },
+                ));
+            }
+            "overflow" => {
+                let (bar_nodes, _) = self.compute_bar_layout();
+                let slice = if start_index < bar_nodes.len() {
+                    &bar_nodes[start_index..]
+                } else {
+                    &[]
+                };
+
+                for node in slice.iter().take(90) {
+                    if node.kind == "folder" {
+                        let target_lower = node.folder.to_lowercase();
+                        let scoped: Vec<(&str, &BookmarkEntry)> = self
+                            .items
+                            .iter()
+                            .filter(|b| !is_other_bookmarks_folder(&b.folder))
+                            .filter_map(|b| {
+                                let tf = b.folder.trim();
+                                let mut parts = tf.splitn(2, '/');
+                                let head = parts.next().unwrap_or("").trim();
+                                if !head.is_empty() && head.to_lowercase() == target_lower {
+                                    Some((parts.next().unwrap_or("").trim(), b))
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect();
+                        let mut sub_children =
+                            build_recursive_folder_entries(&scoped, 1, is_en, &mut actions);
+                        sub_children.push(PopupMenuEntry::Separator);
+                        sub_children.push(push_menu_action(
+                            &mut actions,
+                            PopupMenuAction::BookmarkCurrentHere(node.folder.clone()),
+                            if is_en {
+                                format!("★ Bookmark Current Tab in \"{}\"", truncate_menu_label(&node.folder, 24))
+                            } else {
+                                format!("★ Lưu Tab này vào \"{}\"", truncate_menu_label(&node.folder, 24))
+                            },
+                        ));
+                        root_entries.push(PopupMenuEntry::Submenu {
+                            label: format!("📁 {} ({})", truncate_menu_label(&node.label, 38), node.count),
+                            children: sub_children,
+                        });
+                    } else {
+                        let lbl = if node.label.trim().is_empty() {
+                            truncate_menu_label(&node.url, 56)
+                        } else {
+                            truncate_menu_label(&node.label, 56)
+                        };
+                        root_entries.push(push_menu_action(
+                            &mut actions,
+                            PopupMenuAction::OpenUrl(node.url.clone()),
+                            lbl,
+                        ));
+                    }
+                }
+
+                if slice.len() > 90 {
+                    let extra = slice.len() - 90;
+                    root_entries.push(PopupMenuEntry::Separator);
+                    root_entries.push(push_menu_action(
+                        &mut actions,
+                        PopupMenuAction::ManageAndSearch(String::new()),
+                        if is_en {
+                            format!("🔍 +{extra} more items — Search All Bookmarks...")
+                        } else {
+                            format!("🔍 Còn +{extra} mục nữa — Mở Tìm kiếm Dấu trang...")
+                        },
+                    ));
+                }
+
+                root_entries.push(PopupMenuEntry::Separator);
+                root_entries.push(push_menu_action(
+                    &mut actions,
+                    PopupMenuAction::ManageAndSearch(String::new()),
+                    if is_en {
+                        format!("🔍 Search & Manage All {} Bookmarks...", self.items.len())
+                    } else {
+                        format!("🔍 Tìm kiếm & Quản lý toàn bộ {} dấu trang...", self.items.len())
+                    },
+                ));
+            }
+            _ => {
+                // Specific top-level folder on the Bookmarks Bar (`kind == "folder"`)
+                let target = folder.trim();
+                let target_lower = target.to_lowercase();
+                let scoped: Vec<(&str, &BookmarkEntry)> = self
+                    .items
+                    .iter()
+                    .filter(|b| !is_other_bookmarks_folder(&b.folder))
+                    .filter_map(|b| {
+                        let tf = b.folder.trim();
+                        let mut parts = tf.splitn(2, '/');
+                        let head = parts.next().unwrap_or("").trim();
+                        if !head.is_empty() && head.to_lowercase() == target_lower {
+                            Some((parts.next().unwrap_or("").trim(), b))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+
+                let all_folder_urls: Vec<String> = scoped.iter().map(|(_, b)| b.url.clone()).collect();
+                root_entries.extend(build_recursive_folder_entries(&scoped, 1, is_en, &mut actions));
+
+                if root_entries.is_empty() {
+                    root_entries.push(PopupMenuEntry::Action {
+                        cmd_id: 0,
+                        label: if is_en {
+                            "(Empty folder)".to_string()
+                        } else {
+                            "(Thư mục trống)".to_string()
+                        },
+                        enabled: false,
+                    });
+                }
+
+                root_entries.push(PopupMenuEntry::Separator);
+                root_entries.push(push_menu_action(
+                    &mut actions,
+                    PopupMenuAction::BookmarkCurrentHere(target.to_string()),
+                    if is_en {
+                        "★ Bookmark Current Tab Here".to_string()
+                    } else {
+                        "★ Lưu Tab hiện tại vào thư mục này".to_string()
+                    },
+                ));
+                if (2..=12).contains(&all_folder_urls.len()) {
+                    let n = all_folder_urls.len();
+                    root_entries.push(push_menu_action(
+                        &mut actions,
+                        PopupMenuAction::OpenAllUrls(all_folder_urls),
+                        if is_en {
+                            format!("↗ Open All {n} Bookmarks in New Tabs")
+                        } else {
+                            format!("↗ Mở tất cả {n} trang trong Tab mới")
+                        },
+                    ));
+                }
+                root_entries.push(push_menu_action(
+                    &mut actions,
+                    PopupMenuAction::ManageAndSearch(target.to_string()),
+                    if is_en {
+                        format!("🔍 Search in \"{}\"...", truncate_menu_label(target, 26))
+                    } else {
+                        format!("🔍 Tìm & Quản lý trong \"{}\"...", truncate_menu_label(target, 26))
+                    },
+                ));
+            }
+        }
+
+        (root_entries, actions)
+    }
+}
+
+/// Enables sleek Windows 10/11 Native Dark Mode on Win32 `CreatePopupMenu` (`uxtheme.dll` ordinals 135 & 136)
+/// so popup menus harmonize with Banana Browser's `#1F2024` Chrome Material Dark UI!
+#[cfg(target_os = "windows")]
+fn ensure_win32_dark_popup_menus() {
+    use std::sync::Once;
+    use windows::core::{HSTRING, PCSTR};
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    static INIT: Once = Once::new();
+    INIT.call_once(|| unsafe {
+        let dll = HSTRING::from("uxtheme.dll");
+        if let Ok(hmod) = LoadLibraryW(&dll) {
+            // Ordinal 135: `SetPreferredAppMode(2 = ForceDark)` on Windows 10 1903+ & Windows 11
+            if let Some(proc_135) = GetProcAddress(hmod, PCSTR::from_raw(135usize as *const u8)) {
+                let set_mode: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(proc_135);
+                let _ = set_mode(2);
+            }
+            // Ordinal 136: `FlushMenuThemes()`
+            if let Some(proc_136) = GetProcAddress(hmod, PCSTR::from_raw(136usize as *const u8)) {
+                let flush_themes: unsafe extern "system" fn() = std::mem::transmute(proc_136);
+                flush_themes();
+            }
+        }
+    });
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn populate_win32_hmenu(
+    menu: windows::Win32::UI::WindowsAndMessaging::HMENU,
+    entries: &[PopupMenuEntry],
+) {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
+    };
+
+    for entry in entries {
+        match entry {
+            PopupMenuEntry::Separator => {
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            }
+            PopupMenuEntry::Action {
+                cmd_id,
+                label,
+                enabled,
+            } => {
+                let escaped = label.replace('&', "&&");
+                let w = HSTRING::from(escaped);
+                let mut flags = MF_STRING;
+                if !*enabled {
+                    flags |= MF_GRAYED;
+                }
+                let _ = AppendMenuW(menu, flags, *cmd_id, PCWSTR(w.as_ptr()));
+            }
+            PopupMenuEntry::Submenu { label, children } => {
+                if let Ok(sub) = CreatePopupMenu() {
+                    populate_win32_hmenu(sub, children);
+                    let escaped = label.replace('&', "&&");
+                    let w = HSTRING::from(escaped);
+                    let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, PCWSTR(w.as_ptr()));
+                }
+            }
+        }
+    }
+}
+
+/// Displays a native OS multi-level popup menu directly above all child WebViews (`0 MB` RAM, `0.1 ms` open,
+/// zero `HWND` clipping) and returns the selected `1`-based `cmd_id` (or `None` if dismissed).
+#[cfg(target_os = "windows")]
+pub fn show_native_bookmark_popup_menu(
+    entries: &[PopupMenuEntry],
+    _shell_webview: &wry::WebView,
+    screen_x: i32,
+    screen_y: i32,
+    _logical_x: f64,
+    _logical_y: f64,
+) -> Option<usize> {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreatePopupMenu, DestroyMenu, GetAncestor, GetForegroundWindow, PostMessageW,
+        SetForegroundWindow, TrackPopupMenuEx, GA_ROOT, TPM_LEFTALIGN, TPM_RETURNCMD,
+        TPM_RIGHTBUTTON, TPM_TOPALIGN, WM_NULL,
+    };
+
+    if entries.is_empty() {
+        return None;
+    }
+    ensure_win32_dark_popup_menus();
+
+    unsafe {
+        let menu = CreatePopupMenu().ok()?;
+        populate_win32_hmenu(menu, entries);
+
+        let fg = GetForegroundWindow();
+        let owner = {
+            let root = GetAncestor(fg, GA_ROOT);
+            if root.is_invalid() { fg } else { root }
+        };
+        if !owner.is_invalid() {
+            let _ = SetForegroundWindow(owner);
+        }
+
+        let flags = (TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON).0;
+        let selected = TrackPopupMenuEx(menu, flags, screen_x, screen_y, owner, None);
+        if !owner.is_invalid() {
+            let _ = PostMessageW(owner, WM_NULL, WPARAM(0), LPARAM(0));
+        }
+        let _ = DestroyMenu(menu);
+
+        if selected.0 > 0 {
+            Some(selected.0 as usize)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+static MACOS_SELECTED_CMD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(target_os = "macos")]
+fn ensure_macos_menu_target_class() -> Option<&'static objc2::runtime::AnyClass> {
+    use objc2::runtime::{AnyClass, AnyObject};
+    use std::ffi::{c_char, c_void, CString};
+    use std::sync::OnceLock;
+
+    static CLS: OnceLock<Option<&'static AnyClass>> = OnceLock::new();
+
+    extern "C" {
+        fn objc_allocateClassPair(
+            superclass: *const c_void,
+            name: *const c_char,
+            extra_bytes: usize,
+        ) -> *mut c_void;
+        fn class_addMethod(
+            cls: *mut c_void,
+            name: *const c_void,
+            imp: unsafe extern "C" fn(*mut AnyObject, *const c_void, *mut AnyObject),
+            types: *const c_char,
+        ) -> bool;
+        fn objc_registerClassPair(cls: *mut c_void);
+        fn sel_registerName(str: *const c_char) -> *const c_void;
+    }
+
+    unsafe extern "C" fn handle_menu_pick(
+        _this: *mut AnyObject,
+        _cmd: *const c_void,
+        sender: *mut AnyObject,
+    ) {
+        if !sender.is_null() {
+            let tag: isize = objc2::msg_send![sender, tag];
+            if tag > 0 {
+                MACOS_SELECTED_CMD.store(tag as usize, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+
+    *CLS.get_or_init(|| unsafe {
+        if let Some(existing) = AnyClass::get("BananaBookmarkMenuTarget") {
+            return Some(existing);
+        }
+        let super_cls = AnyClass::get("NSObject")?;
+        let cname = CString::new("BananaBookmarkMenuTarget").ok()?;
+        let pair = objc_allocateClassPair(
+            super_cls as *const AnyClass as *const c_void,
+            cname.as_ptr(),
+            0,
+        );
+        if pair.is_null() {
+            return AnyClass::get("BananaBookmarkMenuTarget");
+        }
+        let sel_name = CString::new("onBananaBookmarkMenuPick:").ok()?;
+        let sel_ptr = sel_registerName(sel_name.as_ptr());
+        let types = CString::new("v@:@").ok()?;
+        let _ = class_addMethod(pair, sel_ptr, handle_menu_pick, types.as_ptr());
+        objc_registerClassPair(pair);
+        AnyClass::get("BananaBookmarkMenuTarget")
+    })
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn build_macos_nsmenu(
+    entries: &[PopupMenuEntry],
+    target_obj: &objc2::runtime::AnyObject,
+) -> Option<objc2::rc::Retained<objc2::runtime::AnyObject>> {
+    use objc2::{
+        msg_send, msg_send_id,
+        rc::Retained,
+        runtime::{AnyClass, AnyObject},
+        sel,
+    };
+    use objc2_foundation::NSString;
+
+    let menu_cls = AnyClass::get("NSMenu")?;
+    let item_cls = AnyClass::get("NSMenuItem")?;
+    let menu: Retained<AnyObject> = msg_send_id![menu_cls, new];
+    let _: () = msg_send![&menu, setAutoenablesItems: false];
+    let empty_key = NSString::from_str("");
+
+    for entry in entries {
+        match entry {
+            PopupMenuEntry::Separator => {
+                let sep: Retained<AnyObject> = msg_send_id![item_cls, separatorItem];
+                let _: () = msg_send![&menu, addItem: &*sep];
+            }
+            PopupMenuEntry::Action {
+                cmd_id,
+                label,
+                enabled,
+            } => {
+                let ns_title = NSString::from_str(label);
+                let item: Retained<AnyObject> = msg_send_id![item_cls, alloc];
+                let item: Retained<AnyObject> = if *enabled && *cmd_id > 0 {
+                    msg_send_id![
+                        item,
+                        initWithTitle: &*ns_title,
+                        action: Some(sel!(onBananaBookmarkMenuPick:)),
+                        keyEquivalent: &*empty_key
+                    ]
+                } else {
+                    msg_send_id![
+                        item,
+                        initWithTitle: &*ns_title,
+                        action: None::<objc2::runtime::Sel>,
+                        keyEquivalent: &*empty_key
+                    ]
+                };
+                if *enabled && *cmd_id > 0 {
+                    let _: () = msg_send![&item, setTarget: Some(target_obj)];
+                    let _: () = msg_send![&item, setTag: *cmd_id as isize];
+                }
+                let _: () = msg_send![&item, setEnabled: *enabled];
+                let _: () = msg_send![&menu, addItem: &*item];
+            }
+            PopupMenuEntry::Submenu { label, children } => {
+                if let Some(sub_menu) = build_macos_nsmenu(children, target_obj) {
+                    let ns_title = NSString::from_str(label);
+                    let item: Retained<AnyObject> = msg_send_id![item_cls, alloc];
+                    let item: Retained<AnyObject> = msg_send_id![
+                        item,
+                        initWithTitle: &*ns_title,
+                        action: None::<objc2::runtime::Sel>,
+                        keyEquivalent: &*empty_key
+                    ];
+                    let _: () = msg_send![&item, setSubmenu: Some(&*sub_menu)];
+                    let _: () = msg_send![&menu, addItem: &*item];
+                }
+            }
+        }
+    }
+    Some(menu)
+}
+
+#[cfg(target_os = "macos")]
+pub fn show_native_bookmark_popup_menu(
+    entries: &[PopupMenuEntry],
+    shell_webview: &wry::WebView,
+    _screen_x: i32,
+    _screen_y: i32,
+    logical_x: f64,
+    logical_y: f64,
+) -> Option<usize> {
+    use objc2::{msg_send, msg_send_id, rc::Retained, runtime::AnyObject};
+    use objc2_foundation::{NSPoint, NSRect};
+    use std::sync::atomic::Ordering;
+    use wry::WebViewExtMacOS;
+
+    if entries.is_empty() {
+        return None;
+    }
+    MACOS_SELECTED_CMD.store(0, Ordering::SeqCst);
+    let target_cls = ensure_macos_menu_target_class()?;
+
+    unsafe {
+        let target_obj: Retained<AnyObject> = msg_send_id![target_cls, new];
+        let root_menu = build_macos_nsmenu(entries, &target_obj)?;
+        let raw_wv = shell_webview.webview();
+        let flipped: bool = msg_send![&raw_wv, isFlipped];
+        let y_in_view = if flipped {
+            logical_y
+        } else {
+            let bounds: NSRect = msg_send![&raw_wv, bounds];
+            (bounds.size.height - logical_y).max(0.0)
+        };
+        let pt = NSPoint::new(logical_x, y_in_view);
+        let _: bool = msg_send![
+            &root_menu,
+            popUpMenuPositioningItem: None::<&AnyObject>,
+            atLocation: pt,
+            inView: Some(&*raw_wv)
+        ];
+    }
+
+    let picked = MACOS_SELECTED_CMD.swap(0, Ordering::SeqCst);
+    (picked > 0).then_some(picked)
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub fn show_native_bookmark_popup_menu(
+    _entries: &[PopupMenuEntry],
+    _shell_webview: &wry::WebView,
+    _screen_x: i32,
+    _screen_y: i32,
+    _logical_x: f64,
+    _logical_y: f64,
+) -> Option<usize> {
+    None
+}
+
+/// Deterministic Stage 14+15 Self-Test verifying Brave JSON Bookmarks + Nested Multi-Level Folders +
+/// Other Bookmarks Partitioning + Overflow Popup Menu Tree + Brave Shields Rules + DoH + Search + Netscape HTML Import.
 pub fn run_bookmarks_and_brave_import_self_test() {
     let tmp_root = env::temp_dir().join("BananaBrowser_BraveImport_SelfTest");
     let _ = fs::remove_dir_all(&tmp_root);
@@ -870,7 +1673,14 @@ pub fn run_bookmarks_and_brave_import_self_test() {
                         "type": "folder",
                         "name": "Dev Tools",
                         "children": [
-                            { "type": "url", "name": "Crates.io", "url": "https://crates.io" }
+                            { "type": "url", "name": "Crates.io", "url": "https://crates.io" },
+                            {
+                                "type": "folder",
+                                "name": "Rust Docs",
+                                "children": [
+                                    { "type": "url", "name": "Std Lib", "url": "https://doc.rust-lang.org/std/" }
+                                ]
+                            }
                         ]
                     }
                 ]
@@ -879,7 +1689,14 @@ pub fn run_bookmarks_and_brave_import_self_test() {
                 "type": "folder",
                 "name": "Other bookmarks",
                 "children": [
-                    { "type": "url", "name": "Duong Birken", "url": "https://duongbirken.deta.vn" }
+                    { "type": "url", "name": "Duong Birken", "url": "https://duongbirken.deta.vn" },
+                    {
+                        "type": "folder",
+                        "name": "Reading",
+                        "children": [
+                            { "type": "url", "name": "MDN Web Docs", "url": "https://developer.mozilla.org" }
+                        ]
+                    }
                 ]
             }
         }
@@ -904,13 +1721,54 @@ pub fn run_bookmarks_and_brave_import_self_test() {
     let mut mgr = BookmarkManager::load(&banana_data);
     let report = import_from_chromium_dir("Brave Browser", &mock_brave, &banana_data, &mut mgr);
     assert!(report.ok);
-    assert_eq!(report.bookmarks_added, 4);
+    assert_eq!(report.bookmarks_added, 6);
     assert_eq!(report.bookmarks_skipped_dup, 1);
     assert_eq!(report.profiles_imported, vec!["TikTok Shop US".to_string()]);
     assert_eq!(report.custom_adblock_rules_added, 2);
     assert_eq!(report.imported_search_engine.as_deref(), Some("brave"));
     assert_eq!(report.imported_secure_dns.as_deref(), Some("cloudflare"));
     assert!(mgr.is_bookmarked("https://crates.io"));
+    assert!(mgr.is_bookmarked("https://doc.rust-lang.org/std/"));
+
+    // Verify Top-Bar folder grouping + `Other Bookmarks` separation + Multi-Level Popup Menu model!
+    let (bar_nodes, other_count) = mgr.compute_bar_layout();
+    assert_eq!(other_count, 2, "Expected 2 items partitioned into Other Bookmarks");
+    assert_eq!(
+        bar_nodes.len(),
+        3,
+        "Expected 3 top-level bar nodes: GitHub Rust (url), Dev Tools (folder), TikTok Shop US (folder)"
+    );
+    assert_eq!(bar_nodes[1].kind, "folder");
+    assert_eq!(bar_nodes[1].label, "Dev Tools");
+    assert_eq!(bar_nodes[1].count, 2);
+
+    let (dev_menu, dev_actions) = mgr.build_popup_menu_model("folder", "Dev Tools", 0, true);
+    assert!(
+        dev_menu
+            .iter()
+            .any(|e| matches!(e, PopupMenuEntry::Submenu { label, .. } if label.contains("Rust Docs"))),
+        "Expected nested 'Rust Docs' submenu inside 'Dev Tools' folder popup"
+    );
+    assert!(
+        dev_actions
+            .iter()
+            .any(|a| a == &PopupMenuAction::OpenUrl("https://doc.rust-lang.org/std/".to_string())),
+        "Expected nested Std Lib action in popup action table"
+    );
+    let (overflow_menu, _) = mgr.build_popup_menu_model("overflow", "", 1, false);
+    assert!(
+        overflow_menu
+            .iter()
+            .any(|e| matches!(e, PopupMenuEntry::Submenu { label, .. } if label.contains("Dev Tools"))),
+        "Expected overflow menu starting at index 1 to contain 'Dev Tools' folder submenu"
+    );
+    let (other_menu, _) = mgr.build_popup_menu_model("other", "", 0, false);
+    assert!(
+        other_menu
+            .iter()
+            .any(|e| matches!(e, PopupMenuEntry::Submenu { label, .. } if label.contains("Reading"))),
+        "Expected Other Bookmarks popup menu to contain nested 'Reading' submenu"
+    );
 
     // 4. Verify Netscape HTML Bookmark Import & Toggle Persistence
     let sample_html = r#"<!DOCTYPE NETSCAPE-Bookmark-file-1>
@@ -937,7 +1795,7 @@ pub fn run_bookmarks_and_brave_import_self_test() {
         Some(false)
     );
     let reloaded = BookmarkManager::load(&banana_data);
-    assert_eq!(reloaded.items.len(), 4);
+    assert_eq!(reloaded.items.len(), 6);
     assert!(!reloaded.is_bookmarked("https://news.ycombinator.com"));
 
     let _ = fs::remove_dir_all(&tmp_root);

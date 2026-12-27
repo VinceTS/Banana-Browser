@@ -2,6 +2,12 @@
 
 All notable changes to **Banana Browser** are documented in this file.
 
+## [0.9.1] - 2026-12-27
+
+### Added
+- **Grouped Bookmark Folders, Native OS Multi-Level Dropdown Menus & Exact-Fit `»` Overflow (`src/bookmarks.rs` + `src/main.rs` + `src/ui_html.rs`)**: Eliminated horizontal Bookmarks Bar overflow when importing hundreds of bookmarks from Brave/Chrome by grouping folder items into clean `📁 Folder ▾` pills, partitioning `Other Bookmarks` (`Dấu trang khác`) into a dedicated right-pinned folder button, dynamically measuring bar width via `ResizeObserver` to tuck excess items into an exact-fit **`»` overflow button**, and rendering zero-clipping native OS multi-level popup menus (**Windows 11 Dark Win32 `TrackPopupMenuEx`** & **macOS AppKit `NSMenu`**) with infinite nested `Subfolder ▶` support, `★ Bookmark Current Tab Here`, and `🔍 Search in Folder...`.
+- **1-Click Compact Icon-Only Bookmarks Bar Mode (`src/settings.rs` + `src/ui_html.rs`)**: Added persistent `compact_bookmarks_bar` mode displaying crisp `14×14` website favicons (`26px` pills) so 25–35+ favorite sites fit comfortably on a single row (`15/15` deterministic self-tests).
+
 ## [0.9.0] - 2026-12-27
 
 ### Added

@@ -1,6 +1,6 @@
 [package]
 name = "banana-browser"
-version = "0.9.0"
+version = "0.9.1"
 edition = "2021"
 description = "Banana Browser - Ultra-lightweight Rust Multi-Container, Adblock & 4-Thread Media Downloader Browser (Windows & macOS)"
 authors = ["Duong Birken"]
@@ -24,6 +24,7 @@ windows = { version = "0.58", features = [
     "Win32_System_ProcessStatus",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
@@ -31,7 +32,7 @@ windows = { version = "0.58", features = [
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 objc2 = { version = "0.5", features = ["exception"] }
-objc2-foundation = { version = "0.2", features = ["NSString", "NSError", "NSObject"] }
+objc2-foundation = { version = "0.2", features = ["NSString", "NSError", "NSObject", "NSGeometry"] }
 block2 = "0.5"
 
 [profile.release]
