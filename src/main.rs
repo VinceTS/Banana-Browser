@@ -4,6 +4,7 @@ mod containers;
 mod downloader;
 mod installer;
 mod memory;
+mod proxy;
 mod settings;
 mod shield;
 mod ui_html;
@@ -21,6 +22,11 @@ use installer::{
 };
 use memory::{
     register_extra_tracked_pids, sample_memory_telemetry, trim_all_browser_memory, MemoryTelemetry,
+};
+#[cfg(target_os = "macos")]
+use proxy::attach_macos_wkwebview_proxy;
+use proxy::{
+    run_proxy_engine_self_test, test_proxy_connectivity, ProxyRelayManager, ProxyTestOutcome,
 };
 use serde::{Deserialize, Serialize};
 use settings::AppSettings;
@@ -53,8 +59,26 @@ use url::Url;
 #[cfg(target_os = "macos")]
 use wry::WebViewBuilderExtDarwin;
 #[cfg(target_os = "windows")]
-use wry::WebViewExtWindows;
+use wry::{WebViewBuilderExtWindows, WebViewExtWindows};
 use wry::{PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
+
+#[cfg(target_os = "windows")]
+const BASE_WEBVIEW2_ARGS: &str = concat!(
+    "--disable-features=CalculateNativeWinOcclusion,msWebOOUI,msPdfOOUI,msSmartScreenProtection,TranslateUI ",
+    "--autoplay-policy=no-user-gesture-required ",
+    "--enable-features=PlatformHEVCDecoderSupport ",
+    "--enable-gpu-rasterization --enable-zero-copy ",
+    "--renderer-process-limit=6 ",
+    "--disable-background-networking ",
+    "--disable-client-side-phishing-detection ",
+    "--disable-component-update ",
+    "--disable-default-apps ",
+    "--disable-domain-reliability ",
+    "--disable-sync ",
+    "--metrics-recording-only ",
+    "--no-default-browser-check ",
+    "--no-first-run"
+);
 
 const TOP_BAR_HEIGHT: f64 = 82.0;
 const DECK_OPEN_HEIGHT: f64 = 308.0;
@@ -74,6 +98,7 @@ enum AppEvent {
     MediaSniffedFromNetwork { tab_id: u64, url: String, is_media_ctx: bool },
     DownloaderStateUpdated,
     YtDlpInstallFinished(Result<(), String>),
+    ProxyTestCompleted(ProxyTestOutcome),
     NativeDownloadCompleted {
         filename: String,
         save_path: Option<PathBuf>,
@@ -91,13 +116,22 @@ enum ShellCommand {
     #[serde(rename = "new_tab_in_container")]
     NewTabInContainer { container_id: String },
     #[serde(rename = "create_container")]
-    CreateContainer { name: String, color: String },
+    CreateContainer {
+        name: String,
+        color: String,
+        #[serde(default)]
+        proxy: String,
+    },
     #[serde(rename = "update_container")]
     UpdateContainer {
         id: String,
         name: String,
         color: String,
+        #[serde(default)]
+        proxy: String,
     },
+    #[serde(rename = "test_proxy")]
+    TestProxy { proxy: String },
     #[serde(rename = "delete_container")]
     DeleteContainer { id: String },
     #[serde(rename = "clear_container_data")]
@@ -241,6 +275,7 @@ struct BrowserApp {
     data_dir: PathBuf,
     settings: AppSettings,
     containers: ContainerManager,
+    proxy_relays: ProxyRelayManager,
     shield: Rc<ShieldEngine>,
     downloader: std::sync::Arc<MediaDownloadManager>,
     tabs: Vec<TabEntry>,
@@ -266,6 +301,12 @@ impl BrowserApp {
         is_msix_store: bool,
     ) -> Self {
         let containers = ContainerManager::new(data_dir.clone());
+        let proxy_relays = ProxyRelayManager::new();
+        for prof in &containers.profiles {
+            if !prof.proxy_url.is_empty() {
+                let _ = proxy_relays.sync_profile_proxy(&prof.id, &prof.proxy_url);
+            }
+        }
         let downloader = MediaDownloadManager::new(data_dir.clone());
         let mut settings = settings;
         if !containers
@@ -284,6 +325,7 @@ impl BrowserApp {
             data_dir,
             settings,
             containers,
+            proxy_relays,
             shield,
             downloader,
             tabs: Vec::new(),
@@ -405,6 +447,24 @@ impl BrowserApp {
         target_url: &str,
     ) -> Option<WebView> {
         let profile = self.containers.get_profile(container_id);
+        let relay_port = if !profile.proxy_url.is_empty() {
+            match self
+                .proxy_relays
+                .sync_profile_proxy(container_id, &profile.proxy_url)
+            {
+                Ok(p) => p,
+                Err(err) => {
+                    self.show_toast(&err);
+                    None
+                }
+            }
+        } else {
+            self.proxy_relays
+                .sync_profile_proxy(container_id, "")
+                .ok()
+                .flatten()
+        };
+
         let bounds = self.content_bounds();
         let lang_init = format!(
             "window.__bananaLang = {:?};\n{}",
@@ -424,11 +484,20 @@ impl BrowserApp {
         let cid_owned = container_id.to_string();
 
         #[cfg(target_os = "windows")]
-        let builder = if profile.incognito {
-            WebViewBuilder::new().with_incognito(true)
-        } else {
+        let builder = {
+            let win_args = if let Some(port) = relay_port {
+                format!(
+                    "{BASE_WEBVIEW2_ARGS} --proxy-server=http://127.0.0.1:{port} --proxy-bypass-list=<-loopback> --webrtc-ip-handling-policy=disable_non_proxied_udp"
+                )
+            } else {
+                BASE_WEBVIEW2_ARGS.to_string()
+            };
             let ctx = self.containers.context_mut(container_id);
-            WebViewBuilder::with_web_context(ctx)
+            let mut b = WebViewBuilder::with_web_context(ctx).with_additional_browser_args(win_args);
+            if profile.incognito {
+                b = b.with_incognito(true);
+            }
+            b
         };
 
         #[cfg(target_os = "macos")]
@@ -446,6 +515,16 @@ impl BrowserApp {
             WebViewBuilder::with_web_context(ctx)
         };
 
+        // On macOS, if a per-profile proxy is active, initialize on `about:blank` first so we can
+        // attach `nw_proxy_config` to `WKWebsiteDataStore` BEFORE byte 0 of `target_url` leaves the Mac!
+        let defer_initial_load_for_mac_proxy =
+            cfg!(target_os = "macos") && relay_port.is_some() && target_url != "about:blank";
+        let initial_url = if defer_initial_load_for_mac_proxy {
+            "about:blank"
+        } else {
+            target_url
+        };
+
         let last_dl_target = std::sync::Arc::new(std::sync::Mutex::new(None::<PathBuf>));
         let last_dl_for_start = last_dl_target.clone();
         let last_dl_for_end = last_dl_target;
@@ -459,7 +538,7 @@ impl BrowserApp {
             .with_accept_first_mouse(true)
             .with_back_forward_navigation_gestures(true)
             .with_initialization_script(&lang_init)
-            .with_url(target_url)
+            .with_url(initial_url)
             .with_ipc_handler(move |req| {
                 let _ = proxy_ipc.send_event(AppEvent::TabIpc {
                     tab_id,
@@ -552,7 +631,24 @@ impl BrowserApp {
                     },
                 );
                 #[cfg(target_os = "macos")]
-                sync_macos_webkit_shield(&wv, &self.shield);
+                {
+                    if let Some(port) = relay_port {
+                        if !attach_macos_wkwebview_proxy(&wv, port) {
+                            let warn = if self.is_en() {
+                                "⚠️ Per-profile proxy on macOS requires macOS 14 Sonoma or newer."
+                            } else {
+                                "⚠️ Tính năng gắn Proxy từng Hồ sơ trên Mac yêu cầu macOS 14 Sonoma trở lên."
+                            };
+                            self.show_toast(warn);
+                        }
+                    }
+                    sync_macos_webkit_shield(&wv, &self.shield);
+                    if defer_initial_load_for_mac_proxy {
+                        let _ = wv.load_url(target_url);
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = defer_initial_load_for_mac_proxy;
                 Some(wv)
             }
             Err(err) => {
@@ -1009,20 +1105,30 @@ impl BrowserApp {
                 };
                 self.show_toast(&msg);
             }
-            ShellCommand::CreateContainer { name, color } => {
-                match self.containers.create_profile(&name, &color) {
+            ShellCommand::CreateContainer { name, color, proxy } => {
+                match self.containers.create_profile(&name, &color, &proxy) {
                     Ok(created) => {
+                        if !created.proxy_url.is_empty() {
+                            let _ = self
+                                .proxy_relays
+                                .sync_profile_proxy(&created.id, &created.proxy_url);
+                        }
                         self.settings.default_container_id = created.id.clone();
                         self.settings.save(&self.data_dir);
                         self.push_state_to_shell();
+                        let proxy_note = if created.proxy_badge.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" [{}]", created.proxy_badge)
+                        };
                         let msg = if self.is_en() {
                             format!(
-                                "Created isolated profile '{}' — click its card to open a tab.",
+                                "Created isolated profile '{}'{proxy_note} — click its card to open a tab.",
                                 created.name_en
                             )
                         } else {
                             format!(
-                                "Đã tạo Hồ sơ cô lập '{}' — bấm vào thẻ để mở Tab mới.",
+                                "Đã tạo Hồ sơ cô lập '{}'{proxy_note} — bấm vào thẻ để mở Tab mới.",
                                 created.name_vi
                             )
                         };
@@ -1031,19 +1137,89 @@ impl BrowserApp {
                     Err(err) => self.show_toast(&err),
                 }
             }
-            ShellCommand::UpdateContainer { id, name, color } => {
-                match self.containers.update_profile(&id, &name, &color) {
+            ShellCommand::UpdateContainer {
+                id,
+                name,
+                color,
+                proxy,
+            } => {
+                let prev_proxy = self
+                    .containers
+                    .get_profile(&id)
+                    .proxy_url;
+                let had_relay = self
+                    .proxy_relays
+                    .sync_profile_proxy(&id, &prev_proxy)
+                    .ok()
+                    .flatten()
+                    .is_some();
+
+                match self.containers.update_profile(&id, &name, &color, &proxy) {
                     Ok(updated) => {
+                        let proxy_changed = prev_proxy.trim() != updated.proxy_url.trim();
+                        let _ = self
+                            .proxy_relays
+                            .sync_profile_proxy(&id, &updated.proxy_url);
+
+                        // If proxy changed, refresh live WebViews in this profile so the new proxy
+                        // (or newly enabled WebView2 `--proxy-server` environment) applies immediately while preserving cookies!
+                        if proxy_changed {
+                            if !had_relay && !updated.proxy_url.is_empty() {
+                                for tab in &mut self.tabs {
+                                    if tab.container_id == id && tab.webview.is_some() {
+                                        tab.webview = None;
+                                        if tab.id != self.active_tab_id && tab.url != "banana://newtab" {
+                                            tab.hibernated = true;
+                                        }
+                                    }
+                                }
+                                self.containers.drop_live_context_keep_cookies(&id);
+                                if let Some(act_idx) =
+                                    self.tabs.iter().position(|t| t.id == self.active_tab_id && t.container_id == id)
+                                {
+                                    self.wake_tab_by_index(act_idx);
+                                }
+                                self.relayout();
+                            } else {
+                                for tab in &self.tabs {
+                                    if tab.container_id == id {
+                                        if let Some(ref wv) = tab.webview {
+                                            let _ = wv.evaluate_script("location.reload();");
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         self.push_state_to_shell();
                         let msg = if self.is_en() {
-                            format!("Updated profile '{}'", updated.name_en)
+                            if updated.proxy_badge.is_empty() {
+                                format!("Updated profile '{}' (Direct Connection)", updated.name_en)
+                            } else {
+                                format!("Updated profile '{}' · Proxy: {}", updated.name_en, updated.proxy_badge)
+                            }
+                        } else if updated.proxy_badge.is_empty() {
+                            format!("Đã cập nhật Hồ sơ '{}' (Mạng trực tiếp)", updated.name_vi)
                         } else {
-                            format!("Đã cập nhật Hồ sơ '{}'", updated.name_vi)
+                            format!("Đã cập nhật Hồ sơ '{}' · Proxy: {}", updated.name_vi, updated.proxy_badge)
                         };
                         self.show_toast(&msg);
                     }
                     Err(err) => self.show_toast(&err),
                 }
+            }
+            ShellCommand::TestProxy { proxy } => {
+                let proxy_trimmed = proxy.trim().to_string();
+                self.show_toast(if self.is_en() {
+                    "🌐 Testing proxy handshake, authentication & exit IP..."
+                } else {
+                    "🌐 Đang kiểm tra kết nối Proxy, xác thực mật khẩu & địa chỉ IP ra..."
+                });
+                let proxy_ev = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let outcome = test_proxy_connectivity(&proxy_trimmed);
+                    let _ = proxy_ev.send_event(AppEvent::ProxyTestCompleted(outcome));
+                });
             }
             ShellCommand::DeleteContainer { id } => {
                 if id == "personal" || id == "private" {
@@ -1089,6 +1265,7 @@ impl BrowserApp {
 
                 match self.containers.delete_profile(&id) {
                     Ok(removed_name) => {
+                        self.proxy_relays.remove_profile(&id);
                         let _ = trim_all_browser_memory(self.eco_qos_enabled);
                         self.relayout();
                         self.push_state_to_shell();
@@ -2038,9 +2215,12 @@ fn run_headless_self_test() -> i32 {
 
     let tmp_profiles_dir = env::temp_dir().join("BananaBrowser_ProfileCrud_SelfTest");
     verify_profile_crud_in_temp(&tmp_profiles_dir);
-    println!("[10/10] Multi-Account Profile CRUD -> Create, Edit, Persist, Lock Guard & Delete verified=true");
+    println!("[10/11] Multi-Account Profile CRUD -> Create, Edit, Persist, Lock Guard & Delete verified=true");
 
-    println!("=== ALL 10 SELF-TESTS PASSED ===");
+    run_proxy_engine_self_test();
+    println!("[11/11] Per-Profile Proxy Engine -> HTTP/SOCKS5 Parser, RFC 1929 User/Pass Auth & Loopback CONNECT Tunnel verified=true");
+
+    println!("=== ALL 11 SELF-TESTS PASSED ===");
     0
 }
 
@@ -2114,26 +2294,6 @@ fn main() {
         }
     }
 
-    // Global WebView2 Low-RAM, Zero-Telemetry, Hardware-Video-Decode & Sleep-Safe Flags
-    env::set_var(
-        "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-        concat!(
-            "--disable-features=CalculateNativeWinOcclusion,msWebOOUI,msPdfOOUI,TranslateUI ",
-            "--enable-features=PlatformHEVCDecoderSupport ",
-            "--enable-gpu-rasterization --enable-zero-copy ",
-            "--renderer-process-limit=6 ",
-            "--disable-background-networking ",
-            "--disable-client-side-phishing-detection ",
-            "--disable-component-update ",
-            "--disable-default-apps ",
-            "--disable-domain-reliability ",
-            "--disable-sync ",
-            "--metrics-recording-only ",
-            "--no-default-browser-check ",
-            "--no-first-run"
-        ),
-    );
-
     // Boot-time Two-Phase Update Garbage Collection in background thread (standalone only)
     if !is_msix_store {
         std::thread::spawn(cleanup_old_update_files);
@@ -2188,7 +2348,10 @@ fn main() {
     };
 
     let proxy_shell = proxy.clone();
-    let shell_webview = WebViewBuilder::with_web_context(&mut shell_ctx)
+    let shell_builder = WebViewBuilder::with_web_context(&mut shell_ctx);
+    #[cfg(target_os = "windows")]
+    let shell_builder = shell_builder.with_additional_browser_args(BASE_WEBVIEW2_ARGS);
+    let shell_webview = shell_builder
         .with_bounds(Rect {
             position: LogicalPosition::new(0.0, 0.0).into(),
             size: LogicalSize::new(init_w, init_h).into(),
@@ -2403,6 +2566,20 @@ fn main() {
                             app.show_toast(&err);
                         }
                     }
+                }
+                AppEvent::ProxyTestCompleted(outcome) => {
+                    let msg = if app.is_en() {
+                        outcome.message_en.clone()
+                    } else {
+                        outcome.message_vi.clone()
+                    };
+                    if let Ok(json) = serde_json::to_string(&outcome) {
+                        let script = format!(
+                            "window.__bananaOnProxyTestResult && window.__bananaOnProxyTestResult({json});"
+                        );
+                        let _ = app.shell_webview.evaluate_script(&script);
+                    }
+                    app.show_toast(&msg);
                 }
                 AppEvent::NativeDownloadCompleted {
                     filename,

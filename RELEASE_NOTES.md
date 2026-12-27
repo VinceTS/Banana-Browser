@@ -1,4 +1,4 @@
-# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.7.0`)
+# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.8.0`)
 
 ![Banana Browser Open-Source Rust Engine](docs/media/banana_brand_banner.png)
 
@@ -6,7 +6,22 @@
 
 ---
 
-## `v0.7.0` *(Latest Release — Official macOS Universal `Apple Silicon + Intel` `.DMG` & Cross-Platform Engine)*
+## `v0.8.0` *(Latest Release — Per-Profile HTTP & SOCKS5 Authenticated Proxy Isolation, WebRTC Leak Guard & 1-Click Exit IP Tester)*
+
+- **Cross-Platform Editions**:
+  - **🍎 `BananaBrowser-macOS-Universal.dmg` *(Recommended for all Macs — Apple Silicon M1/M2/M3/M4 & Intel x86_64)***: Drag-and-drop Retina `Banana Browser.app` disk image powered by Apple's OS-shared `WKWebView` engine (`~3.6 MB` download).
+  - **🍎 `BananaBrowser-macOS-AppleSilicon-arm64.dmg` *(Ultra-Light M1/M2/M3/M4 Native Edition)***: Pure `arm64` native build (`~2.3 MB`) for Apple Silicon MacBooks, Mac mini, and Mac Studio.
+  - **🪟 `BananaBrowser-Setup-x64.exe` (`~3.0 MB` — Recommended for Windows 10/11)**: 1-Click Zero-UAC Windows installer (`< 0.25s`), automatically creates **Desktop** and **Start Menu** shortcuts and registers in *Windows Installed Apps*.
+  - **🪟 `BananaBrowser-Portable-x64.exe` (`~3.0 MB`)**: Zero-install standalone Windows executable.
+- **What's New in `v0.8.0` (🇬🇧 English & 🇻🇳 Tiếng Việt)**:
+  1. **Per-Profile Independent HTTP & SOCKS5 Proxy in One Window (`src/proxy.rs`)**: Assign each Multi-Account Container (`Personal`, `Shop 1`, `Shop 2`, `Work`, or up to 24 custom seller/creator profiles) its own dedicated exit IP—or leave any profile blank for Direct internet—all side-by-side inside a single browser window.
+  2. **Supports All Commercial Proxy Formats (`ip:port:user:pass` & `socks5://`) with Zero Auth Popups**: Paste `ip:port:user:pass`, `socks5:ip:port:user:pass`, `http://user:pass@ip:port`, `socks5://user:pass@ip:port`, or `ip:port` directly into any profile. Banana Browser's pure-Rust local loopback relay (`127.0.0.1`, `0 KB` external crate bloat) handles **HTTP Basic Auth** and **SOCKS5 RFC 1929 Username/Password Auth + remote DNS (`ATYP = 0x03`)** silently without browser login popups, while supporting **live atomic IP hot-swapping** without logging out your cookies.
+  3. **WebRTC UDP IP-Leak Protection & Cross-Platform Windows + macOS 14+ Routing**: Isolates per-container WebView2 instances on Windows with `--webrtc-ip-handling-policy=disable_non_proxied_udp` (eliminating global env-var collisions and real-IP WebRTC UDP leaks), and dynamically attaches `Network.framework` `nw_proxy_config_create_http_connect` to `WKWebsiteDataStore` on macOS 14+ while maintaining macOS 12/13 binary compatibility.
+  4. **1-Click Live Exit IP & Latency Tester + Masked Proxy Badges (`src/ui_html.rs`)**: Click **`Test IP` / `Kiểm tra IP`** inside the Profile Editor to verify your proxy's live exit IP, country code, and round-trip latency (`ms`) before opening tabs. Active proxied profiles and tabs display clean masked `🌐 SOCKS5 · host:port (Auth)` and `IP` badges without ever exposing passwords on screen.
+
+---
+
+## `v0.7.0` *(Official macOS Universal `Apple Silicon + Intel` `.DMG` & Cross-Platform Engine)*
 
 - **Cross-Platform Editions**:
   - **🍎 `BananaBrowser-macOS-Universal.dmg` *(Recommended for all Macs — Apple Silicon M1/M2/M3/M4 & Intel x86_64)***: Drag-and-drop Retina `Banana Browser.app` disk image powered by Apple's OS-shared `WKWebView` engine (`~3.5 MB` download, maximum MacBook battery life).

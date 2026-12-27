@@ -1,3 +1,4 @@
+use crate::proxy::parse_proxy_spec;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -27,6 +28,12 @@ pub struct ContainerProfile {
     /// into a pristine 128-bit UUID cookie store instantaneously when clearing profile data.
     #[serde(default)]
     pub store_nonce: u64,
+    /// Optional per-profile HTTP or SOCKS5 proxy (`host:port:user:pass`, `http://...`, `socks5://...`).
+    #[serde(default)]
+    pub proxy_url: String,
+    /// Masked UI display badge (e.g. `"SOCKS5 · 103.14.22.9:1080 (Auth)"`), never exposing passwords.
+    #[serde(default)]
+    pub proxy_badge: String,
 }
 
 impl ContainerProfile {
@@ -91,6 +98,8 @@ impl ContainerManager {
                 incognito: false,
                 builtin_locked: true,
                 store_nonce: 0,
+                proxy_url: String::new(),
+                proxy_badge: String::new(),
             },
             ContainerProfile {
                 id: "shop1".into(),
@@ -102,6 +111,8 @@ impl ContainerManager {
                 incognito: false,
                 builtin_locked: false,
                 store_nonce: 0,
+                proxy_url: String::new(),
+                proxy_badge: String::new(),
             },
             ContainerProfile {
                 id: "shop2".into(),
@@ -113,6 +124,8 @@ impl ContainerManager {
                 incognito: false,
                 builtin_locked: false,
                 store_nonce: 0,
+                proxy_url: String::new(),
+                proxy_badge: String::new(),
             },
             ContainerProfile {
                 id: "work".into(),
@@ -124,6 +137,8 @@ impl ContainerManager {
                 incognito: false,
                 builtin_locked: false,
                 store_nonce: 0,
+                proxy_url: String::new(),
+                proxy_badge: String::new(),
             },
             ContainerProfile {
                 id: "private".into(),
@@ -135,6 +150,8 @@ impl ContainerManager {
                 incognito: true,
                 builtin_locked: true,
                 store_nonce: 0,
+                proxy_url: String::new(),
+                proxy_badge: String::new(),
             },
         ]
     }
@@ -169,6 +186,13 @@ impl ContainerManager {
             if !p.incognito && p.badge.trim().is_empty() {
                 p.badge = derive_avatar_badge(&p.name_en);
             }
+            p.proxy_badge = match parse_proxy_spec(&p.proxy_url) {
+                Ok(Some(spec)) => spec.display_badge(),
+                _ => {
+                    p.proxy_url.clear();
+                    String::new()
+                }
+            };
         }
 
         // Boot-time Phase-2 Garbage Collection for any previously deleted profile directories
@@ -215,12 +239,22 @@ impl ContainerManager {
             .unwrap_or_else(|| self.profiles[0].clone())
     }
 
-    /// Creates a new hardware-isolated Multi-Account Profile and persists to `profiles.json`.
-    pub fn create_profile(&mut self, raw_name: &str, raw_color: &str) -> Result<ContainerProfile, String> {
+    /// Creates a new hardware-isolated Multi-Account Profile (with optional HTTP/SOCKS5 proxy) and persists to `profiles.json`.
+    pub fn create_profile(
+        &mut self,
+        raw_name: &str,
+        raw_color: &str,
+        raw_proxy: &str,
+    ) -> Result<ContainerProfile, String> {
         let clean_name = sanitize_profile_name(raw_name)?;
         if self.profiles.len() >= 24 {
             return Err("Maximum of 24 isolated profiles reached.".to_string());
         }
+        let parsed_proxy = parse_proxy_spec(raw_proxy)?;
+        let (proxy_url, proxy_badge) = match parsed_proxy {
+            Some(spec) => (raw_proxy.trim().to_string(), spec.display_badge()),
+            None => (String::new(), String::new()),
+        };
         let color = sanitize_hex_color(raw_color);
         let badge = derive_avatar_badge(&clean_name);
 
@@ -245,6 +279,8 @@ impl ContainerManager {
             incognito: false,
             builtin_locked: false,
             store_nonce: 0,
+            proxy_url,
+            proxy_badge,
         };
 
         // Insert right before `private` (so Private Incognito always stays last on the right)
@@ -257,14 +293,21 @@ impl ContainerManager {
         Ok(profile)
     }
 
-    /// Renames and/or recolors an existing profile without touching its isolated cookies or logins.
+    /// Renames, recolors, and/or updates the dedicated HTTP/SOCKS5 proxy of an existing profile
+    /// without touching its isolated cookies or logins.
     pub fn update_profile(
         &mut self,
         id: &str,
         raw_name: &str,
         raw_color: &str,
+        raw_proxy: &str,
     ) -> Result<ContainerProfile, String> {
         let clean_name = sanitize_profile_name(raw_name)?;
+        let parsed_proxy = parse_proxy_spec(raw_proxy)?;
+        let (proxy_url, proxy_badge) = match parsed_proxy {
+            Some(spec) => (raw_proxy.trim().to_string(), spec.display_badge()),
+            None => (String::new(), String::new()),
+        };
         let color = sanitize_hex_color(raw_color);
 
         let Some(p) = self.profiles.iter_mut().find(|p| p.id == id) else {
@@ -278,9 +321,17 @@ impl ContainerManager {
         p.name_vi = clean_name.clone();
         p.color = color;
         p.badge = derive_avatar_badge(&clean_name);
+        p.proxy_url = proxy_url;
+        p.proxy_badge = proxy_badge;
         let updated = p.clone();
         self.save();
         Ok(updated)
+    }
+
+    /// Releases the in-memory `WebContext` handle for `id` WITHOUT wiping its cookie storage directory,
+    /// allowing Windows WebView2 to re-open the profile with updated `--proxy-server` environment flags.
+    pub fn drop_live_context_keep_cookies(&mut self, id: &str) {
+        self.contexts.remove(id);
     }
 
     /// Deletes a user/custom profile (`Shop 1`, `Shop 2`, `Work`, or any custom profile)
@@ -415,20 +466,26 @@ pub fn verify_profile_crud_in_temp(temp_root: &Path) {
     let mut mgr = ContainerManager::new(temp_root.to_path_buf());
     assert_eq!(mgr.profiles.len(), 5);
 
-    // 1. Create custom profile
+    // 1. Create custom profile with authenticated proxy
     let created = mgr
-        .create_profile("Shop Giày Tiểu Đường", "#EC4899")
-        .expect("Should create custom profile");
+        .create_profile("Shop Giày Tiểu Đường", "#EC4899", "103.14.22.9:8080:shop1:secret")
+        .expect("Should create custom profile with proxy");
     assert_eq!(created.badge, "SĐ");
     assert_eq!(created.color, "#EC4899");
+    assert!(created.proxy_badge.contains("103.14.22.9:8080"));
+    assert!(!created.proxy_badge.contains("secret"));
     assert_eq!(mgr.profiles.len(), 6);
 
-    // 2. Edit custom profile
+    // Reject malformed proxy string
+    assert!(mgr.create_profile("Bad Proxy", "#3B82F6", "not_a_valid_proxy").is_err());
+
+    // 2. Edit custom profile & switch to SOCKS5 proxy
     let edited = mgr
-        .update_profile(&created.id, "TikTok Kênh 2", "#06B6D4")
-        .expect("Should update profile name & color");
+        .update_profile(&created.id, "TikTok Kênh 2", "#06B6D4", "socks5://u:p@45.77.1.2:1080")
+        .expect("Should update profile name, color & proxy");
     assert_eq!(edited.badge, "T2");
     assert_eq!(edited.color, "#06B6D4");
+    assert!(edited.proxy_badge.starts_with("SOCKS5"));
 
     // 3. Persistence across reload
     let mut mgr2 = ContainerManager::new(temp_root.to_path_buf());

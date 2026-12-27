@@ -1,0 +1,1125 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
+use url::Url;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProxyScheme {
+    Http,
+    Socks5,
+}
+
+impl ProxyScheme {
+    pub fn label(self) -> &'static str {
+        match self {
+            ProxyScheme::Http => "HTTP",
+            ProxyScheme::Socks5 => "SOCKS5",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedProxySpec {
+    pub scheme: ProxyScheme,
+    pub host: String,
+    pub port: u16,
+    pub auth: Option<(String, String)>,
+}
+
+impl ParsedProxySpec {
+    /// Masked UI badge (e.g. `"SOCKS5 · 103.14.22.9:1080 🔒"`) that never exposes passwords on screen.
+    pub fn display_badge(&self) -> String {
+        let lock = if self.auth.is_some() { " (Auth)" } else { "" };
+        format!("{} · {}:{}{}", self.scheme.label(), self.host, self.port, lock)
+    }
+
+    /// Canonical string persisted in `profiles.json` so round-trip editing preserves all fields cleanly.
+    pub fn to_canonical_string(&self) -> String {
+        let proto = match self.scheme {
+            ProxyScheme::Http => "http",
+            ProxyScheme::Socks5 => "socks5",
+        };
+        if let Some((ref u, ref p)) = self.auth {
+            let u_enc: String = url::form_urlencoded::byte_serialize(u.as_bytes()).collect();
+            let p_enc: String = url::form_urlencoded::byte_serialize(p.as_bytes()).collect();
+            format!("{proto}://{u_enc}:{p_enc}@{}:{}", self.host, self.port)
+        } else {
+            format!("{proto}://{}:{}", self.host, self.port)
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ProxyTestOutcome {
+    pub ok: bool,
+    pub ip: String,
+    pub country: String,
+    pub latency_ms: u64,
+    pub scheme: String,
+    pub message_en: String,
+    pub message_vi: String,
+}
+
+/// Parses all common commercial & developer proxy strings:
+/// - `""` -> `Ok(None)` (Direct connection)
+/// - `http://user:pass@host:port` / `https://user:pass@host:port`
+/// - `socks5://user:pass@host:port` / `socks5h://host:port`
+/// - `host:port:user:pass` (Vietnamese & global proxy provider shorthand, defaults to HTTP)
+/// - `socks5:host:port:user:pass` / `http:host:port:user:pass`
+/// - `user:pass@host:port`
+/// - `host:port`
+pub fn parse_proxy_spec(raw: &str) -> Result<Option<ParsedProxySpec>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+
+    // Case A: Standard URL scheme (`http://`, `https://`, `socks5://`, `socks5h://`, `socks://`)
+    if trimmed.contains("://") {
+        let parsed = Url::parse(trimmed)
+            .map_err(|_| "Invalid proxy URL format (expected http://host:port or socks5://host:port)".to_string())?;
+        let scheme = match parsed.scheme().to_ascii_lowercase().as_str() {
+            "http" | "https" => ProxyScheme::Http,
+            "socks5" | "socks5h" | "socks" => ProxyScheme::Socks5,
+            other => {
+                return Err(format!(
+                    "Unsupported proxy protocol '{other}' (use http:// or socks5://)"
+                ))
+            }
+        };
+        let host = parsed
+            .host_str()
+            .filter(|h| !h.is_empty())
+            .ok_or_else(|| "Proxy host is missing.".to_string())?
+            .to_string();
+        let port = parsed
+            .port()
+            .ok_or_else(|| "Proxy port is missing (e.g. :8080 or :1080).".to_string())?;
+        if port == 0 {
+            return Err("Proxy port must be between 1 and 65535.".to_string());
+        }
+        let user = percent_decode(parsed.username());
+        let pass = parsed.password().map(percent_decode).unwrap_or_default();
+        let auth = if !user.is_empty() || !pass.is_empty() {
+            Some((user, pass))
+        } else {
+            None
+        };
+        return Ok(Some(ParsedProxySpec {
+            scheme,
+            host,
+            port,
+            auth,
+        }));
+    }
+
+    // Case B: `user:pass@host:port` without `://`
+    if trimmed.contains('@') {
+        return parse_proxy_spec(&format!("http://{trimmed}"));
+    }
+
+    // Case C: Colon-separated shorthand (`host:port`, `host:port:user:pass`, or `socks5:host:port:user:pass`)
+    let parts: Vec<&str> = trimmed.split(':').collect();
+    match parts.as_slice() {
+        [host, port_s] => {
+            let port = parse_port(port_s)?;
+            validate_host(host)?;
+            Ok(Some(ParsedProxySpec {
+                scheme: ProxyScheme::Http,
+                host: (*host).to_string(),
+                port,
+                auth: None,
+            }))
+        }
+        [proto_s, host, port_s]
+            if proto_s.eq_ignore_ascii_case("socks5")
+                || proto_s.eq_ignore_ascii_case("socks")
+                || proto_s.eq_ignore_ascii_case("http") =>
+        {
+            let scheme = if proto_s.to_ascii_lowercase().starts_with("socks") {
+                ProxyScheme::Socks5
+            } else {
+                ProxyScheme::Http
+            };
+            let port = parse_port(port_s)?;
+            validate_host(host)?;
+            Ok(Some(ParsedProxySpec {
+                scheme,
+                host: (*host).to_string(),
+                port,
+                auth: None,
+            }))
+        }
+        [host, port_s, user, pass @ ..]
+            if !host.eq_ignore_ascii_case("socks5")
+                && !host.eq_ignore_ascii_case("socks")
+                && !host.eq_ignore_ascii_case("http")
+                && !pass.is_empty() =>
+        {
+            let port = parse_port(port_s)?;
+            validate_host(host)?;
+            let password = pass.join(":");
+            Ok(Some(ParsedProxySpec {
+                scheme: ProxyScheme::Http,
+                host: (*host).to_string(),
+                port,
+                auth: Some(((*user).to_string(), password)),
+            }))
+        }
+        [proto_s, host, port_s, user, pass @ ..]
+            if (proto_s.eq_ignore_ascii_case("socks5")
+                || proto_s.eq_ignore_ascii_case("socks")
+                || proto_s.eq_ignore_ascii_case("http"))
+                && !pass.is_empty() =>
+        {
+            let scheme = if proto_s.to_ascii_lowercase().starts_with("socks") {
+                ProxyScheme::Socks5
+            } else {
+                ProxyScheme::Http
+            };
+            let port = parse_port(port_s)?;
+            validate_host(host)?;
+            let password = pass.join(":");
+            Ok(Some(ParsedProxySpec {
+                scheme,
+                host: (*host).to_string(),
+                port,
+                auth: Some(((*user).to_string(), password)),
+            }))
+        }
+        _ => Err(
+            "Invalid proxy format. Use host:port, host:port:user:pass, http://user:pass@host:port, or socks5://user:pass@host:port"
+                .to_string(),
+        ),
+    }
+}
+
+fn parse_port(s: &str) -> Result<u16, String> {
+    let p = s
+        .trim()
+        .parse::<u16>()
+        .map_err(|_| format!("Invalid proxy port '{s}'"))?;
+    if p == 0 {
+        return Err("Proxy port cannot be 0.".to_string());
+    }
+    Ok(p)
+}
+
+fn validate_host(h: &str) -> Result<(), String> {
+    let t = h.trim();
+    if t.is_empty() || t.contains(char::is_whitespace) || t.contains('/') {
+        return Err(format!("Invalid proxy hostname '{h}'"));
+    }
+    Ok(())
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Pure-Rust Base64 encoder (RFC 4648) for `Proxy-Authorization: Basic` (`0 KB` crate dependency).
+pub fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+struct RelaySlot {
+    local_port: u16,
+    upstream: Arc<RwLock<Option<ParsedProxySpec>>>,
+}
+
+/// Manages zero-popup `127.0.0.1:<port>` loopback HTTP proxy relays per Container ID.
+///
+/// Key advantages:
+/// 1. Transparently handles both **HTTP Basic Auth** and **SOCKS5 RFC 1929 Username/Password Auth**
+///    (which Chromium / WebView2 and WKWebView do NOT support natively without blocking auth popups!).
+/// 2. Live atomic proxy hot-swapping: because the profile's `WebView` connects to `127.0.0.1:<local_port>`,
+///    updating `upstream` inside `RwLock` switches the profile's exit IP **instantly on the next request**
+///    without wiping cookies or restarting the browser!
+#[derive(Default)]
+pub struct ProxyRelayManager {
+    relays: Mutex<HashMap<String, RelaySlot>>,
+}
+
+impl ProxyRelayManager {
+    pub fn new() -> Self {
+        Self {
+            relays: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Ensures a local loopback proxy port is bound on `127.0.0.1` for `profile_id` when `proxy_raw`
+    /// is non-empty, or updates an existing relay slot atomically in memory (even to `None` for direct fallback).
+    /// Returns `Some(local_port)` if a relay is active for this profile, or `None` if direct mode with no active relay.
+    pub fn sync_profile_proxy(&self, profile_id: &str, proxy_raw: &str) -> Result<Option<u16>, String> {
+        let parsed = parse_proxy_spec(proxy_raw)?;
+        let mut map = self
+            .relays
+            .lock()
+            .map_err(|_| "Proxy relay mutex poisoned".to_string())?;
+
+        if let Some(slot) = map.get(profile_id) {
+            if let Ok(mut guard) = slot.upstream.write() {
+                *guard = parsed;
+            }
+            return Ok(Some(slot.local_port));
+        }
+
+        let Some(spec) = parsed else {
+            return Ok(None);
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .map_err(|e| format!("Could not bind local proxy relay on 127.0.0.1: {e}"))?;
+        let local_port = listener
+            .local_addr()
+            .map_err(|e| format!("Could not query local relay port: {e}"))?
+            .port();
+
+        let upstream = Arc::new(RwLock::new(Some(spec)));
+        let upstream_loop = upstream.clone();
+
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let up_ref = upstream_loop.clone();
+                std::thread::spawn(move || {
+                    let current_spec = up_ref.read().ok().and_then(|g| g.clone());
+                    let _ = handle_local_proxy_client(stream, current_spec);
+                });
+            }
+        });
+
+        map.insert(
+            profile_id.to_string(),
+            RelaySlot {
+                local_port,
+                upstream,
+            },
+        );
+        Ok(Some(local_port))
+    }
+
+    pub fn remove_profile(&self, profile_id: &str) {
+        if let Ok(mut map) = self.relays.lock() {
+            if let Some(slot) = map.remove(profile_id) {
+                if let Ok(mut g) = slot.upstream.write() {
+                    *g = None;
+                }
+            }
+        }
+    }
+}
+
+/// Spawns a temporary one-off local relay for `spec` used during 1-Click Proxy Testing & Stage 11 Self-Test.
+pub fn spawn_ephemeral_relay(spec: ParsedProxySpec) -> Result<u16, String> {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("Failed binding test relay: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Failed reading test relay port: {e}"))?
+        .port();
+
+    std::thread::spawn(move || {
+        // Accept up to 6 probe connections then exit cleanly
+        for stream in listener.incoming().take(6).flatten() {
+            let s = spec.clone();
+            std::thread::spawn(move || {
+                let _ = handle_local_proxy_client(stream, Some(s));
+            });
+        }
+    });
+    Ok(port)
+}
+
+fn connect_tcp_timeout(host: &str, port: u16, timeout: Duration) -> io::Result<TcpStream> {
+    let mut addrs = (host, port).to_socket_addrs()?;
+    let mut last_err = None;
+    for addr in &mut addrs {
+        match TcpStream::connect_timeout(&addr, timeout) {
+            Ok(s) => {
+                let _ = s.set_nodelay(true);
+                return Ok(s);
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        io::Error::new(io::ErrorKind::AddrNotAvailable, "Could not resolve host")
+    }))
+}
+
+/// Establishes a raw TCP tunnel to `(target_host, target_port)` through `SOCKS5` (`RFC 1928` + `RFC 1929` Auth),
+/// resolving `target_host` remotely on the SOCKS5 server (`ATYP = 0x03`, zero local DNS leak!).
+fn connect_via_socks5(
+    spec: &ParsedProxySpec,
+    target_host: &str,
+    target_port: u16,
+    timeout: Duration,
+) -> io::Result<TcpStream> {
+    let mut sock = connect_tcp_timeout(&spec.host, spec.port, timeout)?;
+    sock.set_read_timeout(Some(timeout))?;
+    sock.set_write_timeout(Some(timeout))?;
+
+    // 1. Greeting
+    if spec.auth.is_some() {
+        sock.write_all(&[0x05, 0x02, 0x00, 0x02])?;
+    } else {
+        sock.write_all(&[0x05, 0x01, 0x00])?;
+    }
+    let mut method_resp = [0u8; 2];
+    sock.read_exact(&mut method_resp)?;
+    if method_resp[0] != 0x05 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Upstream server is not a valid SOCKS5 proxy",
+        ));
+    }
+
+    match method_resp[1] {
+        0x00 => {} // No auth required
+        0x02 => {
+            // RFC 1929 Username/Password sub-negotiation
+            let Some((ref user, ref pass)) = spec.auth else {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "SOCKS5 proxy requires username & password",
+                ));
+            };
+            let u_bytes = user.as_bytes();
+            let p_bytes = pass.as_bytes();
+            if u_bytes.len() > 255 || p_bytes.len() > 255 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "SOCKS5 credentials exceed 255 bytes",
+                ));
+            }
+            let mut auth_pkt = Vec::with_capacity(3 + u_bytes.len() + p_bytes.len());
+            auth_pkt.push(0x01);
+            auth_pkt.push(u_bytes.len() as u8);
+            auth_pkt.extend_from_slice(u_bytes);
+            auth_pkt.push(p_bytes.len() as u8);
+            auth_pkt.extend_from_slice(p_bytes);
+            sock.write_all(&auth_pkt)?;
+
+            let mut auth_resp = [0u8; 2];
+            sock.read_exact(&mut auth_resp)?;
+            if auth_resp[1] != 0x00 {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "SOCKS5 username or password rejected",
+                ));
+            }
+        }
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "SOCKS5 proxy rejected authentication method",
+            ));
+        }
+    }
+
+    // 2. CONNECT command with Domain Name (`ATYP = 0x03` -> remote DNS resolution)
+    let clean_host = target_host.trim_matches(['[', ']']);
+    let h_bytes = clean_host.as_bytes();
+    if h_bytes.is_empty() || h_bytes.len() > 255 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid target hostname length",
+        ));
+    }
+    let mut req = Vec::with_capacity(7 + h_bytes.len());
+    req.extend_from_slice(&[0x05, 0x01, 0x00, 0x03, h_bytes.len() as u8]);
+    req.extend_from_slice(h_bytes);
+    req.extend_from_slice(&target_port.to_be_bytes());
+    sock.write_all(&req)?;
+
+    let mut hdr = [0u8; 4];
+    sock.read_exact(&mut hdr)?;
+    if hdr[0] != 0x05 || hdr[1] != 0x00 {
+        return Err(io::Error::new(
+            io::ErrorKind::ConnectionRefused,
+            format!("SOCKS5 connect failed (code 0x{:02X})", hdr[1]),
+        ));
+    }
+    // Drain bound address bytes
+    match hdr[3] {
+        0x01 => {
+            let mut rest = [0u8; 4 + 2];
+            sock.read_exact(&mut rest)?;
+        }
+        0x04 => {
+            let mut rest = [0u8; 16 + 2];
+            sock.read_exact(&mut rest)?;
+        }
+        0x03 => {
+            let mut dlen = [0u8; 1];
+            sock.read_exact(&mut dlen)?;
+            let mut rest = vec![0u8; (dlen[0] as usize) + 2];
+            sock.read_exact(&mut rest)?;
+        }
+        _ => {}
+    }
+
+    let _ = sock.set_read_timeout(None);
+    let _ = sock.set_write_timeout(None);
+    Ok(sock)
+}
+
+/// Establishes an HTTP `CONNECT` tunnel through an upstream HTTP Proxy (injecting `Proxy-Authorization: Basic` if configured).
+fn connect_via_http_proxy(
+    spec: &ParsedProxySpec,
+    target_host: &str,
+    target_port: u16,
+    timeout: Duration,
+) -> io::Result<TcpStream> {
+    let mut upstream = connect_tcp_timeout(&spec.host, spec.port, timeout)?;
+    upstream.set_read_timeout(Some(timeout))?;
+    upstream.set_write_timeout(Some(timeout))?;
+
+    let mut req = format!(
+        "CONNECT {target_host}:{target_port} HTTP/1.1\r\nHost: {target_host}:{target_port}\r\nProxy-Connection: keep-alive\r\n"
+    );
+    if let Some((ref u, ref p)) = spec.auth {
+        let b64 = base64_encode(format!("{u}:{p}").as_bytes());
+        req.push_str(&format!("Proxy-Authorization: Basic {b64}\r\n"));
+    }
+    req.push_str("\r\n");
+    upstream.write_all(req.as_bytes())?;
+
+    let (hdr_bytes, leftover) = read_until_double_crlf(&mut upstream, 16_384)?;
+    let hdr_str = String::from_utf8_lossy(&hdr_bytes);
+    let first_line = hdr_str.lines().next().unwrap_or("");
+    let status_code = first_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0);
+
+    if status_code != 200 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("Upstream HTTP proxy returned status {status_code}"),
+        ));
+    }
+
+    let _ = leftover; // HTTP 200 CONNECT responses carry zero body before TLS handshake
+    let _ = upstream.set_read_timeout(None);
+    let _ = upstream.set_write_timeout(None);
+    Ok(upstream)
+}
+
+fn read_until_double_crlf(stream: &mut TcpStream, max_len: usize) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    let mut buf = Vec::with_capacity(1024);
+    let mut tmp = [0u8; 1024];
+    loop {
+        let n = stream.read(&mut tmp)?;
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "Connection closed before HTTP header end",
+            ));
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = find_double_crlf(&buf) {
+            let split_at = pos + 4;
+            let leftover = buf.split_off(split_at);
+            return Ok((buf, leftover));
+        }
+        if buf.len() > max_len {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "HTTP header exceeded max size",
+            ));
+        }
+    }
+}
+
+fn find_double_crlf(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
+fn handle_local_proxy_client(
+    mut client: TcpStream,
+    upstream_spec: Option<ParsedProxySpec>,
+) -> io::Result<()> {
+    let _ = client.set_nodelay(true);
+    client.set_read_timeout(Some(Duration::from_secs(12)))?;
+    let (hdr_bytes, body_prefix) = read_until_double_crlf(&mut client, 32_768)?;
+    let _ = client.set_read_timeout(None);
+
+    let hdr_text = String::from_utf8_lossy(&hdr_bytes);
+    let mut lines = hdr_text.split("\r\n");
+    let req_line = lines.next().unwrap_or("");
+    let mut req_parts = req_line.split_whitespace();
+    let method = req_parts.next().unwrap_or("");
+    let target_uri = req_parts.next().unwrap_or("");
+    let http_ver = req_parts.next().unwrap_or("HTTP/1.1");
+
+    if method.is_empty() || target_uri.is_empty() {
+        return Ok(());
+    }
+
+    let timeout = Duration::from_secs(10);
+
+    // Branch 1: HTTPS / WebSocket `CONNECT host:port HTTP/1.1`
+    if method.eq_ignore_ascii_case("CONNECT") {
+        let (host, port) = split_host_port(target_uri, 443)?;
+        let upstream = match upstream_spec {
+            None => connect_tcp_timeout(&host, port, timeout),
+            Some(ref spec) if spec.scheme == ProxyScheme::Socks5 => {
+                connect_via_socks5(spec, &host, port, timeout)
+            }
+            Some(ref spec) => connect_via_http_proxy(spec, &host, port, timeout),
+        };
+
+        match upstream {
+            Ok(mut remote) => {
+                client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")?;
+                if !body_prefix.is_empty() {
+                    remote.write_all(&body_prefix)?;
+                }
+                pipe_bidirectional(client, remote);
+            }
+            Err(err) => {
+                let msg = format!("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nX-Banana-Proxy-Error: {}\r\n\r\n", sanitize_hdr(&err.to_string()));
+                let _ = client.write_all(msg.as_bytes());
+            }
+        }
+        return Ok(());
+    }
+
+    // Branch 2: Plain HTTP forward request (`GET http://example.com/path HTTP/1.1`)
+    if let Some(ref spec) = upstream_spec {
+        if spec.scheme == ProxyScheme::Http {
+            // Forward straight to upstream HTTP proxy with `Proxy-Authorization` injected
+            let mut remote = connect_tcp_timeout(&spec.host, spec.port, timeout)?;
+            let mut rebuilt = format!("{method} {target_uri} {http_ver}\r\n");
+            for line in lines {
+                if line.is_empty() {
+                    continue;
+                }
+                let lower = line.to_ascii_lowercase();
+                if lower.starts_with("proxy-authorization:") {
+                    continue;
+                }
+                rebuilt.push_str(line);
+                rebuilt.push_str("\r\n");
+            }
+            if let Some((ref u, ref p)) = spec.auth {
+                let b64 = base64_encode(format!("{u}:{p}").as_bytes());
+                rebuilt.push_str(&format!("Proxy-Authorization: Basic {b64}\r\n"));
+            }
+            rebuilt.push_str("\r\n");
+            remote.write_all(rebuilt.as_bytes())?;
+            if !body_prefix.is_empty() {
+                remote.write_all(&body_prefix)?;
+            }
+            pipe_bidirectional(client, remote);
+            return Ok(());
+        }
+    }
+
+    // Plain HTTP request over SOCKS5 OR Direct Fallback: parse absolute URL -> origin-form path
+    let (host, port, origin_path) = parse_plain_http_target(target_uri, &hdr_text)?;
+    let mut remote = match upstream_spec {
+        Some(ref spec) => connect_via_socks5(spec, &host, port, timeout)?,
+        None => connect_tcp_timeout(&host, port, timeout)?,
+    };
+
+    let mut rebuilt = format!("{method} {origin_path} {http_ver}\r\n");
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("proxy-connection:") || lower.starts_with("proxy-authorization:") {
+            continue;
+        }
+        rebuilt.push_str(line);
+        rebuilt.push_str("\r\n");
+    }
+    rebuilt.push_str("Connection: close\r\n\r\n");
+    remote.write_all(rebuilt.as_bytes())?;
+    if !body_prefix.is_empty() {
+        remote.write_all(&body_prefix)?;
+    }
+    pipe_bidirectional(client, remote);
+    Ok(())
+}
+
+fn split_host_port(authority: &str, default_port: u16) -> io::Result<(String, u16)> {
+    if let Some(rest) = authority.strip_prefix('[') {
+        if let Some((ipv6, after)) = rest.split_once(']') {
+            let port = after
+                .strip_prefix(':')
+                .and_then(|p| p.parse::<u16>().ok())
+                .unwrap_or(default_port);
+            return Ok((ipv6.to_string(), port));
+        }
+    }
+    if let Some((h, p_str)) = authority.rsplit_once(':') {
+        if let Ok(p) = p_str.parse::<u16>() {
+            return Ok((h.to_string(), p));
+        }
+    }
+    Ok((authority.to_string(), default_port))
+}
+
+fn parse_plain_http_target(uri: &str, headers: &str) -> io::Result<(String, u16, String)> {
+    if uri.starts_with("http://") || uri.starts_with("https://") {
+        let parsed = Url::parse(uri)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Missing host"))?
+            .to_string();
+        let port = parsed.port_or_known_default().unwrap_or(80);
+        let mut path = parsed.path().to_string();
+        if path.is_empty() {
+            path.push('/');
+        }
+        if let Some(q) = parsed.query() {
+            path.push('?');
+            path.push_str(q);
+        }
+        return Ok((host, port, path));
+    }
+
+    let host_hdr = headers
+        .lines()
+        .find_map(|l| {
+            let lower = l.to_ascii_lowercase();
+            lower
+                .strip_prefix("host:")
+                .map(|_| l[5..].trim().to_string())
+        })
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Missing Host header"))?;
+    let (host, port) = split_host_port(&host_hdr, 80)?;
+    Ok((host, port, uri.to_string()))
+}
+
+fn sanitize_hdr(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+        .take(80)
+        .collect()
+}
+
+fn pipe_bidirectional(mut client: TcpStream, mut remote: TcpStream) {
+    let Ok(mut client_reader) = client.try_clone() else {
+        return;
+    };
+    let Ok(mut remote_writer) = remote.try_clone() else {
+        return;
+    };
+
+    let t = std::thread::spawn(move || {
+        let _ = io::copy(&mut client_reader, &mut remote_writer);
+        let _ = remote_writer.shutdown(Shutdown::Write);
+    });
+
+    let _ = io::copy(&mut remote, &mut client);
+    let _ = client.shutdown(Shutdown::Write);
+    let _ = t.join();
+}
+
+#[derive(Deserialize)]
+struct IpInfoJson {
+    #[serde(default)]
+    ip: String,
+    #[serde(default)]
+    query: String,
+    #[serde(default)]
+    country: String,
+    #[serde(default, rename = "countryCode")]
+    country_code: String,
+}
+
+/// Executes a live 1-Click End-to-End Proxy Verification (`Client -> Local Relay -> HTTP/SOCKS5 Auth -> Exit IP`)
+/// and returns the detected Public Exit IP, Country Code, and Round-Trip Latency (`ms`).
+pub fn test_proxy_connectivity(raw_proxy: &str) -> ProxyTestOutcome {
+    let parsed = match parse_proxy_spec(raw_proxy) {
+        Ok(Some(spec)) => spec,
+        Ok(None) => {
+            return ProxyTestOutcome {
+                ok: false,
+                ip: String::new(),
+                country: String::new(),
+                latency_ms: 0,
+                scheme: String::new(),
+                message_en: "Enter a proxy first (e.g. host:port:user:pass or socks5://host:port)."
+                    .to_string(),
+                message_vi:
+                    "Hãy nhập chuỗi Proxy trước khi kiểm tra (VD: ip:port:user:pass hoặc socks5://ip:port)."
+                        .to_string(),
+            }
+        }
+        Err(err) => {
+            return ProxyTestOutcome {
+                ok: false,
+                ip: String::new(),
+                country: String::new(),
+                latency_ms: 0,
+                scheme: String::new(),
+                message_en: err.clone(),
+                message_vi: err,
+            }
+        }
+    };
+
+    let scheme_lbl = parsed.scheme.label().to_string();
+    let relay_port = match spawn_ephemeral_relay(parsed.clone()) {
+        Ok(p) => p,
+        Err(err) => {
+            return ProxyTestOutcome {
+                ok: false,
+                ip: String::new(),
+                country: String::new(),
+                latency_ms: 0,
+                scheme: scheme_lbl,
+                message_en: err.clone(),
+                message_vi: err,
+            }
+        }
+    };
+
+    let started = Instant::now();
+    let proxy_arg = format!("http://127.0.0.1:{relay_port}");
+
+    // Try system `curl` / `curl.exe` over HTTPS first (`ipinfo.io/json`), falling back to raw HTTP probe
+    let curl_bin = if cfg!(target_os = "windows") {
+        "curl.exe"
+    } else {
+        "/usr/bin/curl"
+    };
+
+    let mut cmd = Command::new(curl_bin);
+    cmd.args([
+        "-fsSL",
+        "--max-time",
+        "7",
+        "-x",
+        &proxy_arg,
+        "https://ipinfo.io/json",
+    ]);
+    cmd.stdin(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+
+    if let Ok(out) = cmd.output() {
+        if out.status.success() {
+            if let Ok(info) = serde_json::from_slice::<IpInfoJson>(&out.stdout) {
+                let ip = if !info.ip.is_empty() {
+                    info.ip
+                } else {
+                    info.query
+                };
+                let cc = if !info.country.is_empty() {
+                    info.country
+                } else {
+                    info.country_code
+                };
+                if !ip.is_empty() {
+                    let ms = started.elapsed().as_millis() as u64;
+                    let cc_suffix = if cc.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({cc})")
+                    };
+                    return ProxyTestOutcome {
+                        ok: true,
+                        ip: ip.clone(),
+                        country: cc,
+                        latency_ms: ms,
+                        scheme: scheme_lbl.clone(),
+                        message_en: format!(
+                            "✅ {scheme_lbl} Proxy OK · Exit IP: {ip}{cc_suffix} · {ms} ms"
+                        ),
+                        message_vi: format!(
+                            "✅ {scheme_lbl} Proxy hoạt động tốt · IP ra: {ip}{cc_suffix} · {ms} ms"
+                        ),
+                    };
+                }
+            }
+        }
+    }
+
+    // Fallback: Direct raw HTTP probe through our local relay to `http://ip-api.com/json/?fields=query,countryCode`
+    if let Ok(mut s) = connect_tcp_timeout("127.0.0.1", relay_port, Duration::from_secs(6)) {
+        let _ = s.set_read_timeout(Some(Duration::from_secs(6)));
+        let _ = s.set_write_timeout(Some(Duration::from_secs(6)));
+        let req = "GET http://ip-api.com/json/?fields=query,countryCode HTTP/1.1\r\nHost: ip-api.com\r\nConnection: close\r\n\r\n";
+        if s.write_all(req.as_bytes()).is_ok() {
+            let mut resp = Vec::new();
+            let _ = s.read_to_end(&mut resp);
+            if let Some(pos) = find_double_crlf(&resp) {
+                let body = &resp[pos + 4..];
+                if let Ok(info) = serde_json::from_slice::<IpInfoJson>(body) {
+                    let ip = if !info.query.is_empty() {
+                        info.query
+                    } else {
+                        info.ip
+                    };
+                    let cc = if !info.country_code.is_empty() {
+                        info.country_code
+                    } else {
+                        info.country
+                    };
+                    if !ip.is_empty() {
+                        let ms = started.elapsed().as_millis() as u64;
+                        let cc_suffix = if cc.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({cc})")
+                        };
+                        return ProxyTestOutcome {
+                            ok: true,
+                            ip: ip.clone(),
+                            country: cc,
+                            latency_ms: ms,
+                            scheme: scheme_lbl.clone(),
+                            message_en: format!(
+                                "✅ {scheme_lbl} Proxy OK · Exit IP: {ip}{cc_suffix} · {ms} ms"
+                            ),
+                            message_vi: format!(
+                                "✅ {scheme_lbl} Proxy hoạt động tốt · IP ra: {ip}{cc_suffix} · {ms} ms"
+                            ),
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    ProxyTestOutcome {
+        ok: false,
+        ip: String::new(),
+        country: String::new(),
+        latency_ms: started.elapsed().as_millis() as u64,
+        scheme: scheme_lbl.clone(),
+        message_en: format!(
+            "❌ {scheme_lbl} Proxy connection or authentication failed ({}:{}).",
+            parsed.host, parsed.port
+        ),
+        message_vi: format!(
+            "❌ Không thể kết nối hoặc sai mật khẩu {scheme_lbl} Proxy ({}:{}).",
+            parsed.host, parsed.port
+        ),
+    }
+}
+
+/// Attaches a local loopback HTTP proxy (`127.0.0.1:<local_port>`) onto a live macOS 14+ `WKWebView`'s
+/// `WKWebsiteDataStore` dynamically via `libc::dlsym` (`Network.framework` `nw_proxy_config_create_http_connect`)
+/// so older macOS 12/13 systems still launch cleanly with zero static symbol errors!
+#[cfg(target_os = "macos")]
+pub fn attach_macos_wkwebview_proxy(wv: &wry::WebView, local_port: u16) -> bool {
+    use objc2::{
+        msg_send, msg_send_id,
+        rc::Retained,
+        runtime::{AnyClass, AnyObject},
+        sel,
+    };
+    use objc2_foundation::NSString;
+    use std::ffi::{c_char, c_void, CString};
+    use wry::WebViewExtMacOS;
+
+    type FnNwEndpointCreateHost = unsafe extern "C" fn(*const c_char, *const c_char) -> *mut AnyObject;
+    type FnNwProxyCreateHttpConnect =
+        unsafe extern "C" fn(*mut AnyObject, *mut c_void) -> *mut AnyObject;
+
+    unsafe {
+        // Ensure Network.framework is loaded before dlsym lookup
+        let fw_path = CString::new("/System/Library/Frameworks/Network.framework/Network").unwrap();
+        let _ = libc::dlopen(fw_path.as_ptr(), libc::RTLD_LAZY);
+
+        let sym_ep = CString::new("nw_endpoint_create_host").unwrap();
+        let sym_http = CString::new("nw_proxy_config_create_http_connect").unwrap();
+        let ptr_ep = libc::dlsym(libc::RTLD_DEFAULT, sym_ep.as_ptr());
+        let ptr_http = libc::dlsym(libc::RTLD_DEFAULT, sym_http.as_ptr());
+        if ptr_ep.is_null() || ptr_http.is_null() {
+            return false; // macOS < 14
+        }
+
+        let raw_wv = wv.webview();
+        let config: Retained<AnyObject> = msg_send_id![&raw_wv, configuration];
+        let store: Retained<AnyObject> = msg_send_id![&config, websiteDataStore];
+
+        let has_setter: bool = msg_send![&store, respondsToSelector: sel!(setProxyConfigurations:)];
+        if !has_setter {
+            return false;
+        }
+
+        let create_ep: FnNwEndpointCreateHost = std::mem::transmute(ptr_ep);
+        let create_http: FnNwProxyCreateHttpConnect = std::mem::transmute(ptr_http);
+
+        let host_c = CString::new("127.0.0.1").unwrap();
+        let port_c = CString::new(local_port.to_string()).unwrap();
+        let ep = create_ep(host_c.as_ptr(), port_c.as_ptr());
+        if ep.is_null() {
+            return false;
+        }
+        let proxy_cfg = create_http(ep, std::ptr::null_mut());
+        if proxy_cfg.is_null() {
+            return false;
+        }
+
+        let Some(arr_cls) = AnyClass::get("NSArray") else {
+            return false;
+        };
+        let proxies: Retained<AnyObject> = msg_send_id![arr_cls, arrayWithObject: proxy_cfg];
+        let key_ns = NSString::from_str("proxyConfigurations");
+        let _: () = msg_send![&store, setValue: Some(&*proxies), forKey: &*key_ns];
+        true
+    }
+}
+
+/// Deterministic offline loopback self-test verifying:
+/// 1. Parsing of all 6 proxy formats (`ip:port:user:pass`, `socks5:ip:port:u:p`, `http://u:p@h:p`, etc.)
+/// 2. Full end-to-end **SOCKS5 RFC 1929 Username/Password Auth + HTTP CONNECT Tunneling** over `ProxyRelayManager`!
+pub fn run_proxy_engine_self_test() {
+    // 1. Parser checks
+    let p1 = parse_proxy_spec("103.14.22.9:8080:shop_vn:matkhau123")
+        .unwrap()
+        .unwrap();
+    assert_eq!(p1.scheme, ProxyScheme::Http);
+    assert_eq!(p1.host, "103.14.22.9");
+    assert_eq!(p1.port, 8080);
+    assert_eq!(p1.auth, Some(("shop_vn".into(), "matkhau123".into())));
+    assert!(!p1.display_badge().contains("matkhau123"));
+
+    let p2 = parse_proxy_spec("socks5:45.77.10.2:1080:u1:p:with:colons")
+        .unwrap()
+        .unwrap();
+    assert_eq!(p2.scheme, ProxyScheme::Socks5);
+    assert_eq!(p2.port, 1080);
+    assert_eq!(p2.auth, Some(("u1".into(), "p:with:colons".into())));
+
+    let p3 = parse_proxy_spec(&p2.to_canonical_string()).unwrap().unwrap();
+    assert_eq!(p2, p3);
+
+    // 2. Spawn mock target server
+    let target_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let target_port = target_listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Ok((mut conn, _)) = target_listener.accept() {
+            let mut buf = [0u8; 256];
+            let _ = conn.read(&mut buf);
+            let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\nPROXY_TUNNEL_OK");
+        }
+    });
+
+    // 3. Spawn mock RFC 1929 Authenticated SOCKS5 upstream server (`user="banana"`, `pass="vip88"`)
+    let socks_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let socks_port = socks_listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Ok((mut s, _)) = socks_listener.accept() {
+            let mut greet = [0u8; 4];
+            s.read_exact(&mut greet).unwrap();
+            assert_eq!(greet[0], 0x05);
+            // Require RFC 1929 username/password (`0x02`)
+            s.write_all(&[0x05, 0x02]).unwrap();
+
+            let mut ver_ulen = [0u8; 2];
+            s.read_exact(&mut ver_ulen).unwrap();
+            assert_eq!(ver_ulen[0], 0x01);
+            let mut u = vec![0u8; ver_ulen[1] as usize];
+            s.read_exact(&mut u).unwrap();
+            let mut plen = [0u8; 1];
+            s.read_exact(&mut plen).unwrap();
+            let mut p = vec![0u8; plen[0] as usize];
+            s.read_exact(&mut p).unwrap();
+            assert_eq!(u, b"banana");
+            assert_eq!(p, b"vip88");
+            s.write_all(&[0x01, 0x00]).unwrap(); // Auth OK
+
+            let mut cmd_hdr = [0u8; 5];
+            s.read_exact(&mut cmd_hdr).unwrap();
+            assert_eq!(&cmd_hdr[..4], &[0x05, 0x01, 0x00, 0x03]); // Domain ATYP=0x03
+            let dlen = cmd_hdr[4] as usize;
+            let mut dom_and_port = vec![0u8; dlen + 2];
+            s.read_exact(&mut dom_and_port).unwrap();
+            let host = String::from_utf8_lossy(&dom_and_port[..dlen]).into_owned();
+            let port = u16::from_be_bytes([dom_and_port[dlen], dom_and_port[dlen + 1]]);
+
+            let target = TcpStream::connect((host.as_str(), port)).unwrap();
+            s.write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0])
+                .unwrap();
+            pipe_bidirectional(s, target);
+        }
+    });
+
+    // 4. Route an HTTP CONNECT tunnel through `ProxyRelayManager` -> Mock Auth SOCKS5 -> Mock Target!
+    let mgr = ProxyRelayManager::new();
+    let spec_str = format!("socks5:127.0.0.1:{socks_port}:banana:vip88");
+    let relay_port = mgr
+        .sync_profile_proxy("shop1", &spec_str)
+        .unwrap()
+        .expect("Relay port expected");
+
+    let mut client = TcpStream::connect(("127.0.0.1", relay_port)).unwrap();
+    client
+        .write_all(
+            format!("CONNECT 127.0.0.1:{target_port} HTTP/1.1\r\nHost: 127.0.0.1:{target_port}\r\n\r\n")
+                .as_bytes(),
+        )
+        .unwrap();
+    let (connect_hdr, _) = read_until_double_crlf(&mut client, 4096).unwrap();
+    assert!(String::from_utf8_lossy(&connect_hdr).contains("200 Connection Established"));
+
+    client
+        .write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    let mut payload = String::new();
+    client.read_to_string(&mut payload).unwrap();
+    assert!(payload.contains("PROXY_TUNNEL_OK"));
+}

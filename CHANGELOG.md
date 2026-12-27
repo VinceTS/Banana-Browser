@@ -2,6 +2,16 @@
 
 All notable changes to **Banana Browser** are documented in this file.
 
+## [0.8.0] - 2026-12-27
+
+### Added
+- **Per-Profile HTTP & SOCKS5 Authenticated Proxy Isolation (`src/proxy.rs` + `src/containers.rs` + `src/main.rs`)**: Every Multi-Account Container profile can now route traffic through an independent `HTTP` or `SOCKS5` proxy while keeping other profiles in the same window on Direct or distinct exit IPs.
+- **Universal Commercial Proxy String Parser**: Accepts `ip:port:user:pass`, `socks5:ip:port:user:pass`, `http://user:pass@ip:port`, `socks5://user:pass@ip:port`, `user:pass@ip:port`, and `ip:port` (or empty string for Direct connection), persisting cleanly to `profiles.json` while masking credentials in UI badges (`proxy_badge`).
+- **Zero-Popup Local Authenticated Proxy Relay (`127.0.0.1`)**: Pure Rust `0 KB`-dependency loopback relay translating `HTTP CONNECT` and plain HTTP forward requests into upstream **HTTP Basic Auth** or **SOCKS5 RFC 1929 Username/Password Auth** with remote SOCKS5 hostname resolution (`ATYP = 0x03`, zero local DNS leaks) and live atomic `RwLock` proxy hot-swapping without clearing profile cookies.
+- **WebRTC UDP IP-Leak Guard & macOS 14+ Dynamic `Network.framework` Proxy Binding**: Replaces global WebView2 env flags with per-container `WebViewBuilderExtWindows::with_additional_browser_args` (`--proxy-server=http://127.0.0.1:<port> --webrtc-ip-handling-policy=disable_non_proxied_udp`) on Windows, and dynamically binds `nw_proxy_config_create_http_connect` via `libc::dlsym` onto `WKWebsiteDataStore` on macOS 14+ while preserving macOS 12/13 binary compatibility.
+- **1-Click Live Exit IP Tester & Proxy UI Indicators (`src/ui_html.rs`)**: Added inline `Proxy` input + **`Test IP`** probe (`ipinfo.io` / `ip-api.com` exit IP, country code, and round-trip latency in `ms`) inside `Profiles & Containers`, plus emerald `IP` badges on proxied tabs and profile cards.
+- **Stage 11 Deterministic Proxy Tunnel Self-Test**: Offline end-to-end verification of proxy string formats, mock RFC 1929 Authenticated SOCKS5 server negotiation, and `HTTP CONNECT` payload forwarding (`11/11` self-tests).
+
 ## [0.7.0] - 2026-12-26
 
 ### Added

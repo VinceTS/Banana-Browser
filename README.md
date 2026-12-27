@@ -4,7 +4,7 @@
 
 # Banana Browser
 
-**The Open-Source Cross-Platform Rust Desktop Browser (`Windows` & `macOS Universal`) Featuring a Frameless Chrome Material UI, Minimal RAM (`~71 MB`), Native `adblock-rust`, Single-Window Multi-Account Isolation, and TikTok / YouTube / 4-Thread Media Downloading.**
+**The Open-Source Cross-Platform Rust Desktop Browser (`Windows` & `macOS Universal`) Featuring a Frameless Chrome Material UI, Minimal RAM (`~71 MB`), Native `adblock-rust`, Single-Window Multi-Account Isolation with Per-Profile HTTP/SOCKS5 Proxy (`ip:port:user:pass`), and TikTok / YouTube / 4-Thread Media Downloading.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-F5C518.svg?style=flat-square)](LICENSE)
 [![Built with Rust](https://img.shields.io/badge/Engine-Rust%20%2B%20WebView2%20%2F%20WKWebView-0B0D11?style=flat-square&logo=rust)](Cargo.toml)
@@ -37,7 +37,7 @@ Modern web browsers have turned into memory-hungry operating systems—bundling 
 
 1. **2.88 MB 1-Click Setup & 71.4 MB Cold-Start RAM**: Uses a `2.40 MB` zero-GC Rust native host paired with the OS-shared WebView2 runtime—delivering full hardware-accelerated 4K60fps video (`AV1`/`VP9`/`HEVC`) at **~75% lower baseline memory** than Chrome.
 2. **Manifest V3-Immune Native Adblocking (`adblock-rust` v0.14)**: Executes Brave's Zero-Copy FlatBuffers adblock engine directly at the COM network boundary (`ICoreWebView2::WebResourceRequested`). Ads, popups, and analytics beacons are terminated (`HTTP 204`) before a single byte touches the DOM—with **0 MB of extension worker overhead**.
-3. **Custom Multi-Account Profile Manager in One Window (`Create · Edit · Clear · Delete`)**: Create up to 24 completely isolated cookie jars, `localStorage`, and `IndexedDB` profiles with custom names and 8 Chrome Avatar Ring colors (**Personal**, **Shop 1**, **Shop 2**, **Work**, **Private**, or any custom store/workspace)—persisted to `profiles.json` with 2-step safe session clearing and two-phase storage garbage collection.
+3. **Custom Multi-Account Profile Manager + Per-Profile HTTP & SOCKS5 Proxy in One Window (`Create · Edit · Proxy · Test IP · Clear · Delete`)**: Create up to 24 completely isolated cookie jars, `localStorage`, and `IndexedDB` profiles with custom names, 8 Chrome Avatar Ring colors, and **dedicated per-profile HTTP or SOCKS5 Authenticated Proxies** (`ip:port:user:pass`, `socks5://user:pass@ip:port`, `socks5:ip:port:user:pass`, or `ip:port`)—powered by a zero-popup local Rust relay (`127.0.0.1`), WebRTC IP-leak protection (`disable_non_proxied_udp`), remote SOCKS5 DNS (`ATYP = 0x03`), and a **1-Click Live Exit IP & Latency Tester** right inside the profile drawer.
 4. **True `0-MB` Tab Hibernation & Hard Gaming RAM Cap**: Automatically tears down idle background tab renderers (`0 MB` RAM) while preserving authenticated Container sessions, trims physical memory via Win32 `EmptyWorkingSet`, schedules background processes onto CPU efficiency cores (`EcoQoS`), and enforces hard RAM ceilings (`500 MB` / `800 MB` / `1.2 GB`) while you game or stream.
 5. **Audio-Only `0% GPU` Video Mode & Instant `PiP`**: Listen to YouTube music, podcasts, or lectures in the background with video frame painting suspended (`~0% GPU` load, zero FPS drops in games), or pop any video into an Always-on-Top Picture-in-Picture frame in 1 click.
 6. **Chrome-Grade Frameless Material UI & Smart Bidirectional `Alt + A` Translation**: Merges the Windows titlebar directly into a **frameless connected Material You tab strip** (`— ▢ ✕`, liquid inverted bottom tab fillets, real website favicons, 100% crisp `1.65px` monochrome SVG vector icons with zero emoji clutter, a `999px` full-pill Omnibox without distracting counters, and a right-side Chrome Profile Avatar Ring), paired with **auto-detecting `EN ↔ VI` inline paragraph translation**, **1-Click Offline Article Digest**, **Automatic URL Tracker Stripping** (`fbclid`, `gclid`, `ttclid`, `utm_*`), and an **Offline Sub-Millisecond Anti-Phishing Shield**.
@@ -57,7 +57,7 @@ Modern web browsers have turned into memory-hungry operating systems—bundling 
 | **Sleeping Tab Renderer RAM** | **`0 MB`** *(Full Teardown)* | ~45 – 110 MB | ~40 – 95 MB | ~60 – 120 MB | ~45 – 100 MB |
 | **YouTube Music Background GPU** | **`~0% GPU`** *(Audio-Only)* | 3% – 8% GPU | 3% – 7% GPU | 4% – 9% GPU | 3% – 7% GPU |
 | **Manifest V3-Immune Adblock** | **Yes (`adblock-rust` COM)** | No (Restricted by MV3) | No | No | Yes (`adblock-rust`) |
-| **Multi-Account Tabs in 1 Window** | **Built-In (5 Containers)** | No (Separate Windows) | No (Separate Windows) | Workspaces (Shared Cookies) | No (Separate Windows) |
+| **Multi-Account Tabs in 1 Window** | **Built-In (Up to 24 Profiles + Per-Profile Proxy)** | No (Separate Windows) | No (Separate Windows) | Workspaces (Shared Cookies) | No (Separate Windows) |
 | **Media Sniffer & 4x Turbo Download** | **Built-In (`4-Thread WinHTTP` + `yt-dlp`)** | None (Single-Stream) | None (Single-Stream) | None | None |
 | **Inline Bilingual Translate (`Alt+A`)** | **Built-In (`0 MB` Ext)** | Requires Extension | Full-Page Only | Requires Extension | Full-Page Only |
 | **Silent Update Architecture** | **Zero-Daemon `WinHTTP` 1-Click OTA** | Persistent `GoogleUpdate` Daemon | Persistent `EdgeUpdate` Daemon | Background Updater | Background Updater |
@@ -87,7 +87,7 @@ Modern web browsers have turned into memory-hungry operating systems—bundling 
 ```mermaid
 flowchart LR
     UI["Zero-Blur 0% GPU Shell\n(src/ui_html.rs)"] <-->|"JSON IPC"| Core["Rust Orchestrator\n(src/main.rs)"]
-    Core --> Containers["5 Isolated WebContexts\n(src/containers.rs)"]
+    Core --> Containers["Isolated WebContexts + Proxy\n(src/containers.rs · src/proxy.rs)"]
     Core --> Shield["adblock-rust v0.14 + Anti-Phishing\n(src/shield.rs)"]
     Core --> Memory["Win32 EmptyWorkingSet + EcoQoS\n(src/memory.rs)"]
     Core --> Media["Media Sniffer + 4x Range DL\n(src/downloader.rs)"]
@@ -98,7 +98,8 @@ flowchart LR
 - **[`src/main.rs`](src/main.rs)** — Non-overlapping Win32 child `HWND` layout engine, Chromium zero-telemetry boot flags, hardware `HEVC`/`VP9`/`AV1` GPU video flags, and `0-MB` tab hibernation state machine.
 - **[`src/shield.rs`](src/shield.rs)** — Native COM `ICoreWebView2::WebResourceRequested` interceptor powered by Brave's `adblock-rust` (`v0.14` FlatBuffers), automatic `fbclid`/`utm_*` URL cleaner, offline anti-phishing guard, and `0% GPU` Audio-Only / `PiP` / `Alt+A` bilingual translation scripts.
 - **[`src/memory.rs`](src/memory.rs)** — Real-time Windows process-tree Working Set inspector (`CreateToolhelp32Snapshot`), instant `EmptyWorkingSet` memory trimmer, Windows 11 `EcoQoS` efficiency-core throttling, and Hard Gaming RAM Cap watchdog.
-- **[`src/containers.rs`](src/containers.rs)** — Persistent multi-account profile CRUD manager (`profiles.json` — Create, Rename/Recolor, Clear Session, Delete with two-phase directory GC) backed by per-profile `wry::WebContext` storage isolation.
+- **[`src/containers.rs`](src/containers.rs)** — Persistent multi-account profile CRUD manager (`profiles.json` — Create, Rename/Recolor, Per-Profile Proxy assignment, Clear Session, Delete with two-phase directory GC) backed by per-profile `wry::WebContext` / `WKWebsiteDataStore` storage isolation.
+- **[`src/proxy.rs`](src/proxy.rs)** — Zero-dependency authenticated HTTP Basic & SOCKS5 (RFC 1929 + `ATYP = 0x03` remote DNS) local loopback relay (`127.0.0.1`), live atomic proxy hot-swapping without cookie loss, WebRTC IP-leak protection, dynamic macOS 14+ `Network.framework` `nw_proxy_config_create_http_connect` attachment, and 1-click live exit IP / country / latency tester.
 - **[`src/downloader.rs`](src/downloader.rs)** — Open HTML5 video/audio/HLS stream sniffer (100% DRM-respecting), 4-thread parallel `WinHTTP` byte-range chunked downloader, HLS `.ts` segment merger, and optional external `yt-dlp.exe` bridge.
 - **[`src/updater.rs`](src/updater.rs)** — Zero-dependency `WinHTTP` TLS 1.3 GitHub Releases OTA updater, PE64 magic-byte integrity verifier, 1-click atomic binary hot-swap, and boot-time two-phase update garbage collector.
 - **[`src/installer.rs`](src/installer.rs)** — Native Win32 1-Click Setup & Uninstaller (`IShellLinkW` COM Desktop/Start Menu `.lnk` creation, `SHGetKnownFolderPath` OneDrive-safe Desktop lookup, and `HKCU` Installed Apps registration).
@@ -121,7 +122,7 @@ flowchart LR
 git clone https://github.com/duongbirken2510/Banana-Browser.git
 cd Banana-Browser
 
-# 2. Run the deterministic 10-stage engine self-test
+# 2. Run the deterministic 11-stage engine self-test
 cargo run -- --self-test
 
 # 3. Compile the LTO-optimized release binary
@@ -144,7 +145,8 @@ Banana Shield automatically compiles your custom rules into its FlatBuffers netw
 
 | Version | Binary Size | Key Engineering Milestones & New Capabilities |
 | :--- | :---: | :--- |
-| **[`v0.7.0`](https://github.com/duongbirken2510/Banana-Browser/releases/tag/v0.7.0)** *(Latest)* | **`~2.9 MB` (Win) / `~3.2 MB` (Mac)** | **Native macOS Universal (`Apple Silicon arm64` + `Intel x86_64`) & Cross-Platform Engine**: Full macOS `.DMG` & Retina `.app` bundle powered by Apple `WKWebView`; Brave `adblock-rust` `content-blocking` compiler generating native WebKit C++ bytecode `WKContentRuleList` blockers; per-tab 128-bit `WKWebsiteDataStore` Multi-Account Cookie Isolation (`macOS 14+`); XNU `proc_pid_rusage` `phys_footprint` RAM inspector + `0-MB` `WebContent` tab teardown; native AppKit Traffic Lights inset (`🔴 🟡 🟢`) & Menu Bar (`⌘C`/`⌘V`/`⌘T`/`⌘W`/`⌘L`/`⌥A`); 4-thread HTTP Range Turbo Downloader + `yt-dlp_macos` + Homebrew `ffmpeg`/`node` bridge; and 1-second Mach-O atomic OTA self-updater. |
+| **[`v0.8.0`](https://github.com/duongbirken2510/Banana-Browser/releases/tag/v0.8.0)** *(Latest)* | **`~3.0 MB` (Win) / `~3.6 MB` (Mac)** | **Per-Profile HTTP & SOCKS5 Authenticated Proxy Isolation (`src/proxy.rs`)**: Assign each isolated container profile its own `HTTP` or `SOCKS5` proxy (`ip:port:user:pass`, `socks5:ip:port:user:pass`, `http://user:pass@ip:port`, `socks5://user:pass@ip:port`, or `ip:port`); zero-popup local loopback Rust relay (`0 KB` crate bloat) handling HTTP Basic Auth & RFC 1929 SOCKS5 Auth + remote DNS (`ATYP = 0x03`); live atomic proxy hot-swapping without wiping profile cookies; WebRTC UDP IP-leak guard (`disable_non_proxied_udp`); macOS 14+ dynamic `Network.framework` `WKWebsiteDataStore` proxy binding; masked UI proxy pills (`IP`) + **1-Click Live Exit IP Tester**; and **11-stage** deterministic engine self-tests. |
+| **[`v0.7.0`](https://github.com/duongbirken2510/Banana-Browser/releases/tag/v0.7.0)** | **`~2.9 MB` (Win) / `~3.2 MB` (Mac)** | **Native macOS Universal (`Apple Silicon arm64` + `Intel x86_64`) & Cross-Platform Engine**: Full macOS `.DMG` & Retina `.app` bundle powered by Apple `WKWebView`; Brave `adblock-rust` `content-blocking` compiler generating native WebKit C++ bytecode `WKContentRuleList` blockers; per-tab 128-bit `WKWebsiteDataStore` Multi-Account Cookie Isolation (`macOS 14+`); XNU `proc_pid_rusage` `phys_footprint` RAM inspector + `0-MB` `WebContent` tab teardown; native AppKit Traffic Lights inset (`🔴 🟡 🟢`) & Menu Bar (`⌘C`/`⌘V`/`⌘T`/`⌘W`/`⌘L`/`⌥A`); 4-thread HTTP Range Turbo Downloader + `yt-dlp_macos` + Homebrew `ffmpeg`/`node` bridge; and 1-second Mach-O atomic OTA self-updater. |
 | **[`v0.6.2`](https://github.com/duongbirken2510/Banana-Browser/releases/tag/v0.6.2)** | **`2.96 MB`** | **Full Multi-Account Profile CRUD Manager & Frameless Chrome Material UI**: Create up to 24 custom isolated profiles (`profiles.json`), rename/recolor live, 2-step cookie wipe & profile deletion, connected Material You folder tabs with real favicons, and 100% monochrome SVG vector UI. |
 | **[`v0.4.0`](https://github.com/duongbirken2510/Banana-Browser/releases/tag/v0.4.0)** | **`2.83 MB`** | **2-Tier Smart Media Sniffer & 4-Thread Turbo Downloader (`src/downloader.rs`)**: Zero-overhead (`< 0.001 ms`) COM + HTML5 `<video>`/`<audio>` detection for open `.mp4`, `.webm`, `.mp3`, `.m4a`, `.wav`, and non-DRM `.m3u8` HLS streams (`100%` DRM/EME-respecting); IDM-style **4-thread parallel `WinHTTP` `HTTP 206` byte-range acceleration**; automatic open HLS `.ts` segment merger; direct URL turbo input; and an optional 1-click external **`yt-dlp.exe`** plugin bridge (`100%` DMCA-clean core repo). Expanded deterministic engine suite to **9 self-tests**. |
 | **[`v0.3.0`](https://github.com/duongbirken2510/Banana-Browser/releases/tag/v0.3.0)** | **`2.75 MB`** | **1-Click Zero-UAC Windows Setup & Retina `.ICO` (`src/installer.rs` + `build.rs`)**: Dual-edition distribution (`BananaBrowser-Setup-x64.exe` & `BananaBrowser-Portable-x64.exe`); sub-second (`0.25s`) user-space installation to `%LOCALAPPDATA%\Programs\BananaBrowser\`; automatic **Desktop & Start Menu `.lnk` shortcut creation** via COM `IShellLinkW` + `SHGetKnownFolderPath` (compatible with OneDrive-redirected Desktops); 6-layer Retina `.ICO` (`16px → 256px`) compiled into PE resources + live taskbar icon; Windows *Installed Apps* 1-click uninstaller; and in-app `📌 Create Desktop Icon` action. |
@@ -156,7 +158,7 @@ Banana Shield automatically compiles your custom rules into its FlatBuffers netw
 ## Documentation
 
 - [**10-Chapter Product & Technical Whitepaper**](info/Introduce_BananaBrowser.md)
-- [**Full Release Notes & Version History (`v0.1.0` – `v0.7.0`)**](RELEASE_NOTES.md)
+- [**Full Release Notes & Version History (`v0.1.0` – `v0.8.0`)**](RELEASE_NOTES.md)
 - [**Changelog (`CHANGELOG.md`)**](CHANGELOG.md)
 
 ---

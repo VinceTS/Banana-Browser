@@ -253,6 +253,18 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     border-radius: 4px;
     z-index: 1;
   }
+  .tab-proxy-pill {
+    font-family: var(--mono);
+    font-size: 9px;
+    font-weight: 700;
+    color: var(--emerald);
+    background: rgba(52, 211, 153, 0.14);
+    border: 1px solid rgba(52, 211, 153, 0.32);
+    padding: 0 4px;
+    border-radius: 4px;
+    z-index: 1;
+    flex-shrink: 0;
+  }
 
   .tab-close {
     width: 18px;
@@ -687,20 +699,43 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     color: #FFFFFF;
   }
   .c-card-desc { font-size: 11px; color: var(--text-muted); line-height: 1.3; }
+  .c-proxy-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 4px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: rgba(52, 211, 153, 0.12);
+    border: 1px solid rgba(52, 211, 153, 0.32);
+    color: var(--emerald);
+    font-family: var(--mono);
+    font-size: 10px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .c-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
 
   .profile-editor-bar {
     display: none;
-    align-items: center;
-    gap: 8px;
+    flex-direction: column;
+    gap: 6px;
     background: #1B1C20;
     border: 1px solid var(--blue-focus);
     border-radius: 10px;
     padding: 7px 11px;
     margin-bottom: 8px;
-    flex-wrap: wrap;
   }
   .profile-editor-bar.open { display: flex; }
+  .profile-editor-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    width: 100%;
+    flex-wrap: wrap;
+  }
   .swatch-btn {
     width: 18px;
     height: 18px;
@@ -1103,13 +1138,21 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         </button>
       </div>
 
-      <!-- Inline Create / Edit Profile Bar -->
+      <!-- Inline Create / Edit Profile Bar (with Per-Profile HTTP & SOCKS5 Proxy + Live IP Tester) -->
       <div class="profile-editor-bar" id="profile-editor-bar">
-        <span style="font-size:11.5px;font-weight:600;color:var(--blue-focus)" id="profile-editor-mode">New Profile</span>
-        <input id="profile-name-input" type="text" maxlength="28" style="flex:1;min-width:170px;height:26px;border-radius:999px;border:1px solid var(--chrome-border);background:#25272D;color:var(--text-main);padding:0 12px;font-size:12px;outline:none;user-select:text" placeholder="Profile name (e.g. Shop 3, TikTok, Accounting)..." />
-        <div style="display:flex;align-items:center;gap:5px" id="profile-color-swatches"></div>
-        <button class="pill-btn cta-gold" style="height:25px;padding:0 12px;font-size:11.5px" onclick="saveProfileEditor()" id="btn-save-profile">Save</button>
-        <button class="pill-btn" style="height:25px;padding:0 10px;font-size:11.5px" onclick="closeProfileEditor()" id="btn-cancel-profile">Cancel</button>
+        <div class="profile-editor-row">
+          <span style="font-size:11.5px;font-weight:600;color:var(--blue-focus)" id="profile-editor-mode">New Profile</span>
+          <input id="profile-name-input" type="text" maxlength="28" style="flex:1;min-width:150px;height:25px;border-radius:999px;border:1px solid var(--chrome-border);background:#25272D;color:var(--text-main);padding:0 12px;font-size:12px;outline:none;user-select:text" placeholder="Profile name (e.g. Shop 3, TikTok, Accounting)..." />
+          <div style="display:flex;align-items:center;gap:5px" id="profile-color-swatches"></div>
+          <button class="pill-btn cta-gold" style="height:25px;padding:0 12px;font-size:11.5px" onclick="saveProfileEditor()" id="btn-save-profile">Save</button>
+          <button class="pill-btn" style="height:25px;padding:0 10px;font-size:11.5px" onclick="closeProfileEditor()" id="btn-cancel-profile">Cancel</button>
+        </div>
+        <div class="profile-editor-row">
+          <span style="font-size:11px;font-weight:600;color:var(--emerald);font-family:var(--mono)" id="profile-proxy-lbl">Proxy:</span>
+          <input id="profile-proxy-input" type="text" spellcheck="false" style="flex:1;min-width:210px;height:25px;border-radius:999px;border:1px solid var(--chrome-border);background:#25272D;color:var(--text-main);padding:0 12px;font-size:11.5px;font-family:var(--mono);outline:none;user-select:text" placeholder="Optional HTTP/SOCKS5: ip:port:user:pass or socks5://ip:port (blank = Direct)" />
+          <button class="pill-btn active-green" type="button" style="height:25px;padding:0 10px;font-size:11px" onclick="testCurrentEditorProxy()" id="btn-test-proxy">Test IP</button>
+          <span id="proxy-test-status" style="font-size:11px;font-family:var(--mono);color:var(--text-muted);max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+        </div>
       </div>
 
       <div class="container-cards" id="container-cards-grid"></div>
@@ -1727,6 +1770,8 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     const isEn = currentLang === 'en';
     const bar = document.getElementById('profile-editor-bar');
     const inp = document.getElementById('profile-name-input');
+    const proxyInp = document.getElementById('profile-proxy-input');
+    const proxyStatus = document.getElementById('proxy-test-status');
     const modeLbl = document.getElementById('profile-editor-mode');
     const grid = document.getElementById('container-cards-grid');
 
@@ -1734,22 +1779,38 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       editingProfileId = profileObj.id;
       selectedProfileColor = profileObj.color || PROFILE_COLORS[0];
       inp.value = isEn ? profileObj.name_en : profileObj.name_vi;
+      if (proxyInp) proxyInp.value = profileObj.proxy_url || '';
       modeLbl.textContent = isEn ? 'Edit Profile:' : 'Sửa Hồ sơ:';
     } else {
       editingProfileId = null;
       const nextColorIdx = (lastState && lastState.containers) ? (lastState.containers.length % PROFILE_COLORS.length) : 0;
       selectedProfileColor = PROFILE_COLORS[nextColorIdx];
       inp.value = '';
+      if (proxyInp) proxyInp.value = '';
       modeLbl.textContent = isEn ? 'New Profile:' : 'Tạo Hồ sơ:';
+    }
+    if (proxyStatus) {
+      proxyStatus.textContent = '';
+      proxyStatus.style.color = 'var(--text-muted)';
     }
     inp.placeholder = isEn
       ? 'Profile name (e.g. Shop 3, TikTok, Work)...'
       : 'Nhập tên Hồ sơ (VD: Shop Giày, TikTok 2, Kế toán)...';
+    if (proxyInp) {
+      proxyInp.placeholder = isEn
+        ? 'Optional Proxy: ip:port:user:pass or socks5://ip:port (blank = Direct)'
+        : 'Proxy tùy chọn: ip:port:user:pass hoặc socks5://ip:port (trống = Mạng gốc)';
+    }
+    const testBtn = document.getElementById('btn-test-proxy');
+    if (testBtn) {
+      testBtn.disabled = false;
+      testBtn.textContent = isEn ? 'Test IP' : 'Kiểm tra IP';
+    }
     document.getElementById('btn-save-profile').textContent = isEn ? 'Save' : 'Lưu';
     document.getElementById('btn-cancel-profile').textContent = isEn ? 'Cancel' : 'Hủy';
     renderColorSwatches();
     bar.classList.add('open');
-    if (grid) grid.style.maxHeight = '88px';
+    if (grid) grid.style.maxHeight = '64px';
     setTimeout(() => { inp.focus(); inp.select(); }, 20);
   }
 
@@ -1761,22 +1822,60 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     if (grid) grid.style.maxHeight = '132px';
   }
 
+  function testCurrentEditorProxy() {
+    const isEn = currentLang === 'en';
+    const proxyInp = document.getElementById('profile-proxy-input');
+    const proxyStatus = document.getElementById('proxy-test-status');
+    const testBtn = document.getElementById('btn-test-proxy');
+    const proxy = proxyInp ? (proxyInp.value || '').trim() : '';
+    if (proxyStatus) {
+      proxyStatus.style.color = '#8AB4F8';
+      proxyStatus.textContent = isEn ? 'Probing exit IP...' : 'Đang kiểm tra IP đầu ra...';
+    }
+    if (testBtn) {
+      testBtn.disabled = true;
+      testBtn.textContent = isEn ? 'Testing...' : 'Đang đo...';
+    }
+    sendCmd({ type: 'test_proxy', proxy });
+  }
+
+  window.__bananaOnProxyTestResult = function(res) {
+    const isEn = currentLang === 'en';
+    const proxyStatus = document.getElementById('proxy-test-status');
+    const testBtn = document.getElementById('btn-test-proxy');
+    if (testBtn) {
+      testBtn.disabled = false;
+      testBtn.textContent = isEn ? 'Test IP' : 'Kiểm tra IP';
+    }
+    if (!proxyStatus || !res) return;
+    const msg = isEn ? (res.message_en || '') : (res.message_vi || res.message_en || '');
+    proxyStatus.style.color = res.ok ? '#34D399' : '#F87171';
+    proxyStatus.textContent = msg;
+    proxyStatus.title = msg;
+  };
+
   function saveProfileEditor() {
     const inp = document.getElementById('profile-name-input');
+    const proxyInp = document.getElementById('profile-proxy-input');
     const name = (inp.value || '').trim();
+    const proxy = proxyInp ? (proxyInp.value || '').trim() : '';
     if (!name) {
       inp.focus();
       return;
     }
     if (editingProfileId) {
-      sendCmd({ type: 'update_container', id: editingProfileId, name, color: selectedProfileColor });
+      sendCmd({ type: 'update_container', id: editingProfileId, name, color: selectedProfileColor, proxy });
     } else {
-      sendCmd({ type: 'create_container', name, color: selectedProfileColor });
+      sendCmd({ type: 'create_container', name, color: selectedProfileColor, proxy });
     }
     closeProfileEditor();
   }
 
   document.getElementById('profile-name-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') saveProfileEditor();
+    else if (e.key === 'Escape') closeProfileEditor();
+  });
+  document.getElementById('profile-proxy-input').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') saveProfileEditor();
     else if (e.key === 'Escape') closeProfileEditor();
   });
@@ -1880,7 +1979,16 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       title.className = 'tab-title';
       const fallbackTitle = isEn ? 'New Tab' : 'Tab mới';
       title.textContent = t.title || fallbackTitle;
+      div.title = `${isEn ? c.name_en : c.name_vi}${c.proxy_badge ? ' · Proxy: ' + c.proxy_badge : ''}`;
       div.appendChild(title);
+
+      if (c.proxy_badge && !t.hibernated) {
+        const pb = document.createElement('span');
+        pb.className = 'tab-proxy-pill';
+        pb.textContent = 'IP';
+        pb.title = `Proxy: ${c.proxy_badge}`;
+        div.appendChild(pb);
+      }
 
       if (t.hibernated) {
         const b = document.createElement('span');
@@ -1908,12 +2016,14 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       const ring = document.getElementById('profile-ring');
       ring.style.borderColor = actC.color;
       ring.innerHTML = profileShortCode(actC, isEn);
+      const actProxySuffix = actC.proxy_badge ? ` · Proxy: ${actC.proxy_badge}` : '';
       document.getElementById('container-picker-btn').title = isEn
-        ? `Active Profile: ${actC.name_en} (Click to switch isolated container)`
-        : `Hồ sơ đang mở: ${actC.name_vi} (Bấm để mở tài khoản cô lập khác)`;
+        ? `Active Profile: ${actC.name_en}${actProxySuffix} (Click to switch isolated container)`
+        : `Hồ sơ đang mở: ${actC.name_vi}${actProxySuffix} (Bấm để mở tài khoản cô lập khác)`;
 
       document.getElementById('hero-c-dot').style.background = actC.color;
-      document.getElementById('hero-c-name').textContent = isEn ? actC.name_en : actC.name_vi;
+      document.getElementById('hero-c-name').textContent =
+        (isEn ? actC.name_en : actC.name_vi) + (actC.proxy_badge ? ` · ${actC.proxy_badge}` : '');
 
       const urlInput = document.getElementById('url-input');
       if (document.activeElement !== urlInput) {
@@ -2254,8 +2364,8 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     const profSum = document.getElementById('profiles-summary-lbl');
     if (profSum) {
       profSum.textContent = isEn
-        ? `${state.containers.length} Isolated Profiles · Independent Cookies, Storage & Logins`
-        : `${state.containers.length} Hồ sơ cô lập · Tách biệt 100% Cookie & Phiên đăng nhập`;
+        ? `${state.containers.length} Isolated Profiles · Independent Cookies, Storage & HTTP/SOCKS5 Proxy`
+        : `${state.containers.length} Hồ sơ cô lập · Tách biệt 100% Cookie, Phiên đăng nhập & Proxy HTTP/SOCKS5`;
     }
     const addLbl = document.getElementById('lbl-add-profile');
     if (addLbl) addLbl.textContent = isEn ? 'Add Profile' : 'Thêm Hồ sơ';
@@ -2295,10 +2405,10 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       actRow.className = 'c-card-actions';
 
       if (!c.incognito) {
-        // 1. Edit Name & Color Button
+        // 1. Edit Name, Color & Per-Profile Proxy Button
         const editBtn = document.createElement('button');
         editBtn.className = 'c-act-btn';
-        editBtn.title = isEn ? 'Rename or change profile color' : 'Đổi tên hoặc màu Hồ sơ';
+        editBtn.title = isEn ? 'Rename, color or configure HTTP/SOCKS5 Proxy' : 'Đổi tên, màu hoặc gắn Proxy HTTP/SOCKS5 riêng';
         editBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
         editBtn.onclick = (ev) => {
           ev.stopPropagation();
@@ -2370,6 +2480,14 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       descDiv.className = 'c-card-desc';
       descDiv.textContent = desc;
       card.appendChild(descDiv);
+
+      if (c.proxy_badge) {
+        const proxyPill = document.createElement('div');
+        proxyPill.className = 'c-proxy-pill';
+        proxyPill.textContent = `🌐 ${c.proxy_badge}`;
+        proxyPill.title = `Dedicated Proxy: ${c.proxy_badge}`;
+        card.appendChild(proxyPill);
+      }
 
       const ctaDiv = document.createElement('div');
       ctaDiv.style.marginTop = '7px';
