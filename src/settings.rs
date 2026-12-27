@@ -16,6 +16,9 @@ pub struct AppSettings {
     /// Automatically check GitHub Releases silently 5s after startup.
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    /// 1-Click Secure DNS (DoH + TLS 1.3 ECH) mode: `"off"` | `"cloudflare"` | `"adguard"` | `"google"`.
+    #[serde(default = "default_dns_mode")]
+    pub secure_dns_mode: String,
 }
 
 fn default_lang() -> String {
@@ -34,6 +37,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_dns_mode() -> String {
+    "off".to_string()
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -41,6 +48,7 @@ impl Default for AppSettings {
             gaming_ram_cap_mb: default_ram_cap(),
             default_container_id: default_container(),
             auto_check_updates: true,
+            secure_dns_mode: default_dns_mode(),
         }
     }
 }

@@ -313,6 +313,36 @@ impl ProxyRelayManager {
         }
 
         let Some(spec) = parsed else {
+            // On macOS (`WKWebsiteDataStore`), when 1-Click Secure DNS (DoH) is active and no custom
+            // HTTP/SOCKS5 proxy is set, spin up a `None` Direct-DoH loopback slot so WebKit resolves
+            // hostnames through our encrypted DoH cache instead of ISP UDP/53!
+            if cfg!(target_os = "macos") && crate::dns::current_secure_dns_mode().is_enabled() {
+                let listener = TcpListener::bind("127.0.0.1:0")
+                    .map_err(|e| format!("Could not bind local DoH relay on 127.0.0.1: {e}"))?;
+                let local_port = listener
+                    .local_addr()
+                    .map_err(|e| format!("Could not query local DoH relay port: {e}"))?
+                    .port();
+                let upstream = Arc::new(RwLock::new(None));
+                let upstream_loop = upstream.clone();
+                std::thread::spawn(move || {
+                    for stream in listener.incoming().flatten() {
+                        let up_ref = upstream_loop.clone();
+                        std::thread::spawn(move || {
+                            let current_spec = up_ref.read().ok().and_then(|g| g.clone());
+                            let _ = handle_local_proxy_client(stream, current_spec);
+                        });
+                    }
+                });
+                map.insert(
+                    profile_id.to_string(),
+                    RelaySlot {
+                        local_port,
+                        upstream,
+                    },
+                );
+                return Ok(Some(local_port));
+            }
             return Ok(None);
         };
 
@@ -379,6 +409,13 @@ pub fn spawn_ephemeral_relay(spec: ParsedProxySpec) -> Result<u16, String> {
 }
 
 fn connect_tcp_timeout(host: &str, port: u16, timeout: Duration) -> io::Result<TcpStream> {
+    if let Some(doh_ip) = crate::dns::resolve_host_if_doh_active(host) {
+        let addr = std::net::SocketAddr::new(doh_ip, port);
+        if let Ok(s) = TcpStream::connect_timeout(&addr, timeout) {
+            let _ = s.set_nodelay(true);
+            return Ok(s);
+        }
+    }
     let mut addrs = (host, port).to_socket_addrs()?;
     let mut last_err = None;
     for addr in &mut addrs {

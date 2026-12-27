@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod containers;
+mod dns;
 mod downloader;
 mod installer;
 mod memory;
@@ -11,6 +12,11 @@ mod ui_html;
 mod updater;
 
 use containers::{verify_profile_crud_in_temp, ContainerManager, ContainerProfile};
+use dns::{
+    build_webview2_browser_args, current_secure_dns_mode, run_dns_engine_self_test,
+    set_global_secure_dns_mode, sync_webview2_local_state_doh, test_doh_connectivity,
+    DnsTestOutcome, SecureDnsMode,
+};
 use downloader::{
     build_safe_output_filename, classify_open_media_url, is_tiktok_cdn_video_url,
     normalize_social_video_url, MediaDownloadManager, MediaDownloaderSnapshot,
@@ -81,7 +87,7 @@ const BASE_WEBVIEW2_ARGS: &str = concat!(
 );
 
 const TOP_BAR_HEIGHT: f64 = 82.0;
-const DECK_OPEN_HEIGHT: f64 = 308.0;
+const SIDE_PANEL_WIDTH: f64 = 384.0;
 const AUTO_HIBERNATE_IDLE_SECS: u64 = 240;
 
 #[derive(Debug, Clone)]
@@ -99,6 +105,7 @@ enum AppEvent {
     DownloaderStateUpdated,
     YtDlpInstallFinished(Result<(), String>),
     ProxyTestCompleted(ProxyTestOutcome),
+    DnsTestCompleted(DnsTestOutcome),
     NativeDownloadCompleted {
         filename: String,
         save_path: Option<PathBuf>,
@@ -156,6 +163,10 @@ enum ShellCommand {
     CloseDeck,
     #[serde(rename = "toggle_shield")]
     ToggleShield,
+    #[serde(rename = "set_secure_dns")]
+    SetSecureDns { mode: String },
+    #[serde(rename = "test_secure_dns")]
+    TestSecureDns { mode: Option<String> },
     #[serde(rename = "trim_memory")]
     TrimMemory,
     #[serde(rename = "hibernate_background_tabs")]
@@ -242,6 +253,7 @@ struct UiStateSnapshot {
     deck_open: bool,
     deck_tab: String,
     active_url: String,
+    secure_dns_mode: String,
     shield: ShieldStatsSnapshot,
     memory: MemoryTelemetry,
     update: UpdateStateSnapshot,
@@ -301,9 +313,14 @@ impl BrowserApp {
         is_msix_store: bool,
     ) -> Self {
         let containers = ContainerManager::new(data_dir.clone());
+        let init_dns_mode = SecureDnsMode::from_id(&settings.secure_dns_mode);
+        set_global_secure_dns_mode(init_dns_mode);
+        let all_cids: Vec<String> = containers.profiles.iter().map(|p| p.id.clone()).collect();
+        sync_webview2_local_state_doh(&data_dir, &all_cids, init_dns_mode);
+
         let proxy_relays = ProxyRelayManager::new();
         for prof in &containers.profiles {
-            if !prof.proxy_url.is_empty() {
+            if !prof.proxy_url.is_empty() || (cfg!(target_os = "macos") && init_dns_mode.is_enabled()) {
                 let _ = proxy_relays.sync_profile_proxy(&prof.id, &prof.proxy_url);
             }
         }
@@ -333,7 +350,7 @@ impl BrowserApp {
             active_tab_id: 1,
             last_closed_tab: None,
             deck_open: false,
-            deck_tab: "ram".to_string(),
+            deck_tab: "menu".to_string(),
             eco_qos_enabled: true,
             is_msix_store,
             update_state: UpdateStateSnapshot::default(),
@@ -373,24 +390,23 @@ impl BrowserApp {
 
     fn content_bounds(&self) -> Rect {
         let (w, h) = self.current_logical_window_size();
-        let top = if self.deck_open {
-            DECK_OPEN_HEIGHT
+        let top = TOP_BAR_HEIGHT;
+        let content_w = if self.deck_open {
+            (w - SIDE_PANEL_WIDTH).max(260.0)
         } else {
-            TOP_BAR_HEIGHT
+            w
         };
         let content_h = (h - top).max(10.0);
         Rect {
             position: LogicalPosition::new(0.0, top).into(),
-            size: LogicalSize::new(w, content_h).into(),
+            size: LogicalSize::new(content_w, content_h).into(),
         }
     }
 
     fn shell_bounds(&self, full_canvas: bool) -> Rect {
         let (w, h) = self.current_logical_window_size();
-        let shell_h = if full_canvas {
+        let shell_h = if full_canvas || self.deck_open {
             h
-        } else if self.deck_open {
-            DECK_OPEN_HEIGHT.min(h)
         } else {
             TOP_BAR_HEIGHT.min(h)
         };
@@ -411,6 +427,29 @@ impl BrowserApp {
                 if show_wv {
                     let _ = wv.set_bounds(c_bounds);
                     let _ = wv.set_visible(true);
+                    #[cfg(target_os = "windows")]
+                    {
+                        use windows::Win32::Foundation::HWND;
+                        use windows::Win32::UI::WindowsAndMessaging::{
+                            SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                        };
+                        let mut parent_hwnd = HWND::default();
+                        if unsafe { wv.controller().ParentWindow(&mut parent_hwnd) }.is_ok()
+                            && !parent_hwnd.0.is_null()
+                        {
+                            unsafe {
+                                let _ = SetWindowPos(
+                                    parent_hwnd,
+                                    HWND_TOP,
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                                );
+                            }
+                        }
+                    }
                     active_uses_live_webview = true;
                 } else {
                     let _ = wv.set_visible(false);
@@ -485,13 +524,7 @@ impl BrowserApp {
 
         #[cfg(target_os = "windows")]
         let builder = {
-            let win_args = if let Some(port) = relay_port {
-                format!(
-                    "{BASE_WEBVIEW2_ARGS} --proxy-server=http://127.0.0.1:{port} --proxy-bypass-list=<-loopback> --webrtc-ip-handling-policy=disable_non_proxied_udp"
-                )
-            } else {
-                BASE_WEBVIEW2_ARGS.to_string()
-            };
+            let win_args = build_webview2_browser_args(current_secure_dns_mode(), relay_port);
             let ctx = self.containers.context_mut(container_id);
             let mut b = WebViewBuilder::with_web_context(ctx).with_additional_browser_args(win_args);
             if profile.incognito {
@@ -1014,6 +1047,7 @@ impl BrowserApp {
             deck_open: self.deck_open,
             deck_tab: self.deck_tab.clone(),
             active_url,
+            secure_dns_mode: self.settings.secure_dns_mode.clone(),
             shield: self.shield.snapshot(),
             memory: self.compute_memory_snapshot(),
             update: self.update_state.clone(),
@@ -1345,15 +1379,12 @@ impl BrowserApp {
                 );
             }
             ShellCommand::ToggleDeck { tab } => {
-                if let Some(t) = tab {
-                    if self.deck_open && self.deck_tab == t {
-                        self.deck_open = false;
-                    } else {
-                        self.deck_open = true;
-                        self.deck_tab = t;
-                    }
+                let target_tab = tab.unwrap_or_else(|| "menu".to_string());
+                if self.deck_open && self.deck_tab == target_tab {
+                    self.deck_open = false;
                 } else {
-                    self.deck_open = !self.deck_open;
+                    self.deck_open = true;
+                    self.deck_tab = target_tab;
                 }
                 self.relayout();
                 self.push_state_to_shell();
@@ -1385,6 +1416,76 @@ impl BrowserApp {
                     "⚠️ Đã tạm TẮT Banana Shield"
                 };
                 self.show_toast(msg);
+            }
+            ShellCommand::SetSecureDns { mode } => {
+                let next_mode = SecureDnsMode::from_id(&mode);
+                let prev_mode = SecureDnsMode::from_id(&self.settings.secure_dns_mode);
+                self.settings.secure_dns_mode = next_mode.as_id().to_string();
+                self.settings.save(&self.data_dir);
+                set_global_secure_dns_mode(next_mode);
+
+                let all_cids: Vec<String> = self
+                    .containers
+                    .profiles
+                    .iter()
+                    .map(|p| p.id.clone())
+                    .collect();
+                sync_webview2_local_state_doh(&self.data_dir, &all_cids, next_mode);
+
+                if prev_mode != next_mode {
+                    // Hot-refresh live contexts while preserving 100% of cookies & logins so the new
+                    // DoH + TLS 1.3 ECH resolver applies immediately on the next navigation!
+                    for tab in &mut self.tabs {
+                        if tab.webview.is_some() {
+                            tab.webview = None;
+                            if tab.id != self.active_tab_id && tab.url != "banana://newtab" {
+                                tab.hibernated = true;
+                            }
+                        }
+                    }
+                    for cid in &all_cids {
+                        self.containers.drop_live_context_keep_cookies(cid);
+                    }
+                    if let Some(act_idx) = self
+                        .tabs
+                        .iter()
+                        .position(|t| t.id == self.active_tab_id && t.url != "banana://newtab")
+                    {
+                        self.wake_tab_by_index(act_idx);
+                    }
+                    self.relayout();
+                }
+
+                self.push_state_to_shell();
+                let msg = if next_mode.is_enabled() {
+                    if self.is_en() {
+                        format!(
+                            "🌐 1-Click Secure DNS enabled: {} (DoH + TLS 1.3 ECH)",
+                            next_mode.short_label_en()
+                        )
+                    } else {
+                        format!(
+                            "🌐 Đã bật 1-Click Secure DNS: {} (DoH + TLS 1.3 ECH vượt chặn)",
+                            next_mode.short_label_vi()
+                        )
+                    }
+                } else if self.is_en() {
+                    "🌐 Switched back to System Default DNS.".to_string()
+                } else {
+                    "🌐 Đã chuyển về DNS mặc định hệ thống.".to_string()
+                };
+                self.show_toast(&msg);
+            }
+            ShellCommand::TestSecureDns { mode } => {
+                let target_mode = mode
+                    .as_deref()
+                    .map(SecureDnsMode::from_id)
+                    .unwrap_or_else(|| SecureDnsMode::from_id(&self.settings.secure_dns_mode));
+                let proxy_ev = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let outcome = test_doh_connectivity(target_mode);
+                    let _ = proxy_ev.send_event(AppEvent::DnsTestCompleted(outcome));
+                });
             }
             ShellCommand::TrimMemory => {
                 let (before, after, freed) = trim_all_browser_memory(self.eco_qos_enabled);
@@ -2218,9 +2319,12 @@ fn run_headless_self_test() -> i32 {
     println!("[10/11] Multi-Account Profile CRUD -> Create, Edit, Persist, Lock Guard & Delete verified=true");
 
     run_proxy_engine_self_test();
-    println!("[11/11] Per-Profile Proxy Engine -> HTTP/SOCKS5 Parser, RFC 1929 User/Pass Auth & Loopback CONNECT Tunnel verified=true");
+    println!("[11/12] Per-Profile Proxy Engine -> HTTP/SOCKS5 Parser, RFC 1929 User/Pass Auth & Loopback CONNECT Tunnel verified=true");
 
-    println!("=== ALL 11 SELF-TESTS PASSED ===");
+    run_dns_engine_self_test();
+    println!("[12/12] 1-Click Secure DNS + TLS 1.3 ECH -> Unified Chromium Flags, Local State Merger & DoH JSON Resolver verified=true");
+
+    println!("=== ALL 12 SELF-TESTS PASSED ===");
     0
 }
 
@@ -2576,6 +2680,20 @@ fn main() {
                     if let Ok(json) = serde_json::to_string(&outcome) {
                         let script = format!(
                             "window.__bananaOnProxyTestResult && window.__bananaOnProxyTestResult({json});"
+                        );
+                        let _ = app.shell_webview.evaluate_script(&script);
+                    }
+                    app.show_toast(&msg);
+                }
+                AppEvent::DnsTestCompleted(outcome) => {
+                    let msg = if app.is_en() {
+                        outcome.message_en.clone()
+                    } else {
+                        outcome.message_vi.clone()
+                    };
+                    if let Ok(json) = serde_json::to_string(&outcome) {
+                        let script = format!(
+                            "window.__bananaOnDnsTestResult && window.__bananaOnDnsTestResult({json});"
                         );
                         let _ = app.shell_webview.evaluate_script(&script);
                     }

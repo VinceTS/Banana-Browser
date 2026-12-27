@@ -1,7 +1,8 @@
-/// Embedded zero-blur (0% GPU idle) Chrome Material You HTML/CSS/JS shell for Banana Browser v0.6.0.
-/// Features a frameless Win32 tab-titlebar, connected Material folder tabs with real favicons,
-/// 100% crisp 1.65px monochrome SVG vector icons (zero emoji clutter), a 999px Pill Omnibox,
-/// and right-side circular Chrome profile/download/memory/menu controls.
+/// Embedded zero-blur (0% GPU idle) Chrome Material You HTML/CSS/JS shell for Banana Browser v0.8.0.
+/// Features a frameless Win32/macOS tab-titlebar, connected Material folder tabs with real favicons,
+/// 100% crisp monochrome SVG vector icons, a 999px Pill Omnibox, right-aligned 372px Chrome Popover /
+/// Side Panel menus (zero full-width dead space, zero white scrollbars), 1-Click Secure DNS (DoH + ECH),
+/// and a clean minimalist Chrome-style New Tab page.
 pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -10,20 +11,21 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 <title>Banana Browser Shell</title>
 <style>
   :root {
+    color-scheme: dark;
     --chrome-frame: #1F2024;
     --chrome-toolbar: #2B2D31;
     --chrome-omnibox: #1E1F23;
     --chrome-omnibox-hover: #23252A;
-    --chrome-surface: #23252A;
-    --chrome-card: #2B2D33;
-    --chrome-elev: #33363E;
+    --chrome-surface: #24262B;
+    --chrome-card: #2C2E35;
+    --chrome-elev: #343740;
     --chrome-hover: rgba(255, 255, 255, 0.08);
     --chrome-hover-strong: rgba(255, 255, 255, 0.13);
     --chrome-divider: #3C4043;
-    --chrome-border: #383B42;
-    --text-main: #E3E3E3;
-    --text-muted: #A8AAAC;
-    --text-dim: #76797D;
+    --chrome-border: #383B44;
+    --text-main: #E6E7E9;
+    --text-muted: #A6A9AE;
+    --text-dim: #767A80;
     --icon-fg: #C4C7C5;
     --banana: #F5C518;
     --banana-hover: #FFD43B;
@@ -31,19 +33,35 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     --emerald: #34D399;
     --emerald-soft: rgba(52, 211, 153, 0.14);
     --blue-focus: #8AB4F8;
+    --blue-soft: rgba(138, 180, 248, 0.15);
     --crimson: #E81123;
     --mono: 'Cascadia Mono', 'JetBrains Mono', Consolas, monospace;
     --sans: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
   }
 
-  * { box-sizing: border-box; user-select: none; }
+  * {
+    box-sizing: border-box;
+    user-select: none;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+  }
+  ::-webkit-scrollbar { width: 5px; height: 5px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.17);
+    border-radius: 999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.32);
+  }
+
   html, body {
     margin: 0;
     padding: 0;
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: #17181C;
+    background: #1B1C20;
     color: var(--text-main);
     font-family: var(--sans);
     font-size: 13px;
@@ -52,7 +70,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
   svg { display: block; flex-shrink: 0; }
 
-  /* Frameless Win32 Edge Resize Hit Strips (active when not maximized) */
+  /* Frameless Win32 Edge Resize Hit Strips */
   .resize-n { position: fixed; top: 0; left: 10px; right: 140px; height: 4px; cursor: ns-resize; z-index: 9000; }
   .resize-nw { position: fixed; top: 0; left: 0; width: 10px; height: 10px; cursor: nwse-resize; z-index: 9001; }
   .resize-ne { position: fixed; top: 0; right: 0; width: 6px; height: 6px; cursor: nesw-resize; z-index: 9001; }
@@ -70,13 +88,9 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   body.is-macos .resize-e,
   body.is-macos .win-controls { display: none !important; }
 
-  /* macOS Native Traffic Lights (🔴 🟡 🟢) Left Inset inside 38px Tab Strip */
-  body.is-macos .tab-row {
-    padding-left: 78px;
-  }
-  body.is-macos .tabs-strip {
-    max-width: calc(100vw - 165px);
-  }
+  /* macOS Native Traffic Lights Left Inset */
+  body.is-macos .tab-row { padding-left: 78px; }
+  body.is-macos .tabs-strip { max-width: calc(100vw - 165px); }
 
   /* ================= ROW 1: FRAMELESS CHROME TAB STRIP (38px) ================= */
   .tab-row {
@@ -86,6 +100,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     padding: 0 0 0 6px;
     background: var(--chrome-frame);
     position: relative;
+    z-index: 700;
   }
 
   .tab-search-btn {
@@ -121,7 +136,6 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   }
   .tabs-strip::-webkit-scrollbar { display: none; }
 
-  /* Chrome Material You Connected Folder Tab */
   .tab-item {
     position: relative;
     display: flex;
@@ -138,7 +152,6 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     flex-shrink: 0;
     transition: color 0.12s ease;
   }
-  /* Subtle 16px vertical divider between inactive tabs (Chrome style) */
   .tab-item::after {
     content: '';
     position: absolute;
@@ -150,12 +163,8 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     opacity: 0.7;
     pointer-events: none;
   }
-  .tab-item:hover:not(.active) {
-    color: var(--text-main);
-  }
-  .tab-item:hover:not(.active) .tab-hover-bg {
-    opacity: 1;
-  }
+  .tab-item:hover:not(.active) { color: var(--text-main); }
+  .tab-item:hover:not(.active) .tab-hover-bg { opacity: 1; }
   .tab-hover-bg {
     position: absolute;
     inset: 2px 3px 4px 3px;
@@ -170,17 +179,11 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     color: var(--text-main);
     z-index: 3;
   }
-  /* Hide vertical dividers adjacent to active tab */
   .tab-item.active::after,
   .tab-item.before-active::after,
-  .tab-item:last-child::after {
-    opacity: 0 !important;
-  }
-  /* Chrome Liquid Inverted Bottom Corner Fillets on Active Tab */
+  .tab-item:last-child::after { opacity: 0 !important; }
   .tab-item.active .tab-curve-l,
-  .tab-item.active .tab-curve-r {
-    display: block;
-  }
+  .tab-item.active .tab-curve-r { display: block; }
   .tab-curve-l, .tab-curve-r {
     display: none;
     position: absolute;
@@ -197,10 +200,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     right: -8px;
     background: radial-gradient(circle at 100% 0, transparent 8px, var(--chrome-toolbar) 8.4px);
   }
-
-  .tab-item.hibernated {
-    opacity: 0.68;
-  }
+  .tab-item.hibernated { opacity: 0.68; }
 
   .tab-fav-wrap {
     position: relative;
@@ -227,9 +227,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     border-radius: 50%;
     border: 1.2px solid var(--chrome-frame);
   }
-  .tab-item.active .tab-c-dot {
-    border-color: var(--chrome-toolbar);
-  }
+  .tab-item.active .tab-c-dot { border-color: var(--chrome-toolbar); }
 
   .tab-title {
     flex: 1;
@@ -240,9 +238,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     font-weight: 450;
     z-index: 1;
   }
-  .tab-item.active .tab-title {
-    font-weight: 500;
-  }
+  .tab-item.active .tab-title { font-weight: 500; }
 
   .tab-sleep-pill {
     font-family: var(--mono);
@@ -259,13 +255,12 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     font-weight: 700;
     color: var(--emerald);
     background: rgba(52, 211, 153, 0.14);
-    border: 1px solid rgba(52, 211, 153, 0.32);
+    border: 1px solid rgba(52, 211, 153, 0.35);
     padding: 0 4px;
     border-radius: 4px;
     z-index: 1;
     flex-shrink: 0;
   }
-
   .tab-close {
     width: 18px;
     height: 18px;
@@ -278,18 +273,21 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     justify-content: center;
     cursor: pointer;
     padding: 0;
+    opacity: 0.72;
     z-index: 1;
-    transition: background 0.12s ease, color 0.12s ease;
+    flex-shrink: 0;
+    transition: background 0.12s ease, color 0.12s ease, opacity 0.12s ease;
   }
+  .tab-item:hover .tab-close { opacity: 1; }
   .tab-close:hover {
-    background: rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.15);
     color: #FFFFFF;
   }
 
   .new-tab-btn {
     width: 28px;
     height: 28px;
-    margin: 0 4px 5px 2px;
+    margin: 0 4px 3px 2px;
     border-radius: 50%;
     border: none;
     background: transparent;
@@ -302,44 +300,44 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     transition: background 0.12s ease, color 0.12s ease;
   }
   .new-tab-btn:hover {
-    background: var(--chrome-hover);
+    background: var(--chrome-hover-strong);
     color: #FFFFFF;
   }
 
-  /* Native Frameless Titlebar Drag Area */
   .titlebar-drag {
     flex: 1;
     height: 100%;
-    min-width: 24px;
+    min-width: 48px;
     display: flex;
     align-items: center;
     justify-content: flex-end;
     gap: 6px;
-    padding-right: 8px;
+    padding-right: 10px;
   }
 
   .status-chip {
     height: 22px;
-    padding: 0 9px;
+    padding: 0 10px;
     border-radius: 999px;
     border: 1px solid var(--chrome-border);
-    background: var(--chrome-surface);
+    background: #282A30;
     color: var(--text-main);
     font-size: 11px;
-    font-weight: 600;
+    font-weight: 500;
     display: inline-flex;
     align-items: center;
     gap: 5px;
     cursor: pointer;
     white-space: nowrap;
   }
+  .status-chip:hover { background: #32353D; }
   .status-chip.gold {
     background: var(--banana-soft);
     border-color: rgba(245, 197, 24, 0.45);
     color: var(--banana);
+    font-weight: 600;
   }
 
-  /* Windows 11 Native Caption Controls (Minimize / Maximize / Close) */
   .win-controls {
     display: flex;
     align-items: stretch;
@@ -347,7 +345,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     flex-shrink: 0;
   }
   .win-btn {
-    width: 45px;
+    width: 46px;
     height: 38px;
     border: none;
     background: transparent;
@@ -360,7 +358,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     transition: background 0.1s ease, color 0.1s ease;
   }
   .win-btn:hover {
-    background: rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.09);
     color: #FFFFFF;
   }
   .win-btn.win-close:hover {
@@ -374,9 +372,11 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     display: flex;
     align-items: center;
     gap: 4px;
-    padding: 0 10px 0 8px;
+    padding: 0 8px;
     background: var(--chrome-toolbar);
-    border-bottom: 1px solid #1B1C20;
+    border-bottom: 1px solid var(--chrome-divider);
+    position: relative;
+    z-index: 700;
   }
 
   .chrome-icon-btn {
@@ -400,8 +400,8 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     color: #FFFFFF;
   }
   .chrome-icon-btn.active {
-    background: rgba(255, 255, 255, 0.12);
-    color: #FFFFFF;
+    background: var(--blue-soft);
+    color: var(--blue-focus);
   }
   .chrome-icon-btn .dot-badge {
     display: none;
@@ -414,11 +414,8 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     background: var(--banana);
     box-shadow: 0 0 0 2px var(--chrome-toolbar);
   }
-  .chrome-icon-btn.has-alert .dot-badge {
-    display: block;
-  }
+  .chrome-icon-btn.has-alert .dot-badge { display: block; }
 
-  /* 999px Full-Pill Chrome Omnibox */
   .url-wrap {
     flex: 1;
     height: 32px;
@@ -433,11 +430,9 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     min-width: 180px;
     transition: background 0.12s ease, border-color 0.12s ease;
   }
-  .url-wrap:hover:not(:focus-within) {
-    background: var(--chrome-omnibox-hover);
-  }
+  .url-wrap:hover:not(:focus-within) { background: var(--chrome-omnibox-hover); }
   .url-wrap:focus-within {
-    background: #18191D;
+    background: #17181C;
     border-color: var(--blue-focus);
   }
 
@@ -460,19 +455,20 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     background: rgba(255, 255, 255, 0.1);
     color: #FFFFFF;
   }
-  .omni-icon-btn.omni-site-btn {
-    background: rgba(255, 255, 255, 0.05);
+  .omni-icon-btn.omni-site-btn { background: rgba(255, 255, 255, 0.05); }
+  .omni-icon-btn.omni-site-btn.dns-protected {
+    color: var(--emerald);
+    background: rgba(52, 211, 153, 0.13);
   }
-  .omni-icon-btn.omni-site-btn:hover {
-    background: rgba(255, 255, 255, 0.12);
+  .omni-icon-btn.omni-site-btn.active {
+    color: var(--blue-focus);
+    background: var(--blue-soft);
   }
   .omni-icon-btn.gold-active {
     color: var(--banana);
     background: var(--banana-soft);
   }
-  .omni-icon-btn.gold-active:hover {
-    background: rgba(245, 197, 24, 0.24);
-  }
+  .omni-icon-btn.gold-active:hover { background: rgba(245, 197, 24, 0.24); }
 
   #url-input {
     flex: 1;
@@ -489,10 +485,9 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   }
   #url-input::placeholder { color: var(--text-dim); }
 
-  /* Right-Side Chrome Profile Avatar Ring */
   .profile-avatar-btn {
-    width: 28px;
-    height: 28px;
+    width: 30px;
+    height: 30px;
     border-radius: 50%;
     border: none;
     background: transparent;
@@ -503,6 +498,11 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     cursor: pointer;
     flex-shrink: 0;
     margin: 0 1px;
+    transition: background 0.12s ease;
+  }
+  .profile-avatar-btn:hover,
+  .profile-avatar-btn.active {
+    background: rgba(255, 255, 255, 0.1);
   }
   .profile-ring {
     width: 24px;
@@ -518,21 +518,200 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     font-weight: 700;
     transition: transform 0.12s ease;
   }
-  .profile-avatar-btn:hover .profile-ring {
-    transform: scale(1.06);
+  .profile-avatar-btn:hover .profile-ring { transform: scale(1.05); }
+
+  /* ================= RIGHT-ALIGNED CHROME POPOVER / SIDE PANEL (372px, ZERO DEAD SPACE) ================= */
+  .popover-backdrop {
+    display: none;
+    position: fixed;
+    inset: 82px 0 0 0;
+    background: transparent;
+    z-index: 580;
+  }
+  body.deck-open:not(.live-web) .popover-backdrop {
+    display: block;
   }
 
-  /* ================= CLEAN MATERIAL DRAWER (226px -> Total 308px, Zero HWND Overlap) ================= */
+  .side-dock-rail {
+    display: none;
+    position: fixed;
+    top: 82px;
+    right: 0;
+    bottom: 0;
+    width: 384px;
+    background: #1B1C20;
+    border-left: 1px solid #2F323A;
+    z-index: 590;
+  }
+  body.deck-open.live-web .side-dock-rail {
+    display: block;
+  }
+
   .command-deck {
     display: none;
-    height: 226px;
+    position: fixed;
+    top: 88px;
+    right: 8px;
+    width: 368px;
+    max-height: calc(100vh - 98px);
     background: var(--chrome-surface);
-    border-bottom: 1px solid var(--chrome-divider);
-    padding: 12px 16px;
-    overflow-y: auto;
+    border: 1px solid #3B3F48;
+    border-radius: 14px;
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.32);
+    z-index: 610;
+    flex-direction: column;
+    overflow: hidden;
   }
-  .command-deck.open { display: block; }
+  body.deck-open.live-web .command-deck {
+    top: 88px;
+    right: 8px;
+    max-height: calc(100vh - 96px);
+  }
+  .command-deck.open {
+    display: flex;
+  }
 
+  .popover-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 44px;
+    padding: 0 10px 0 14px;
+    border-bottom: 1px solid #32353D;
+    background: #282A30;
+    flex-shrink: 0;
+  }
+  .popover-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .popover-back-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    border: none;
+    background: transparent;
+    color: var(--icon-fg);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    margin-left: -4px;
+  }
+  .popover-back-btn:hover {
+    background: var(--chrome-hover);
+    color: #FFFFFF;
+  }
+  .popover-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-main);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .popover-body {
+    padding: 12px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    flex: 1;
+  }
+
+  /* Chrome 3-Dots Vertical Menu Rows */
+  .cmenu-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: -4px;
+  }
+  .cmenu-item {
+    width: 100%;
+    min-height: 34px;
+    padding: 0 10px;
+    border-radius: 8px;
+    border: none;
+    background: transparent;
+    color: var(--text-main);
+    font-family: var(--sans);
+    font-size: 12.5px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    cursor: pointer;
+    text-align: left;
+    transition: background 0.1s ease;
+  }
+  .cmenu-item:hover { background: var(--chrome-hover-strong); }
+  .cmenu-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .cmenu-left span {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .cmenu-kbd {
+    font-size: 11px;
+    color: var(--text-dim);
+    font-family: var(--mono);
+    flex-shrink: 0;
+  }
+  .cmenu-badge {
+    font-size: 10.5px;
+    font-family: var(--mono);
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+  .cmenu-badge.green {
+    background: var(--emerald-soft);
+    color: var(--emerald);
+  }
+  .cmenu-badge.gold {
+    background: var(--banana-soft);
+    color: var(--banana);
+    font-weight: 600;
+  }
+  .cmenu-sep {
+    height: 1px;
+    background: #33363F;
+    margin: 5px 4px;
+  }
+
+  .lang-seg {
+    display: inline-flex;
+    background: #1B1C20;
+    border: 1px solid var(--chrome-border);
+    border-radius: 999px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .lang-seg button {
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 9px;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+  .lang-seg button.active {
+    background: var(--blue-focus);
+    color: #111318;
+  }
+
+  /* Reusable Pills & Cards inside Popover */
   .pill-btn {
     height: 28px;
     border-radius: 999px;
@@ -553,21 +732,21 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   }
   .pill-btn:hover {
     background: var(--chrome-elev);
-    border-color: #4A4E57;
+    border-color: #4D525D;
   }
   .pill-btn.active-gold {
-    background: rgba(138, 180, 248, 0.16);
+    background: var(--blue-soft);
     border-color: rgba(138, 180, 248, 0.45);
     color: #D2E3FC;
   }
   .pill-btn.cta-gold {
     background: var(--banana-soft);
-    border-color: rgba(245, 197, 24, 0.5);
+    border-color: rgba(245, 197, 24, 0.48);
     color: var(--banana);
   }
   .pill-btn.active-green {
     background: var(--emerald-soft);
-    border-color: rgba(52, 211, 153, 0.4);
+    border-color: rgba(52, 211, 153, 0.42);
     color: var(--emerald);
   }
   .update-ready-pill {
@@ -577,28 +756,19 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     font-weight: 700;
   }
 
-  .deck-header {
+  .deck-stack {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 11px;
-    gap: 10px;
-  }
-  .deck-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
-
-  .deck-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    flex-direction: column;
     gap: 10px;
   }
   .deck-card {
     background: var(--chrome-card);
     border: 1px solid var(--chrome-border);
-    border-radius: 12px;
-    padding: 12px 14px;
+    border-radius: 11px;
+    padding: 11px 12px;
   }
   .deck-card h4 {
-    margin: 0 0 6px;
+    margin: 0 0 5px;
     font-size: 11.5px;
     color: var(--text-muted);
     font-weight: 500;
@@ -613,22 +783,74 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     font-size: 11px;
     color: var(--text-muted);
     margin-top: 3px;
+    line-height: 1.4;
   }
 
-  .container-cards {
+  .mini-stat-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
-    gap: 8px;
-    max-height: 132px;
-    overflow-y: auto;
-    padding-right: 2px;
+    grid-template-columns: 1fr 1fr;
+    gap: 7px;
+  }
+  .mini-stat {
+    background: #202227;
+    border: 1px solid #32353E;
+    border-radius: 9px;
+    padding: 8px 10px;
+  }
+  .mini-stat-lbl { font-size: 10.5px; color: var(--text-muted); }
+  .mini-stat-val { font-family: var(--mono); font-size: 15px; font-weight: 700; margin-top: 2px; }
+
+  /* 1-Click Secure DNS (DoH + ECH) Selector Grid */
+  .dns-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    margin-top: 8px;
+  }
+  .dns-opt {
+    background: #1E2025;
+    border: 1px solid #343841;
+    border-radius: 9px;
+    padding: 8px 9px;
+    text-align: left;
+    cursor: pointer;
+    color: var(--text-main);
+    transition: border-color 0.12s ease, background 0.12s ease;
+  }
+  .dns-opt:hover {
+    background: #252830;
+    border-color: #4B505E;
+  }
+  .dns-opt.selected {
+    background: rgba(52, 211, 153, 0.12);
+    border-color: var(--emerald);
+  }
+  .dns-opt-title {
+    font-size: 11.5px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+  }
+  .dns-opt-sub {
+    font-size: 10px;
+    color: var(--text-muted);
+    margin-top: 2px;
+  }
+
+  /* Vertical 1-Column Profile Cards inside 368px Popover (Never Clipped!) */
+  .container-cards {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
   }
   .c-card {
     position: relative;
     background: var(--chrome-card);
     border: 1px solid var(--chrome-border);
-    border-radius: 12px;
-    padding: 10px 12px;
+    border-radius: 11px;
+    padding: 9px 11px;
     cursor: pointer;
     transition: border-color 0.12s ease, background 0.12s ease;
   }
@@ -637,22 +859,19 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
-    margin-bottom: 5px;
+    gap: 8px;
   }
   .c-card-title {
     font-weight: 600;
     font-size: 12.5px;
     display: flex;
     align-items: center;
-    gap: 7px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    gap: 8px;
+    min-width: 0;
   }
   .c-mini-ring {
-    width: 21px;
-    height: 21px;
+    width: 24px;
+    height: 24px;
     border-radius: 50%;
     border: 2px solid #3B82F6;
     background: #1B1C20;
@@ -671,8 +890,8 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     flex-shrink: 0;
   }
   .c-act-btn {
-    min-width: 22px;
-    height: 22px;
+    min-width: 24px;
+    height: 24px;
     border-radius: 6px;
     border: none;
     background: transparent;
@@ -681,7 +900,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    padding: 0 4px;
+    padding: 0 5px;
     font-size: 10px;
     font-weight: 600;
     transition: background 0.12s ease, color 0.12s ease;
@@ -698,12 +917,19 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     background: rgba(232, 17, 35, 0.85);
     color: #FFFFFF;
   }
-  .c-card-desc { font-size: 11px; color: var(--text-muted); line-height: 1.3; }
+  .c-card-desc {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 4px;
+    padding-left: 32px;
+    line-height: 1.35;
+  }
   .c-proxy-pill {
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    margin-top: 4px;
+    margin-top: 5px;
+    margin-left: 32px;
     padding: 2px 7px;
     border-radius: 6px;
     background: rgba(52, 211, 153, 0.12);
@@ -711,34 +937,41 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     color: var(--emerald);
     font-family: var(--mono);
     font-size: 10px;
-    max-width: 100%;
+    max-width: calc(100% - 34px);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .c-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
 
+  /* Compact Vertical Profile & Proxy Editor fitting 344px */
   .profile-editor-bar {
     display: none;
     flex-direction: column;
-    gap: 6px;
-    background: #1B1C20;
+    gap: 8px;
+    background: #1C1E23;
     border: 1px solid var(--blue-focus);
-    border-radius: 10px;
-    padding: 7px 11px;
-    margin-bottom: 8px;
+    border-radius: 11px;
+    padding: 10px 11px;
+    margin-bottom: 10px;
   }
   .profile-editor-bar.open { display: flex; }
-  .profile-editor-row {
-    display: flex;
-    align-items: center;
-    gap: 7px;
+  .editor-field {
     width: 100%;
-    flex-wrap: wrap;
+    height: 29px;
+    border-radius: 8px;
+    border: 1px solid var(--chrome-border);
+    background: #262930;
+    color: var(--text-main);
+    padding: 0 10px;
+    font-size: 12px;
+    outline: none;
+    user-select: text;
   }
+  .editor-field:focus { border-color: var(--blue-focus); }
   .swatch-btn {
-    width: 18px;
-    height: 18px;
+    width: 19px;
+    height: 19px;
     border-radius: 50%;
     border: 2px solid transparent;
     cursor: pointer;
@@ -747,89 +980,100 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   }
   .swatch-btn.selected {
     border-color: #FFFFFF;
-    transform: scale(1.16);
+    transform: scale(1.14);
   }
 
   .log-list {
-    max-height: 132px;
+    max-height: 128px;
     overflow-y: auto;
     font-family: var(--mono);
     font-size: 11px;
-    background: #1B1C20;
+    background: #1D1F24;
     border: 1px solid var(--chrome-border);
-    border-radius: 10px;
-    padding: 6px 10px;
+    border-radius: 9px;
+    padding: 6px 9px;
   }
   .log-row {
     display: flex;
-    gap: 8px;
+    gap: 6px;
     padding: 4px 0;
-    border-bottom: 1px solid #26282E;
+    border-bottom: 1px solid #282B32;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .log-row:last-child { border-bottom: none; }
 
-  /* ================= CHROME NEW TAB & HIBERNATED CANVAS ================= */
+  /* ================= CLEAN MINIMALIST CHROME NEW TAB & HIBERNATED STAGE ================= */
   .canvas-stage {
     display: none;
     height: calc(100vh - 82px);
     overflow-y: auto;
-    padding: 36px 24px;
+    padding: 32px 24px 36px;
     background: #1F2024;
   }
-  body.deck-open .canvas-stage {
-    height: calc(100vh - 308px);
+  .canvas-stage.visible {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
   }
-  .canvas-stage.visible { display: flex; flex-direction: column; align-items: center; }
 
   .hero-box {
     width: 100%;
-    max-width: 840px;
-    margin-top: 12px;
+    max-width: 720px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
   }
-  .hero-head {
+
+  .nt-brand {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    margin-bottom: 20px;
-    flex-wrap: wrap;
     gap: 12px;
-  }
-  .hero-title {
-    display: flex;
-    align-items: center;
-    gap: 13px;
+    margin-bottom: 22px;
   }
   .hero-logo {
     width: 44px;
     height: 44px;
-    border-radius: 12px;
-    background: #2B2D33;
-    border: 1px solid rgba(245, 197, 24, 0.45);
+    border-radius: 13px;
+    background: #2A2C32;
+    border: 1px solid rgba(245, 197, 24, 0.42);
     display: flex;
     align-items: center;
     justify-content: center;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.24);
   }
-  .hero-title h1 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.3px; }
-  .hero-title p { margin: 3px 0 0; color: var(--text-muted); font-size: 12.5px; }
+  .nt-brand-title {
+    font-size: 25px;
+    font-weight: 650;
+    letter-spacing: -0.4px;
+    color: #F3F4F6;
+  }
 
-  /* Chrome-style Pill Search Bar on New Tab */
+  /* Clean Chrome Pill Search Box (Press Enter to search — zero clunky Open button) */
   .hero-search {
+    width: 100%;
+    max-width: 600px;
     display: flex;
     align-items: center;
     height: 46px;
     border-radius: 999px;
     background: #2B2D33;
-    border: 1px solid #3C4043;
-    padding: 0 6px 0 18px;
-    margin-bottom: 22px;
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
-    transition: border-color 0.12s ease, background 0.12s ease;
+    border: 1px solid #3C4048;
+    padding: 0 16px;
+    margin-bottom: 16px;
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.22);
+    transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+  }
+  .hero-search:hover:not(:focus-within) {
+    background: #2F3239;
+    border-color: #4A4F5A;
   }
   .hero-search:focus-within {
-    background: #30333A;
+    background: #30333B;
     border-color: var(--blue-focus);
+    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.32);
   }
   .hero-search input {
     flex: 1;
@@ -843,70 +1087,106 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     user-select: text;
   }
   .hero-search input::placeholder { color: var(--text-muted); }
-  .hero-go {
-    height: 34px;
-    padding: 0 18px;
-    border-radius: 999px;
+  .hero-enter-hint {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
     border: none;
-    background: var(--blue-focus);
-    color: #111318;
-    font-weight: 600;
-    font-size: 12.5px;
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     cursor: pointer;
-    white-space: nowrap;
+    padding: 0;
+    transition: background 0.12s ease, color 0.12s ease;
   }
-  .hero-go:hover { background: #AECBFA; }
+  .hero-enter-hint:hover {
+    background: var(--blue-soft);
+    color: var(--blue-focus);
+  }
 
-  .metrics-strip {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 10px;
-    margin-bottom: 20px;
+  /* Subtle 1-Row Status Micro-Pills (Replaces 4 bulky boxes & eliminates negative numbers!) */
+  .nt-status-bar {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 26px;
   }
-  .m-tile {
-    background: #27292E;
-    border: 1px solid #353840;
-    border-radius: 12px;
-    padding: 13px 15px;
+  .nt-chip {
+    height: 27px;
+    padding: 0 11px;
+    border-radius: 999px;
+    border: 1px solid #343740;
+    background: #26282E;
+    color: var(--text-muted);
+    font-size: 11.5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
   }
-  .m-label { font-size: 11px; color: var(--text-muted); margin-bottom: 5px; }
-  .m-val { font-family: var(--mono); font-size: 18px; font-weight: 600; }
+  .nt-chip:hover {
+    background: #2E3139;
+    border-color: #4A4E59;
+    color: var(--text-main);
+  }
+  .nt-chip strong {
+    color: var(--text-main);
+    font-weight: 600;
+  }
+  .nt-chip.dns-on {
+    border-color: rgba(52, 211, 153, 0.36);
+    color: var(--emerald);
+  }
+  .nt-chip.dns-on strong { color: var(--emerald); }
 
   .speed-grid {
+    width: 100%;
     display: grid;
     grid-template-columns: repeat(4, 1fr);
     gap: 10px;
   }
   .speed-card {
-    background: #27292E;
-    border: 1px solid #353840;
+    background: #26282E;
+    border: 1px solid #343740;
     border-radius: 12px;
     padding: 13px 14px;
     cursor: pointer;
-    transition: background 0.12s ease, border-color 0.12s ease;
+    transition: background 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
   }
   .speed-card:hover {
-    border-color: #525763;
-    background: #2E3138;
+    border-color: #4E5360;
+    background: #2D3038;
+    transform: translateY(-1px);
   }
   .speed-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
   .speed-icon {
     width: 30px;
     height: 30px;
     border-radius: 8px;
-    background: #1E1F23;
+    background: #1D1E22;
     color: var(--icon-fg);
     display: inline-flex;
     align-items: center;
     justify-content: center;
   }
-  .speed-tag { font-size: 10px; padding: 2px 7px; border-radius: 999px; background: #1E1F23; color: var(--text-muted); font-family: var(--mono); }
-  .speed-name { font-weight: 600; font-size: 13px; margin-bottom: 2px; }
+  .speed-tag {
+    font-size: 10px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: #1D1E22;
+    color: var(--text-muted);
+    font-family: var(--mono);
+  }
+  .speed-name { font-weight: 600; font-size: 13px; margin-bottom: 2px; color: #F1F3F5; }
   .speed-url { font-size: 11px; color: var(--text-dim); font-family: var(--mono); }
 
   .sleep-card {
-    margin-top: 48px;
-    max-width: 500px;
+    max-width: 480px;
     width: 100%;
     background: #27292E;
     border: 1px solid var(--chrome-border);
@@ -914,6 +1194,18 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     padding: 28px;
     text-align: center;
   }
+  .wake-btn {
+    height: 36px;
+    padding: 0 22px;
+    border-radius: 999px;
+    border: none;
+    background: var(--blue-focus);
+    color: #111318;
+    font-weight: 600;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .wake-btn:hover { background: #AECBFA; }
 
   .toast-bar {
     position: fixed;
@@ -927,7 +1219,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     border-radius: 999px;
     font-size: 11.5px;
     font-weight: 500;
-    max-width: 410px;
+    max-width: 420px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -947,17 +1239,14 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
   <!-- ================= ROW 1: FRAMELESS CHROME TAB STRIP ================= -->
   <div class="tab-row">
-    <!-- Top-Left Chrome Chevron Button (Tab & Container Workspace Switcher) -->
-    <button class="tab-search-btn" onclick="sendCmd({type:'toggle_deck', tab:'containers'})" title="Tabs & Multi-Account Containers">
+    <button class="tab-search-btn" onclick="sendCmd({type:'toggle_deck', tab:'containers'})" title="Tabs & Isolated Profiles">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <polyline points="6 9 12 15 18 9"></polyline>
       </svg>
     </button>
 
-    <!-- Connected Material You Folder Tabs -->
     <div class="tabs-strip" id="tabs-strip"></div>
 
-    <!-- Adjacent Circular '+' New Tab Button -->
     <button class="new-tab-btn" id="btn-new-tab" onclick="sendCmd({type:'new_tab'})" title="New Tab (Ctrl+T)">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
         <line x1="12" y1="5" x2="12" y2="19"></line>
@@ -965,7 +1254,6 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       </svg>
     </button>
 
-    <!-- Native Titlebar Drag Region + Conditional Undo / Update Chips -->
     <div class="titlebar-drag" id="titlebar-drag">
       <button class="status-chip" id="undo-btn" style="display:none" onclick="event.stopPropagation(); sendCmd({type:'undo_close_tab'})"></button>
       <button class="status-chip gold" id="update-pill" style="display:none" onclick="event.stopPropagation(); sendCmd({type:'toggle_deck', tab:'updates'})" title="Update Ready">
@@ -973,7 +1261,6 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       </button>
     </div>
 
-    <!-- Flush Windows 11 Minimize / Maximize / Close Controls -->
     <div class="win-controls">
       <button class="win-btn" onclick="sendCmd({type:'window_minimize'})" title="Minimize">
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.2">
@@ -996,7 +1283,6 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
   <!-- ================= ROW 2: CHROME MATERIAL TOOLBAR & PILL OMNIBOX ================= -->
   <div class="nav-row">
-    <!-- Back / Forward / Reload Monochrome Vector Icons -->
     <button class="chrome-icon-btn" onclick="sendCmd({type:'nav_back'})" title="Back">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
         <line x1="19" y1="12" x2="5" y2="12"></line>
@@ -1016,32 +1302,23 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       </svg>
     </button>
 
-    <!-- 999px Full-Pill Chrome Omnibox (Zero Numbers, Contextual Vector Action Icons) -->
     <div class="url-wrap">
-      <button class="omni-icon-btn omni-site-btn" id="shield-pill" onclick="sendCmd({type:'toggle_deck', tab:'shield'})" title="Site Controls & Banana Shield">
+      <button class="omni-icon-btn omni-site-btn" id="shield-pill" onclick="sendCmd({type:'toggle_deck', tab:'shield'})" title="Banana Shield & 1-Click Secure DNS">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
           <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
         </svg>
         <span id="shield-count" style="display:none">0</span>
       </button>
 
-      <span id="default-c-dot" style="display:none"></span>
-      <span id="default-c-name" style="display:none"></span>
-      <span id="active-c-dot" style="display:none"></span>
-      <span id="active-c-label" style="display:none"></span>
-
       <input id="url-input" type="text" spellcheck="false" autocomplete="off"
         placeholder="Search Google / DuckDuckGo or type a URL" />
 
-      <!-- Contextual Smart Vector Actions inside Omnibox -->
       <button class="omni-icon-btn gold-active" id="media-pill" style="display:none" onclick="sendCmd({type:'toggle_deck', tab:'media'})" title="Video / Audio Detected — Click to Download">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
           <polyline points="7 10 12 15 17 10"></polyline>
           <line x1="12" y1="15" x2="12" y2="3"></line>
         </svg>
-        <span id="lbl-media" style="display:none"></span>
-        <span id="media-count" style="display:none">0</span>
       </button>
 
       <button class="omni-icon-btn" id="audio-pill" style="display:none" onclick="sendCmd({type:'toggle_audio_only'})" title="Audio-Only Mode (0% GPU Video Paint)">
@@ -1049,7 +1326,6 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
           <path d="M3 18v-6a9 9 0 0 1 18 0v6"></path>
           <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"></path>
         </svg>
-        <span id="lbl-audio" style="display:none"></span>
       </button>
 
       <button class="omni-icon-btn" id="pip-pill" style="display:none" onclick="sendCmd({type:'trigger_pip'})" title="Picture-in-Picture Floating Video">
@@ -1071,7 +1347,6 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       </button>
     </div>
 
-    <!-- Right-Side Circular Chrome Toolbar Icons: Downloads, Memory Saver, Container Profile Ring, 3-Dots Menu -->
     <button class="chrome-icon-btn" id="dl-toolbar-btn" onclick="sendCmd({type:'toggle_deck', tab:'media'})" title="Downloads & Media Grabber">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
         <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -1089,11 +1364,11 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       <span id="ram-mb" style="display:none">-- MB</span>
     </button>
 
-    <button class="profile-avatar-btn" id="container-picker-btn" onclick="sendCmd({type:'toggle_deck', tab:'containers'})" title="Active Isolated Container Profile">
+    <button class="profile-avatar-btn" id="container-picker-btn" onclick="sendCmd({type:'toggle_deck', tab:'containers'})" title="Active Isolated Profile">
       <div class="profile-ring" id="profile-ring">P</div>
     </button>
 
-    <button class="chrome-icon-btn" id="menu-btn" onclick="sendCmd({type:'toggle_deck'})" title="Customize and Control Banana Browser">
+    <button class="chrome-icon-btn" id="menu-btn" onclick="sendCmd({type:'toggle_deck', tab:'menu'})" title="Customize and Control Banana Browser">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
         <circle cx="12" cy="5" r="1.75"></circle>
         <circle cx="12" cy="12" r="1.75"></circle>
@@ -1102,194 +1377,348 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     </button>
   </div>
 
-  <!-- ================= EXPANDABLE MATERIAL DRAWER (ZERO HWND OVERLAP) ================= -->
+  <!-- Click-outside backdrop on New Tab + Right Side Rail when docked beside live webpage -->
+  <div class="popover-backdrop" onclick="sendCmd({type:'close_deck'})"></div>
+  <div class="side-dock-rail"></div>
+
+  <!-- ================= RIGHT-ALIGNED CHROME POPOVER / SIDE PANEL (368px) ================= -->
   <div class="command-deck" id="command-deck">
-    <div class="deck-header">
-      <div class="deck-tabs">
-        <button class="pill-btn" id="dtab-containers" onclick="switchDeckTab('containers')"><span data-i18n="deck_containers">Profiles & Containers</span></button>
-        <button class="pill-btn" id="dtab-media" onclick="switchDeckTab('media')"><span data-i18n="deck_media">Downloads & Media</span></button>
-        <button class="pill-btn" id="dtab-ram" onclick="switchDeckTab('ram')"><span data-i18n="deck_ram">Memory Saver</span></button>
-        <button class="pill-btn" id="dtab-shield" onclick="switchDeckTab('shield')"><span data-i18n="deck_shield">Privacy Shield</span></button>
-        <button class="pill-btn" id="dtab-digest" onclick="switchDeckTab('digest')"><span data-i18n="deck_digest">Page Digest</span></button>
-        <button class="pill-btn" id="dtab-updates" onclick="switchDeckTab('updates')"><span data-i18n="deck_updates">About & Update</span></button>
-      </div>
-      <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
-        <button class="pill-btn" style="height:26px;padding:0 10px" onclick="sendCmd({type:'navigate', url:'banana://newtab'})" title="New Tab Home">Home</button>
-        <button class="pill-btn" style="height:26px;padding:0 10px" onclick="sendCmd({type:'trigger_translate'})" title="Inline Bilingual Translate EN ↔ VI (Alt+A)"><span id="lbl-trans">Translate (Alt+A)</span></button>
-        <button class="pill-btn" style="height:26px;padding:0 10px" onclick="sendCmd({type:'extract_digest'})" title="Extract Instant Page Digest"><span id="lbl-digest">Digest</span></button>
-        <button class="pill-btn" style="height:26px;padding:0 10px" onclick="sendCmd({type:'hibernate_background_tabs'})" title="Hibernate background tabs to 0 MB"><span id="lbl-sleep">Sleep Tabs</span></button>
-        <button class="pill-btn" style="height:26px;padding:0 10px" onclick="toggleLang()" id="lang-btn" title="Switch UI Language EN / VI">EN</button>
-        <button class="chrome-icon-btn" style="width:26px;height:26px" onclick="sendCmd({type:'close_deck'})" title="Close">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-            <line x1="18" y1="6" x2="6" y2="18"></line>
-            <line x1="6" y1="6" x2="18" y2="18"></line>
+    <div class="popover-header">
+      <div class="popover-title-wrap">
+        <button class="popover-back-btn" id="popover-back-btn" onclick="sendCmd({type:'toggle_deck', tab:'menu'})" title="Back to Menu">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="19" y1="12" x2="5" y2="12"></line>
+            <polyline points="12 19 5 12 12 5"></polyline>
           </svg>
         </button>
+        <span class="popover-title" id="popover-title">Banana Browser</span>
       </div>
+      <button class="chrome-icon-btn" style="width:26px;height:26px" onclick="sendCmd({type:'close_deck'})" title="Close (Esc)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
     </div>
 
-    <!-- PANE 1: MULTI-ACCOUNT CONTAINERS (FULL CREATE / EDIT / CLEAR / DELETE MANAGER) -->
-    <div id="pane-containers" style="display:none">
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;gap:8px">
-        <span style="font-size:11.5px;color:var(--text-muted)" id="profiles-summary-lbl">Isolated Multi-Account Profiles · Independent Cookies, LocalStorage & Logins</span>
-        <button class="pill-btn cta-gold" style="height:25px;padding:0 11px;font-size:11.5px" id="btn-add-profile" onclick="openProfileEditor(null)">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-          <span id="lbl-add-profile">Add Profile</span>
-        </button>
+    <div class="popover-body">
+      <!-- PANE 0: CHROME 3-DOTS VERTICAL MENU -->
+      <div id="pane-menu" style="display:none">
+        <div class="cmenu-list">
+          <button class="cmenu-item" onclick="sendCmd({type:'new_tab'}); sendCmd({type:'close_deck'})">
+            <span class="cmenu-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              <span data-i18n="menu_new_tab">New Tab</span>
+            </span>
+            <span class="cmenu-kbd" id="kbd-new-tab">Ctrl+T</span>
+          </button>
+
+          <button class="cmenu-item" onclick="sendCmd({type:'new_tab_in_container', container_id:'private'})">
+            <span class="cmenu-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h20"/><path d="M5 12 7 5h10l2 7"/><circle cx="7.5" cy="16.5" r="2.5"/><circle cx="16.5" cy="16.5" r="2.5"/><path d="M10 16.5h4"/></svg>
+              <span data-i18n="menu_private_tab">New Private Tab</span>
+            </span>
+            <span class="cmenu-badge" data-i18n="badge_ephemeral">0 Trace</span>
+          </button>
+
+          <div class="cmenu-sep"></div>
+
+          <button class="cmenu-item" onclick="openSubPane('containers')">
+            <span class="cmenu-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+              <span data-i18n="deck_containers">Profiles & Proxy</span>
+            </span>
+            <span class="cmenu-badge" id="menu-badge-profiles">5</span>
+          </button>
+
+          <button class="cmenu-item" onclick="openSubPane('shield')">
+            <span class="cmenu-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+              <span data-i18n="deck_shield">Privacy Shield & Secure DNS</span>
+            </span>
+            <span class="cmenu-badge green" id="menu-badge-dns">ON</span>
+          </button>
+
+          <button class="cmenu-item" onclick="openSubPane('media')">
+            <span class="cmenu-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span data-i18n="deck_media">Downloads & Media</span>
+            </span>
+            <span class="cmenu-badge" id="menu-badge-dl">0</span>
+          </button>
+
+          <button class="cmenu-item" onclick="openSubPane('ram')">
+            <span class="cmenu-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 14 15.5 10.5"/><path d="M20.3 18a9 9 0 1 0-16.6 0Z"/></svg>
+              <span data-i18n="deck_ram">Memory Saver</span>
+            </span>
+            <span class="cmenu-badge" id="menu-badge-ram">-- MB</span>
+          </button>
+
+          <div class="cmenu-sep"></div>
+
+          <button class="cmenu-item" onclick="sendCmd({type:'trigger_translate'}); sendCmd({type:'close_deck'})">
+            <span class="cmenu-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg>
+              <span data-i18n="menu_translate">Translate Page (EN ↔ VI)</span>
+            </span>
+            <span class="cmenu-kbd" id="kbd-trans">Alt+A</span>
+          </button>
+
+          <button class="cmenu-item" onclick="fromMenu=true; sendCmd({type:'extract_digest'})">
+            <span class="cmenu-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="16" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+              <span data-i18n="deck_digest">Instant Page Digest</span>
+            </span>
+          </button>
+
+          <button class="cmenu-item" onclick="sendCmd({type:'hibernate_background_tabs'}); sendCmd({type:'close_deck'})">
+            <span class="cmenu-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+              <span data-i18n="btn_hib_bg">Sleep Background Tabs</span>
+            </span>
+            <span class="cmenu-badge">0 MB</span>
+          </button>
+
+          <button class="cmenu-item" onclick="sendCmd({type:'navigate', url:'banana://newtab'})">
+            <span class="cmenu-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+              <span data-i18n="menu_home">Speed Dial Home</span>
+            </span>
+          </button>
+
+          <div class="cmenu-sep"></div>
+
+          <div class="cmenu-item" style="cursor:default">
+            <span class="cmenu-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+              <span data-i18n="menu_lang">Language</span>
+            </span>
+            <div class="lang-seg">
+              <button type="button" id="seg-lang-en" onclick="setLangExplicit('en')">EN</button>
+              <button type="button" id="seg-lang-vi" onclick="setLangExplicit('vi')">VI</button>
+            </div>
+          </div>
+
+          <button class="cmenu-item" onclick="openSubPane('updates')">
+            <span class="cmenu-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+              <span data-i18n="deck_updates">About Banana Browser</span>
+            </span>
+            <span class="cmenu-badge" id="menu-badge-ver">v0.8.0</span>
+          </button>
+        </div>
       </div>
 
-      <!-- Inline Create / Edit Profile Bar (with Per-Profile HTTP & SOCKS5 Proxy + Live IP Tester) -->
-      <div class="profile-editor-bar" id="profile-editor-bar">
-        <div class="profile-editor-row">
-          <span style="font-size:11.5px;font-weight:600;color:var(--blue-focus)" id="profile-editor-mode">New Profile</span>
-          <input id="profile-name-input" type="text" maxlength="28" style="flex:1;min-width:150px;height:25px;border-radius:999px;border:1px solid var(--chrome-border);background:#25272D;color:var(--text-main);padding:0 12px;font-size:12px;outline:none;user-select:text" placeholder="Profile name (e.g. Shop 3, TikTok, Accounting)..." />
-          <div style="display:flex;align-items:center;gap:5px" id="profile-color-swatches"></div>
-          <button class="pill-btn cta-gold" style="height:25px;padding:0 12px;font-size:11.5px" onclick="saveProfileEditor()" id="btn-save-profile">Save</button>
-          <button class="pill-btn" style="height:25px;padding:0 10px;font-size:11.5px" onclick="closeProfileEditor()" id="btn-cancel-profile">Cancel</button>
+      <!-- PANE 1: MULTI-ACCOUNT CONTAINERS & PER-PROFILE PROXY -->
+      <div id="pane-containers" style="display:none">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;gap:8px">
+          <span style="font-size:11.5px;color:var(--text-muted);line-height:1.3" id="profiles-summary-lbl">5 Isolated Profiles · Independent Cookies & Proxy</span>
+          <button class="pill-btn cta-gold" style="height:26px;padding:0 11px;font-size:11.5px;flex-shrink:0" id="btn-add-profile" onclick="openProfileEditor(null)">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            <span id="lbl-add-profile">Add Profile</span>
+          </button>
         </div>
-        <div class="profile-editor-row">
-          <span style="font-size:11px;font-weight:600;color:var(--emerald);font-family:var(--mono)" id="profile-proxy-lbl">Proxy:</span>
-          <input id="profile-proxy-input" type="text" spellcheck="false" style="flex:1;min-width:210px;height:25px;border-radius:999px;border:1px solid var(--chrome-border);background:#25272D;color:var(--text-main);padding:0 12px;font-size:11.5px;font-family:var(--mono);outline:none;user-select:text" placeholder="Optional HTTP/SOCKS5: ip:port:user:pass or socks5://ip:port (blank = Direct)" />
-          <button class="pill-btn active-green" type="button" style="height:25px;padding:0 10px;font-size:11px" onclick="testCurrentEditorProxy()" id="btn-test-proxy">Test IP</button>
-          <span id="proxy-test-status" style="font-size:11px;font-family:var(--mono);color:var(--text-muted);max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+
+        <!-- Compact Vertical Create / Edit Profile Form (fits 344px cleanly!) -->
+        <div class="profile-editor-bar" id="profile-editor-bar">
+          <div style="display:flex;align-items:center;justify-content:space-between">
+            <span style="font-size:11.5px;font-weight:600;color:var(--blue-focus)" id="profile-editor-mode">New Profile</span>
+            <div style="display:flex;align-items:center;gap:5px" id="profile-color-swatches"></div>
+          </div>
+          <input id="profile-name-input" class="editor-field" type="text" maxlength="28" placeholder="Profile name (e.g. Shop 3, TikTok, Work)..." />
+          <input id="profile-proxy-input" class="editor-field" type="text" spellcheck="false" style="font-family:var(--mono);font-size:11px" placeholder="Optional Proxy: ip:port:user:pass or socks5://ip:port" />
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+            <button class="pill-btn active-green" type="button" style="height:25px;padding:0 10px;font-size:11px" onclick="testCurrentEditorProxy()" id="btn-test-proxy">Test IP</button>
+            <div style="display:flex;gap:5px">
+              <button class="pill-btn" style="height:25px;padding:0 10px;font-size:11.5px" onclick="closeProfileEditor()" id="btn-cancel-profile">Cancel</button>
+              <button class="pill-btn cta-gold" style="height:25px;padding:0 13px;font-size:11.5px" onclick="saveProfileEditor()" id="btn-save-profile">Save</button>
+            </div>
+          </div>
+          <div id="proxy-test-status" style="font-size:11px;font-family:var(--mono);color:var(--text-muted);line-height:1.35;word-break:break-word"></div>
+        </div>
+
+        <div class="container-cards" id="container-cards-grid"></div>
+      </div>
+
+      <!-- PANE 2: DOWNLOADS & MEDIA GRABBER -->
+      <div id="pane-media" style="display:none">
+        <div class="deck-stack">
+          <div class="deck-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:7px;gap:6px;flex-wrap:wrap">
+              <span style="font-weight:600;font-size:12px" data-i18n="media_detected_hdr">Detected Video / Audio</span>
+              <div style="display:flex;gap:5px" id="ytdlp-controls"></div>
+            </div>
+            <div class="log-list" id="detected-media-list" style="max-height:110px;margin-bottom:8px"></div>
+            <div style="display:flex;gap:6px">
+              <input id="direct-dl-input" type="text" class="editor-field" style="flex:1;height:28px;border-radius:999px;padding:0 11px;font-size:11.5px" placeholder="Paste direct MP4 / MP3 / ZIP URL..." />
+              <button class="pill-btn cta-gold" style="height:28px;padding:0 11px;font-size:11.5px" onclick="submitDirectTurboDownload()">4x</button>
+            </div>
+          </div>
+
+          <div class="deck-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:7px">
+              <span style="font-weight:600;font-size:12px" data-i18n="dl_queue_hdr">Download Queue (4-Thread)</span>
+              <button class="pill-btn" style="height:24px;padding:0 9px;font-size:11px" onclick="sendCmd({type:'open_downloads_folder'})"><span data-i18n="btn_open_dl">Folder</span></button>
+            </div>
+            <div class="log-list" id="download-jobs-list" style="max-height:165px"></div>
+          </div>
         </div>
       </div>
 
-      <div class="container-cards" id="container-cards-grid"></div>
-    </div>
+      <!-- PANE 3: MEMORY SAVER & GAMING RAM CAP -->
+      <div id="pane-ram" style="display:none">
+        <div class="deck-stack">
+          <div class="deck-card">
+            <h4 data-i18n="ram_actual">Physical Browser RAM</h4>
+            <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px">
+              <div class="big-metric" id="deck-total-ram">-- MB</div>
+              <span style="font-size:11px;color:var(--emerald);font-weight:600" id="deck-saved-ram">Eco Active</span>
+            </div>
+            <div class="sub-metric" id="deck-rust-ram">Rust Native Host: -- MB · -- OS processes</div>
+            <div class="sub-metric" id="deck-chrome-est">Multi-profile Chromium equivalent: ~-- MB</div>
+          </div>
 
-    <!-- PANE 2: MEDIA SNIFFER & 4-THREAD TURBO DOWNLOADER -->
-    <div id="pane-media" style="display:none">
-      <div style="display:grid;grid-template-columns: 1.05fr 1fr;gap:12px">
-        <div class="deck-card">
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:7px;gap:6px">
-            <span style="font-weight:600" data-i18n="media_detected_hdr">Detected Video / Audio Streams</span>
-            <div style="display:flex;gap:5px" id="ytdlp-controls"></div>
+          <div class="deck-card">
+            <h4 data-i18n="ram_actions">Instant Memory Reclamation</h4>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
+              <button class="pill-btn cta-gold" style="flex:1" onclick="sendCmd({type:'trim_memory'})"><span data-i18n="btn_trim">Trim WorkingSet</span></button>
+              <button class="pill-btn" style="flex:1" onclick="sendCmd({type:'hibernate_background_tabs'})"><span data-i18n="btn_hib_bg">Sleep BG Tabs</span></button>
+            </div>
+            <div class="sub-metric" id="mem-engine-sub" style="margin-top:7px">Win32 EmptyWorkingSet + EcoQoS E-Core</div>
           </div>
-          <div class="log-list" id="detected-media-list" style="max-height:90px;margin-bottom:7px"></div>
-          <div style="display:flex;gap:6px">
-            <input id="direct-dl-input" type="text" style="flex:1;height:28px;border-radius:999px;border:1px solid var(--chrome-border);background:#1B1C20;color:var(--text-main);padding:0 12px;font-size:12px;outline:none;user-select:text" placeholder="Paste direct MP4 / MP3 / ZIP / EXE URL for 4-Thread Turbo..." />
-            <button class="pill-btn cta-gold" onclick="submitDirectTurboDownload()">4x Turbo</button>
-          </div>
-        </div>
 
-        <div class="deck-card">
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:7px">
-            <span style="font-weight:600" data-i18n="dl_queue_hdr">4-Thread Turbo Download Queue</span>
-            <button class="pill-btn" style="height:25px" onclick="sendCmd({type:'open_downloads_folder'})"><span data-i18n="btn_open_dl">Downloads Folder</span></button>
+          <div class="deck-card">
+            <h4 data-i18n="gaming_cap">Hard Gaming RAM Cap</h4>
+            <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin-top:6px" id="cap-buttons">
+              <button class="pill-btn" style="padding:0" id="cap-off-btn" data-cap="0" onclick="sendCmd({type:'set_ram_cap', mb:0})">Off</button>
+              <button class="pill-btn" style="padding:0" data-cap="500" onclick="sendCmd({type:'set_ram_cap', mb:500})">500M</button>
+              <button class="pill-btn" style="padding:0" data-cap="800" onclick="sendCmd({type:'set_ram_cap', mb:800})">800M</button>
+              <button class="pill-btn" style="padding:0" data-cap="1200" onclick="sendCmd({type:'set_ram_cap', mb:1200})">1.2G</button>
+            </div>
+            <div class="sub-metric" style="margin-top:7px" data-i18n="cap_hint">Auto-hibernates background tabs above limit</div>
           </div>
-          <div class="log-list" id="download-jobs-list" style="max-height:124px"></div>
         </div>
       </div>
-    </div>
 
-    <!-- PANE 3: MEMORY SAVER & GAMING CAP -->
-    <div id="pane-ram" style="display:none">
-      <div class="deck-grid">
-        <div class="deck-card">
-          <h4 data-i18n="ram_actual">Actual Physical Browser RAM</h4>
-          <div class="big-metric" id="deck-total-ram">-- MB</div>
-          <div class="sub-metric" id="deck-rust-ram">Rust Native Host: -- MB · -- OS processes</div>
-        </div>
-        <div class="deck-card">
-          <h4 data-i18n="ram_vs_chrome">Saved vs Multi-Window Chromium</h4>
-          <div class="big-metric" style="color:var(--emerald)" id="deck-saved-ram">-0 MB</div>
-          <div class="sub-metric" id="deck-chrome-est">Equivalent Multi-Profile Setup: -- MB</div>
-        </div>
-        <div class="deck-card">
-          <h4 data-i18n="ram_actions">Instant Memory Reclamation</h4>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
-            <button class="pill-btn cta-gold" onclick="sendCmd({type:'trim_memory'})"><span data-i18n="btn_trim">Trim WorkingSet</span></button>
-            <button class="pill-btn" onclick="sendCmd({type:'hibernate_background_tabs'})"><span data-i18n="btn_hib_bg">Sleep BG Tabs</span></button>
+      <!-- PANE 4: PRIVACY SHIELD + 1-CLICK SECURE DNS (DoH + ECH) -->
+      <div id="pane-shield" style="display:none">
+        <div class="deck-stack">
+          <div class="deck-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+              <span style="font-weight:600;font-size:12.5px" data-i18n="shield_status">Banana Ad & Phishing Shield</span>
+              <button class="pill-btn active-green" style="height:24px;font-size:11px;padding:0 10px" id="btn-toggle-shield" onclick="sendCmd({type:'toggle_shield'})">ENABLED</button>
+            </div>
+            <div class="mini-stat-grid">
+              <div class="mini-stat">
+                <div class="mini-stat-lbl" data-i18n="stat_ads">Ads Blocked</div>
+                <div class="mini-stat-val" style="color:var(--banana)" id="sh-stat-ads">0</div>
+              </div>
+              <div class="mini-stat">
+                <div class="mini-stat-lbl" data-i18n="stat_trackers">Trackers Cut</div>
+                <div class="mini-stat-val" style="color:var(--emerald)" id="sh-stat-trk">0</div>
+              </div>
+              <div class="mini-stat">
+                <div class="mini-stat-lbl" data-i18n="stat_params">URLs Cleaned</div>
+                <div class="mini-stat-val" id="sh-stat-prm">0</div>
+              </div>
+              <div class="mini-stat">
+                <div class="mini-stat-lbl" data-i18n="stat_phish">Phishing Blocked</div>
+                <div class="mini-stat-val" style="color:#F87171" id="sh-stat-phs">0</div>
+              </div>
+            </div>
           </div>
-          <div class="sub-metric" id="mem-engine-sub" style="margin-top:8px">Win32 EmptyWorkingSet + EcoQoS E-Core</div>
-        </div>
-        <div class="deck-card">
-          <h4 data-i18n="gaming_cap">Hard Gaming RAM Cap</h4>
-          <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px" id="cap-buttons">
-            <button class="pill-btn" id="cap-off-btn" data-cap="0" onclick="sendCmd({type:'set_ram_cap', mb:0})">Off</button>
-            <button class="pill-btn" data-cap="500" onclick="sendCmd({type:'set_ram_cap', mb:500})">500 MB</button>
-            <button class="pill-btn" data-cap="800" onclick="sendCmd({type:'set_ram_cap', mb:800})">800 MB</button>
-            <button class="pill-btn" data-cap="1200" onclick="sendCmd({type:'set_ram_cap', mb:1200})">1.2 GB</button>
+
+          <!-- 1-CLICK SECURE DNS (DoH + TLS 1.3 ECH) -->
+          <div class="deck-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+              <span style="font-weight:600;font-size:12.5px" data-i18n="dns_hdr">1-Click Secure DNS (DoH + ECH)</span>
+              <button class="pill-btn" style="height:22px;padding:0 8px;font-size:10.5px" id="btn-verify-dns" onclick="verifyCurrentDns()">Verify</button>
+            </div>
+            <div class="sub-metric" data-i18n="dns_desc">Bypass ISP DNS blocks & encrypt SNI with 0 MB extra RAM</div>
+
+            <div class="dns-grid" id="dns-provider-grid">
+              <button type="button" class="dns-opt" data-dns="off" onclick="selectSecureDns('off')">
+                <div class="dns-opt-title"><span data-i18n="dns_off_lbl">System DNS</span></div>
+                <div class="dns-opt-sub" data-i18n="dns_off_sub">OS Default</div>
+              </button>
+              <button type="button" class="dns-opt" data-dns="cloudflare" onclick="selectSecureDns('cloudflare')">
+                <div class="dns-opt-title"><span>Cloudflare</span><span style="color:var(--banana);font-family:var(--mono);font-size:10px">1.1.1.1</span></div>
+                <div class="dns-opt-sub" data-i18n="dns_cf_sub">Fastest · Anti-Block</div>
+              </button>
+              <button type="button" class="dns-opt" data-dns="adguard" onclick="selectSecureDns('adguard')">
+                <div class="dns-opt-title"><span>AdGuard</span><span style="color:var(--emerald);font-family:var(--mono);font-size:10px">DoH</span></div>
+                <div class="dns-opt-sub" data-i18n="dns_ag_sub">Anti-Block + Ad DNS</div>
+              </button>
+              <button type="button" class="dns-opt" data-dns="google" onclick="selectSecureDns('google')">
+                <div class="dns-opt-title"><span>Google</span><span style="color:var(--blue-focus);font-family:var(--mono);font-size:10px">8.8.8.8</span></div>
+                <div class="dns-opt-sub" data-i18n="dns_gg_sub">Global Stable DoH</div>
+              </button>
+            </div>
+            <div id="dns-test-status" style="font-size:11px;font-family:var(--mono);color:var(--text-muted);margin-top:7px;line-height:1.35"></div>
           </div>
-          <div class="sub-metric" style="margin-top:8px" data-i18n="cap_hint">Auto-hibernates background tabs above limit</div>
+
+          <div class="deck-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+              <span style="font-size:11.5px;color:var(--text-muted)" data-i18n="recent_blocked_lbl">Recent Blocked Requests</span>
+              <button class="pill-btn" style="height:22px;padding:0 8px;font-size:10.5px" id="btn-test-phishing" onclick="sendCmd({type:'navigate', url:'https://vietcombank-verify-login.com/login'})">Test Phishing</button>
+            </div>
+            <div class="log-list" id="shield-logs" style="max-height:105px">
+              <div style="color:var(--text-dim)" id="shield-empty-msg">No ad or tracker requests blocked yet in this session.</div>
+            </div>
+          </div>
         </div>
       </div>
-    </div>
 
-    <!-- PANE 4: SHIELD (ADBLOCK-RUST + ANTI-PHISHING) -->
-    <div id="pane-shield" style="display:none">
-      <div style="display:grid;grid-template-columns: 290px 1fr;gap:12px">
-        <div class="deck-card">
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
-            <span style="font-weight:600" data-i18n="shield_status">Banana Shield Status</span>
-            <button class="pill-btn active-green" id="btn-toggle-shield" onclick="sendCmd({type:'toggle_shield'})">ENABLED</button>
-          </div>
-          <div class="sub-metric" id="shield-summary-line">Rules: -- · Ads Blocked: 0 · Trackers: 0</div>
-          <div class="sub-metric" id="shield-param-line" style="margin-top:4px">Trackers Stripped: 0 · Phishing Blocked: 0</div>
-          <div style="margin-top:10px">
-            <button class="pill-btn" id="btn-test-phishing" onclick="sendCmd({type:'navigate', url:'https://vietcombank-verify-login.com/login'})">Test Phishing Blocker</button>
+      <!-- PANE 5: PAGE DIGEST -->
+      <div id="pane-digest" style="display:none">
+        <div class="deck-stack">
+          <div class="deck-card" id="digest-box">
+            <h4 id="digest-title" style="color:var(--text-main);font-size:12.5px;line-height:1.45;margin-bottom:8px">Click "Extract Digest" while reading any article to summarize key points instantly (0 MB AI Extension).</h4>
+            <div id="digest-bullets" style="font-size:12px;color:var(--text-main);line-height:1.55"></div>
+            <div style="margin-top:10px">
+              <button class="pill-btn cta-gold" onclick="sendCmd({type:'extract_digest'})" data-i18n="btn_run_digest">Extract Key Points</button>
+            </div>
           </div>
         </div>
-        <div class="log-list" id="shield-logs">
-          <div style="color:var(--text-dim)" id="shield-empty-msg">No ad or tracker requests blocked yet in this session. Open YouTube or a news site to watch Banana Shield work live.</div>
-        </div>
       </div>
-    </div>
 
-    <!-- PANE 5: PAGE DIGEST -->
-    <div id="pane-digest" style="display:none">
-      <div class="deck-card" id="digest-box">
-        <h4 id="digest-title">Click "Digest" while reading any article or webpage to extract key bullet points instantly (0 MB AI Extension).</h4>
-        <div id="digest-bullets" style="font-size:12px;color:var(--text-main);line-height:1.55"></div>
-      </div>
-    </div>
-
-    <!-- PANE 6: SILENT GITHUB OTA UPDATE -->
-    <div id="pane-updates" style="display:none">
-      <div class="deck-grid">
-        <div class="deck-card">
-          <h4 data-i18n="upd_current_lbl">Installed Version</h4>
-          <div class="big-metric" id="upd-cur-ver">v0.6.2</div>
-          <div class="sub-metric" id="upd-channel-lbl" data-i18n="upd_channel">Channel: GitHub Open-Source Releases (WinHTTP TLS 1.3)</div>
-        </div>
-        <div class="deck-card" style="grid-column: span 2">
-          <h4 data-i18n="upd_status_lbl">Update Status</h4>
-          <div style="font-weight:600;font-size:13.5px;color:var(--text-main);margin-bottom:6px" id="upd-status-msg">Checking for updates...</div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
-            <button class="pill-btn cta-gold" id="btn-ms-store" style="display:none" onclick="sendCmd({type:'open_ms_store_page'})">Microsoft Store</button>
-            <button class="pill-btn cta-gold" id="btn-check-upd" onclick="sendCmd({type:'check_updates_now'})"><span data-i18n="btn_check_now">Check for Updates</span></button>
-            <button class="pill-btn update-ready-pill" id="btn-apply-upd" style="display:none" onclick="sendCmd({type:'apply_update'})"><span data-i18n="btn_install_restart">Install & Restart (1s)</span></button>
-            <button class="pill-btn" onclick="sendCmd({type:'open_releases_page'})"><span data-i18n="btn_view_gh">GitHub Releases</span></button>
-            <button class="pill-btn" id="btn-pin-desktop" onclick="sendCmd({type:'create_desktop_shortcut'})"><span data-i18n="btn_pin_desktop">Create Desktop Icon</span></button>
-            <button class="pill-btn" id="btn-auto-upd" onclick="sendCmd({type:'toggle_auto_update'})">Auto-Check: ON</button>
+      <!-- PANE 6: ABOUT & SILENT GITHUB OTA UPDATE -->
+      <div id="pane-updates" style="display:none">
+        <div class="deck-stack">
+          <div class="deck-card">
+            <h4 data-i18n="upd_current_lbl">Installed Version</h4>
+            <div class="big-metric" id="upd-cur-ver">v0.8.0</div>
+            <div class="sub-metric" id="upd-channel-lbl" data-i18n="upd_channel">Channel: GitHub Open-Source Releases (TLS 1.3)</div>
+          </div>
+          <div class="deck-card">
+            <h4 data-i18n="upd_status_lbl">Update Status</h4>
+            <div style="font-weight:600;font-size:12.5px;color:var(--text-main);margin-bottom:8px;line-height:1.4" id="upd-status-msg">Up to date.</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button class="pill-btn cta-gold" id="btn-ms-store" style="display:none" onclick="sendCmd({type:'open_ms_store_page'})">Microsoft Store</button>
+              <button class="pill-btn cta-gold" id="btn-check-upd" onclick="sendCmd({type:'check_updates_now'})"><span data-i18n="btn_check_now">Check Updates</span></button>
+              <button class="pill-btn update-ready-pill" id="btn-apply-upd" style="display:none" onclick="sendCmd({type:'apply_update'})"><span data-i18n="btn_install_restart">Install & Restart (1s)</span></button>
+              <button class="pill-btn" onclick="sendCmd({type:'open_releases_page'})"><span data-i18n="btn_view_gh">GitHub</span></button>
+              <button class="pill-btn" id="btn-pin-desktop" onclick="sendCmd({type:'create_desktop_shortcut'})"><span data-i18n="btn_pin_desktop">Desktop Icon</span></button>
+              <button class="pill-btn" id="btn-auto-upd" onclick="sendCmd({type:'toggle_auto_update'})">Auto: ON</button>
+            </div>
           </div>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- ================= BUILT-IN ZERO-RENDERER NEW TAB ================= -->
+  <!-- ================= CLEAN MINIMALIST CHROME NEW TAB ================= -->
   <div class="canvas-stage visible" id="newtab-stage">
     <div class="hero-box">
-      <div class="hero-head">
-        <div class="hero-title">
-          <div class="hero-logo">
-            <svg width="24" height="24" viewBox="0 0 240 240" fill="none">
-              <path d="M120 20L200 55V118C200 170 166 206 120 223C74 206 40 170 40 118V55L120 20Z" stroke="#F5C518" stroke-width="14"/>
-              <path d="M88 156C126 164 161 131 159 83C144 112 118 131 82 131C72 131 67 147 88 156Z" fill="#F5C518"/>
-            </svg>
-          </div>
-          <div>
-            <h1>Banana Browser <span style="font-size:11px;color:var(--banana);font-family:var(--mono);font-weight:600;margin-left:4px">RUST ENGINE</span></h1>
-            <p id="hero-sub">OS WebView2 · Native Brave adblock-rust · Single-Window Multi-Account Isolation</p>
-          </div>
+      <div class="nt-brand">
+        <div class="hero-logo">
+          <svg width="24" height="24" viewBox="0 0 240 240" fill="none">
+            <path d="M120 20L200 55V118C200 170 166 206 120 223C74 206 40 170 40 118V55L120 20Z" stroke="#F5C518" stroke-width="14"/>
+            <path d="M88 156C126 164 161 131 159 83C144 112 118 131 82 131C72 131 67 147 88 156Z" fill="#F5C518"/>
+          </svg>
         </div>
-        <button class="pill-btn" onclick="sendCmd({type:'toggle_deck', tab:'containers'})">
-          <span data-i18n="isolated_space">Profile:</span>
-          <span class="c-dot" id="hero-c-dot" style="background:#3B82F6"></span>
-          <strong id="hero-c-name">Personal</strong>
-        </button>
+        <span class="nt-brand-title">Banana Browser</span>
       </div>
 
       <div class="hero-search">
@@ -1298,26 +1727,34 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
           <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
         </svg>
         <input id="hero-search-input" type="text" placeholder="Search Google / DuckDuckGo or type a URL" />
-        <button class="hero-go" onclick="submitHeroSearch()" id="hero-go-btn">Open</button>
+        <button class="hero-enter-hint" onclick="submitHeroSearch()" id="hero-go-btn" title="Open (Enter)">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="5" y1="12" x2="19" y2="12"></line>
+            <polyline points="12 5 19 12 12 19"></polyline>
+          </svg>
+        </button>
       </div>
 
-      <div class="metrics-strip">
-        <div class="m-tile">
-          <div class="m-label" data-i18n="tile_ram">Physical Browser RAM</div>
-          <div class="m-val" style="color:var(--text-main)" id="tile-ram">-- MB</div>
-        </div>
-        <div class="m-tile">
-          <div class="m-label" data-i18n="tile_saved">RAM Saved vs Chrome</div>
-          <div class="m-val" style="color:var(--emerald)" id="tile-saved">-- MB</div>
-        </div>
-        <div class="m-tile">
-          <div class="m-label" data-i18n="tile_blocked">Ads & Trackers Blocked</div>
-          <div class="m-val" id="tile-blocked">0</div>
-        </div>
-        <div class="m-tile">
-          <div class="m-label" data-i18n="tile_containers">Isolated Profiles</div>
-          <div class="m-val" id="tile-containers">5 Ready</div>
-        </div>
+      <!-- Single Minimalist Interactive Status Pill Row -->
+      <div class="nt-status-bar">
+        <button class="nt-chip" onclick="sendCmd({type:'toggle_deck', tab:'containers'})">
+          <span class="c-dot" id="hero-c-dot" style="background:#3B82F6"></span>
+          <strong id="hero-c-name">Personal</strong>
+        </button>
+        <button class="nt-chip" onclick="sendCmd({type:'toggle_deck', tab:'shield'})">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#34D399" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <strong id="tile-blocked">0</strong>
+          <span data-i18n="chip_blocked">Blocked</span>
+        </button>
+        <button class="nt-chip" id="nt-dns-chip" onclick="sendCmd({type:'toggle_deck', tab:'shield'})">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          <span>DNS:</span>
+          <strong id="nt-dns-label">System</strong>
+        </button>
+        <button class="nt-chip" onclick="sendCmd({type:'toggle_deck', tab:'ram'})">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#F5C518" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          <strong id="tile-ram">-- MB</strong>
+        </button>
       </div>
 
       <div class="speed-grid" id="speed-grid"></div>
@@ -1335,7 +1772,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       <h2 style="margin:0 0 8px;font-size:18px;font-weight:600;color:var(--text-main)" id="sleep-title">Tab Sleeping (0 MB Renderer RAM)</h2>
       <p style="color:var(--text-muted);font-size:12.5px;line-height:1.5;word-break:break-all" id="sleep-url"></p>
       <p style="color:var(--emerald);font-size:12px;margin-bottom:18px" id="sleep-desc">100% of this tab's V8/Blink memory has been returned to Windows while keeping your Container login session intact.</p>
-      <button class="hero-go" id="sleep-wake-btn" onclick="sendCmd({type:'wake_active_tab'})">Wake Tab</button>
+      <button class="wake-btn" id="sleep-wake-btn" onclick="sendCmd({type:'wake_active_tab'})">Wake Tab</button>
     </div>
   </div>
 
@@ -1343,12 +1780,12 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
 <script>
   let currentLang = 'en';
-  let currentDeckTab = 'ram';
+  let currentDeckTab = 'menu';
+  let fromMenu = false;
   let lastState = null;
   let undoTimer = null;
   let undoRemaining = 0;
 
-  // Crisp 1.7px Vector SVG Library (Zero Windows Emojis)
   const SVG_ICONS = {
     banana: '<svg width="14" height="14" viewBox="0 0 240 240" fill="none"><path d="M120 20L200 55V118C200 170 166 206 120 223C74 206 40 170 40 118V55L120 20Z" stroke="#F5C518" stroke-width="18"/><path d="M88 156C126 164 161 131 159 83C144 112 118 131 82 131C72 131 67 147 88 156Z" fill="#F5C518"/></svg>',
     play: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#F87171" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="4"/><polygon points="10 9 15 12 10 15 10 9" fill="#F87171" stroke="none"/></svg>',
@@ -1382,17 +1819,17 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       { url: 'https://github.com/duongbirken2510/Banana-Browser', svg: 'code', tag: 'MIT Repo', name: 'Banana GitHub', host: 'github.com' },
       { url: 'https://en.wikipedia.org/wiki/Rust_(programming_language)', svg: 'book', tag: 'Alt+A EN↔VI', name: 'Wikipedia', host: 'en.wikipedia.org' },
       { url: 'https://news.ycombinator.com', svg: 'globe', tag: 'Tech News', name: 'Hacker News', host: 'news.ycombinator.com' },
-      { url: 'https://vnexpress.net', svg: 'shield', tag: 'Adblock Test', name: 'News Portal', host: 'vnexpress.net' },
+      { url: 'https://medium.com', svg: 'book', tag: 'DoH Ready', name: 'Medium', host: 'medium.com' },
       { url: 'https://duckduckgo.com', svg: 'search', tag: 'Zero Tracking', name: 'DuckDuckGo', host: 'duckduckgo.com' },
       { url: 'https://vietcombank-verify-login.com/auth', svg: 'shield', tag: 'Anti-Scam', name: 'Phishing Guard', host: 'Offline <0.01ms' }
     ],
     vi: [
       { url: 'https://www.youtube.com', svg: 'play', tag: '4K60 · 0 Ads', name: 'YouTube', host: 'youtube.com' },
       { url: 'https://www.tiktok.com', svg: 'music', tag: 'Tự bắt MP4', name: 'TikTok Web', host: 'tiktok.com' },
-      { url: 'https://vnexpress.net', svg: 'globe', tag: 'ABPVN Shield', name: 'VnExpress', host: 'vnexpress.net' },
+      { url: 'https://vnexpress.net', svg: 'globe', tag: 'Chặn QC', name: 'VnExpress', host: 'vnexpress.net' },
       { url: 'https://chat.zalo.me', svg: 'chat', tag: 'Đa Tài Khoản', name: 'Zalo Web', host: 'chat.zalo.me' },
       { url: 'https://banhang.shopee.vn', svg: 'store', tag: 'Multi-Shop', name: 'Shopee Seller', host: 'banhang.shopee.vn' },
-      { url: 'https://en.wikipedia.org/wiki/Rust_(programming_language)', svg: 'book', tag: 'Alt+A Song Ngữ', name: 'Wikipedia', host: 'en.wikipedia.org' },
+      { url: 'https://medium.com', svg: 'book', tag: '1-Click DoH', name: 'Medium', host: 'medium.com' },
       { url: 'https://github.com/duongbirken2510/Banana-Browser', svg: 'code', tag: 'Mã Nguồn Mở', name: 'Banana GitHub', host: 'github.com' },
       { url: 'https://vietcombank-verify-login.com/xac-minh', svg: 'shield', tag: 'Chống Lừa Đảo', name: 'Test Phishing', host: 'Chặn <0.01ms' }
     ]
@@ -1401,89 +1838,127 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   const I18N = {
     en: {
       url_ph: 'Search Google / DuckDuckGo or type a URL',
-      trans: 'Translate (Alt+A)',
-      digest: 'Digest',
-      sleep: 'Sleep Tabs',
-      deck_containers: 'Profiles & Containers',
+      menu_title: 'Banana Browser',
+      menu_new_tab: 'New Tab',
+      menu_private_tab: 'New Private Tab',
+      badge_ephemeral: '0 Trace',
+      menu_translate: 'Translate Page (EN ↔ VI)',
+      menu_home: 'Speed Dial Home',
+      menu_lang: 'UI Language',
+      deck_containers: 'Profiles & Proxy',
       deck_media: 'Downloads & Media',
       deck_ram: 'Memory Saver',
-      deck_shield: 'Privacy Shield',
-      deck_digest: 'Page Digest',
-      deck_updates: 'About & Update',
+      deck_shield: 'Privacy Shield & DNS',
+      deck_digest: 'Instant Page Digest',
+      deck_updates: 'About Banana Browser',
       ram_actual: 'Physical Browser RAM',
-      ram_vs_chrome: 'Saved vs Multi-Window Chromium',
       ram_actions: 'Instant Memory Reclamation',
       btn_trim: 'Trim WorkingSet',
       btn_hib_bg: 'Sleep BG Tabs',
       gaming_cap: 'Hard Gaming RAM Cap',
       cap_hint: 'Auto-hibernates background tabs above limit',
-      shield_status: 'Banana Shield Status',
-      isolated_space: 'Profile:',
-      hero_sub: 'OS WebView2 · Native Brave adblock-rust · Single-Window Multi-Account Isolation',
-      hero_go: 'Open',
-      tile_ram: 'Physical Browser RAM',
-      tile_saved: 'RAM Saved vs Chrome',
-      tile_blocked: 'Ads & Trackers Blocked',
-      tile_containers: 'Isolated Profiles',
+      shield_status: 'Banana Ad & Phishing Shield',
+      stat_ads: 'Ads Blocked',
+      stat_trackers: 'Trackers Cut',
+      stat_params: 'URLs Cleaned',
+      stat_phish: 'Phishing Blocked',
+      dns_hdr: '1-Click Secure DNS (DoH + ECH)',
+      dns_desc: 'Bypass ISP DNS blocks & encrypt SNI with 0 MB extra RAM',
+      dns_off_lbl: 'System DNS',
+      dns_off_sub: 'OS Default',
+      dns_cf_sub: 'Fastest · Anti-Block',
+      dns_ag_sub: 'Anti-Block + Ad DNS',
+      dns_gg_sub: 'Global Stable DoH',
+      recent_blocked_lbl: 'Recent Blocked Requests',
+      chip_blocked: 'Blocked',
+      btn_run_digest: 'Extract Key Points',
       undo_prefix: 'Reopen closed tab',
       upd_current_lbl: 'Installed Version',
-      upd_channel: 'Channel: GitHub Open-Source Releases (WinHTTP TLS 1.3)',
+      upd_channel: 'Channel: GitHub Open-Source Releases (TLS 1.3)',
       upd_status_lbl: 'Update Status',
-      btn_check_now: 'Check for Updates',
+      btn_check_now: 'Check Updates',
       btn_install_restart: 'Install & Restart (1s)',
-      btn_view_gh: 'GitHub Releases',
-      btn_pin_desktop: 'Create Desktop Icon',
-      media_detected_hdr: 'Detected Video / Audio Streams',
-      dl_queue_hdr: '4-Thread Turbo Download Queue',
-      btn_open_dl: 'Downloads Folder',
+      btn_view_gh: 'GitHub',
+      btn_pin_desktop: 'Desktop Icon',
+      media_detected_hdr: 'Detected Video / Audio',
+      dl_queue_hdr: 'Download Queue (4-Thread)',
+      btn_open_dl: 'Folder',
       sleep_desc: "100% of this tab's V8/Blink memory has been returned to Windows while keeping your Container login session intact.",
       sleep_wake: 'Wake Tab',
-      shield_empty: 'No ad or tracker requests blocked yet in this session. Open YouTube or a news site to watch Banana Shield work live.',
-      digest_hint: 'Click "Digest" while reading any article or webpage to extract key bullet points instantly (0 MB AI Extension).'
+      shield_empty: 'No ad or tracker requests blocked yet in this session.',
+      digest_hint: 'Open any article and click "Extract Key Points" to summarize instantly (0 MB AI Extension).'
     },
     vi: {
       url_ph: 'Tìm kiếm Google / DuckDuckGo hoặc nhập địa chỉ web',
-      trans: 'Dịch (Alt+A)',
-      digest: 'Tóm tắt',
-      sleep: 'Ngủ đông Tab',
-      deck_containers: 'Hồ Sơ Đa Tài Khoản',
+      menu_title: 'Banana Browser',
+      menu_new_tab: 'Tab mới',
+      menu_private_tab: 'Tab ẩn danh mới',
+      badge_ephemeral: '0 Dấu vết',
+      menu_translate: 'Dịch song ngữ trang (EN ↔ VI)',
+      menu_home: 'Trang chủ Speed Dial',
+      menu_lang: 'Ngôn ngữ giao diện',
+      deck_containers: 'Hồ Sơ & Proxy',
       deck_media: 'Tải Video & File',
       deck_ram: 'Tiết Kiệm Bộ Nhớ',
-      deck_shield: 'Khiên Chặn Quảng Cáo',
-      deck_digest: 'Tóm Tắt Trang',
-      deck_updates: 'Phiên Bản & Cập Nhật',
-      ram_actual: 'RAM Vật Lý Toàn Trình Duyệt',
-      ram_vs_chrome: 'Tiết Kiệm So Với Đa Cửa Sổ Chrome',
-      ram_actions: 'Giải Phóng Bộ Nhớ Tức Thì',
+      deck_shield: 'Khiên Bảo Mật & DNS',
+      deck_digest: 'Tóm Tắt Ý Chính Trang',
+      deck_updates: 'Thông Tin & Cập Nhật',
+      ram_actual: 'RAM Vật Lý Đang Dùng',
+      ram_actions: 'Giải Phóng RAM Tức Thì',
       btn_trim: 'Dọn WorkingSet',
       btn_hib_bg: 'Ngủ Đông Tab Nền',
       gaming_cap: 'Khóa Trần RAM Gaming',
-      cap_hint: 'Tự động ngủ đông tab nền cũ khi vượt ngưỡng',
-      shield_status: 'Trạng thái Banana Shield',
-      isolated_space: 'Hồ sơ:',
-      hero_sub: 'Nhân WebView2 · Chặn Quảng Cáo Brave adblock-rust · 5 Tài Khoản Cô Lập Chung 1 Cửa Sổ',
-      hero_go: 'Mở',
-      tile_ram: 'RAM Vật Lý Đang Dùng',
-      tile_saved: 'RAM Tiết Kiệm So Với Chrome',
-      tile_blocked: 'Quảng Cáo & Tracker Đã Cắt',
-      tile_containers: 'Hồ Sơ Cô Lập',
+      cap_hint: 'Tự ngủ đông tab nền cũ khi vượt ngưỡng',
+      shield_status: 'Khiên Chặn Quảng Cáo & Lừa Đảo',
+      stat_ads: 'Quảng cáo chặn',
+      stat_trackers: 'Tracker đã cắt',
+      stat_params: 'Link làm sạch',
+      stat_phish: 'Web lừa đảo chặn',
+      dns_hdr: '1-Click Secure DNS (DoH + ECH)',
+      dns_desc: 'Vượt chặn web nhà mạng & mã hóa DNS/ECH tốn 0 MB RAM',
+      dns_off_lbl: 'DNS Hệ thống',
+      dns_off_sub: 'Mặc định máy',
+      dns_cf_sub: 'Nhanh nhất · Vượt chặn',
+      dns_ag_sub: 'Vượt chặn + Lọc QC',
+      dns_gg_sub: 'Ổn định toàn cầu',
+      recent_blocked_lbl: 'Yêu cầu bị chặn gần đây',
+      chip_blocked: 'Đã chặn',
+      btn_run_digest: 'Rút Trích Ý Chính',
       undo_prefix: 'Mở lại tab vừa đóng',
       upd_current_lbl: 'Phiên Bản Đang Chạy',
-      upd_channel: 'Kênh: GitHub Open-Source Releases (WinHTTP TLS 1.3)',
+      upd_channel: 'Kênh: GitHub Open-Source Releases (TLS 1.3)',
       upd_status_lbl: 'Trạng Thái Cập Nhật',
       btn_check_now: 'Kiểm Tra Bản Mới',
-      btn_install_restart: 'Cập Nhật & Khởi Động Lại (1s)',
-      btn_view_gh: 'GitHub Releases',
+      btn_install_restart: 'Cập Nhật & Mở Lại (1s)',
+      btn_view_gh: 'GitHub',
       btn_pin_desktop: 'Tạo Icon Desktop',
-      media_detected_hdr: 'Luồng Video / Nhạc Phát Hiện Trên Tab',
-      dl_queue_hdr: 'Tiến Trình Tải Đa Luồng (4x)',
-      btn_open_dl: 'Thư Mục Tải Về',
-      sleep_desc: 'Toàn bộ bộ nhớ V8/Blink của tab này đã được trả lại 100% cho Windows nhưng phiên đăng nhập Container vẫn được giữ nguyên.',
+      media_detected_hdr: 'Video / Nhạc Phát Hiện',
+      dl_queue_hdr: 'Tiến Trình Tải (4 Luồng)',
+      btn_open_dl: 'Thư mục',
+      sleep_desc: 'Toàn bộ bộ nhớ V8/Blink của tab này đã được trả lại 100% cho Windows nhưng phiên đăng nhập Hồ sơ vẫn giữ nguyên.',
       sleep_wake: 'Đánh Thức Tab',
-      shield_empty: 'Chưa có request quảng cáo/tracker nào bị chặn trong phiên này. Hãy thử mở VnExpress hoặc YouTube.',
-      digest_hint: 'Nhấn "Tóm tắt" khi đang mở bài báo hoặc trang web để rút trích ý chính tức thì (0 MB AI Extension).'
+      shield_empty: 'Chưa có quảng cáo/tracker nào bị chặn trong phiên này.',
+      digest_hint: 'Mở bài báo bất kỳ và bấm "Rút Trích Ý Chính" để tóm tắt tức thì (0 MB AI Extension).'
     }
   };
+
+  function getPaneTitle(tab) {
+    const dict = I18N[currentLang] || I18N.en;
+    switch (tab) {
+      case 'containers': return dict.deck_containers;
+      case 'media': return dict.deck_media;
+      case 'ram': return dict.deck_ram;
+      case 'shield': return dict.deck_shield;
+      case 'digest': return dict.deck_digest;
+      case 'updates': return dict.deck_updates;
+      default: return dict.menu_title;
+    }
+  }
+
+  function openSubPane(tab) {
+    fromMenu = true;
+    sendCmd({ type: 'toggle_deck', tab });
+  }
 
   function renderSpeedCards() {
     const grid = document.getElementById('speed-grid');
@@ -1512,22 +1987,15 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     }
   }
 
-  // Frameless Titlebar Drag & Double-Click Maximize
   const dragBar = document.getElementById('titlebar-drag');
   dragBar.addEventListener('mousedown', (e) => {
-    if (e.button === 0 && e.target === dragBar) {
-      sendCmd({ type: 'window_drag' });
-    }
+    if (e.button === 0 && e.target === dragBar) sendCmd({ type: 'window_drag' });
   });
   dragBar.addEventListener('dblclick', (e) => {
-    if (e.target === dragBar) {
-      sendCmd({ type: 'window_toggle_maximize' });
-    }
+    if (e.target === dragBar) sendCmd({ type: 'window_toggle_maximize' });
   });
 
-  function openQuick(url) {
-    sendCmd({ type: 'navigate', url });
-  }
+  function openQuick(url) { sendCmd({ type: 'navigate', url }); }
 
   function submitHeroSearch() {
     const val = document.getElementById('hero-search-input').value.trim();
@@ -1555,13 +2023,14 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   });
 
   let isMacPlatform = /Mac|iPhone|iPod|iPad/i.test(navigator.platform || navigator.userAgent || '');
-  if (isMacPlatform) {
-    document.body.classList.add('is-macos');
-  }
+  if (isMacPlatform) document.body.classList.add('is-macos');
 
   window.addEventListener('keydown', (e) => {
     const primaryMod = isMacPlatform ? e.metaKey : e.ctrlKey;
-    if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyA' || e.key === 'a' || e.key === 'A')) {
+    if (e.key === 'Escape' && lastState && lastState.deck_open) {
+      e.preventDefault();
+      sendCmd({ type: 'close_deck' });
+    } else if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyA' || e.key === 'a' || e.key === 'A')) {
       e.preventDefault();
       sendCmd({ type: 'trigger_translate' });
     } else if (primaryMod && (e.code === 'KeyT' || e.key === 't' || e.key === 'T')) {
@@ -1578,8 +2047,8 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     }
   });
 
-  function toggleLang() {
-    const next = currentLang === 'en' ? 'vi' : 'en';
+  function setLangExplicit(next) {
+    if (next !== 'en' && next !== 'vi') return;
     currentLang = next;
     applyI18n();
     sendCmd({ type: 'set_language', lang: next });
@@ -1589,33 +2058,36 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     const isEn = currentLang === 'en';
     const dict = I18N[currentLang] || I18N.en;
     document.documentElement.lang = currentLang;
-    document.getElementById('lang-btn').textContent = isEn ? 'EN' : 'VI';
+
+    const segEn = document.getElementById('seg-lang-en');
+    const segVi = document.getElementById('seg-lang-vi');
+    if (segEn) segEn.classList.toggle('active', isEn);
+    if (segVi) segVi.classList.toggle('active', !isEn);
+
     document.getElementById('url-input').placeholder = dict.url_ph;
-    document.getElementById('lbl-trans').textContent = isMacPlatform
-      ? (isEn ? 'Translate (⌥A)' : 'Dịch (⌥A)')
-      : dict.trans;
-    document.getElementById('lbl-digest').textContent = dict.digest;
-    document.getElementById('lbl-sleep').textContent = dict.sleep;
-    document.getElementById('hero-sub').textContent = isMacPlatform
-      ? (isEn
-          ? 'Apple WKWebView · Native Brave adblock-rust · Single-Window Multi-Account Isolation'
-          : 'Nhân Apple WKWebView · Chặn Quảng Cáo Brave adblock-rust · Đa Tài Khoản Cô Lập 1 Cửa Sổ')
-      : dict.hero_sub;
-    document.getElementById('hero-go-btn').textContent = dict.hero_go;
+    document.getElementById('hero-search-input').placeholder = dict.url_ph;
     document.getElementById('cap-off-btn').textContent = isEn ? 'Off' : 'Tắt';
-    document.getElementById('btn-test-phishing').textContent = isEn ? 'Test Phishing Blocker' : 'Thử Chặn Web Lừa Đảo';
+    document.getElementById('btn-test-phishing').textContent = isEn ? 'Test Phishing' : 'Thử Lừa Đảo';
+    document.getElementById('btn-verify-dns').textContent = isEn ? 'Verify DoH' : 'Đo tốc độ';
+
+    const kbdNew = document.getElementById('kbd-new-tab');
+    if (kbdNew) kbdNew.textContent = isMacPlatform ? '⌘T' : 'Ctrl+T';
+    const kbdTrans = document.getElementById('kbd-trans');
+    if (kbdTrans) kbdTrans.textContent = isMacPlatform ? '⌥A' : 'Alt+A';
+
     document.getElementById('sleep-desc').textContent = isMacPlatform
       ? (isEn
           ? "100% of this tab's WebKit WebContent memory has been returned to macOS while keeping your Container login intact."
-          : 'Toàn bộ bộ nhớ WebKit WebContent của tab này đã trả lại 100% cho macOS nhưng phiên đăng nhập Container vẫn giữ nguyên.')
+          : 'Toàn bộ bộ nhớ WebKit WebContent của tab này đã trả lại 100% cho macOS nhưng phiên đăng nhập Hồ sơ vẫn giữ nguyên.')
       : dict.sleep_desc;
     document.getElementById('sleep-wake-btn').textContent = dict.sleep_wake;
+
     const emptyLog = document.getElementById('shield-empty-msg');
     if (emptyLog) emptyLog.textContent = dict.shield_empty;
     if (!document.getElementById('digest-bullets').innerHTML.trim()) {
       document.getElementById('digest-title').textContent = dict.digest_hint;
     }
-    document.getElementById('hero-search-input').placeholder = dict.url_ph;
+
     document.querySelectorAll('[data-i18n]').forEach(el => {
       const k = el.getAttribute('data-i18n');
       if (!dict[k]) return;
@@ -1623,8 +2095,8 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       if (isMacPlatform) {
         if (k === 'upd_channel') {
           val = isEn
-            ? 'Channel: GitHub Open-Source Releases (macOS Native TLS 1.3)'
-            : 'Kênh: GitHub Open-Source Releases (macOS Native TLS 1.3)';
+            ? 'Channel: GitHub Open-Source Releases (macOS TLS 1.3)'
+            : 'Kênh: GitHub Open-Source Releases (macOS TLS 1.3)';
         } else if (k === 'btn_pin_desktop') {
           val = isEn ? 'Install to /Applications' : 'Cài vào /Applications';
         } else if (k === 'btn_trim') {
@@ -1633,6 +2105,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       }
       el.textContent = val;
     });
+
     const memSub = document.getElementById('mem-engine-sub');
     if (memSub) {
       memSub.textContent = isMacPlatform
@@ -1651,6 +2124,8 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         ? 'Inline Bilingual Translate EN ↔ VI (⌥A)'
         : 'Inline Bilingual Translate EN ↔ VI (Alt+A)';
     }
+
+    document.getElementById('popover-title').textContent = getPaneTitle(currentDeckTab);
     renderSpeedCards();
   }
 
@@ -1668,12 +2143,54 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   });
 
   function switchDeckTab(tab) {
-    currentDeckTab = tab;
-    ['containers', 'media', 'ram', 'shield', 'digest', 'updates'].forEach(t => {
-      document.getElementById('pane-' + t).style.display = (t === tab) ? 'block' : 'none';
-      document.getElementById('dtab-' + t).classList.toggle('active-gold', t === tab);
+    const valid = ['menu', 'containers', 'media', 'ram', 'shield', 'digest', 'updates'];
+    const target = valid.includes(tab) ? tab : 'menu';
+    if (target === 'menu') fromMenu = false;
+    currentDeckTab = target;
+
+    valid.forEach(t => {
+      const pane = document.getElementById('pane-' + t);
+      if (pane) pane.style.display = (t === target) ? 'block' : 'none';
     });
+
+    document.getElementById('popover-title').textContent = getPaneTitle(target);
+    const backBtn = document.getElementById('popover-back-btn');
+    if (backBtn) backBtn.style.display = (target !== 'menu' && fromMenu) ? 'inline-flex' : 'none';
   }
+
+  function selectSecureDns(mode) {
+    const dnsStatus = document.getElementById('dns-test-status');
+    if (dnsStatus) dnsStatus.textContent = '';
+    sendCmd({ type: 'set_secure_dns', mode });
+  }
+
+  function verifyCurrentDns() {
+    const isEn = currentLang === 'en';
+    const dnsStatus = document.getElementById('dns-test-status');
+    const btn = document.getElementById('btn-verify-dns');
+    if (dnsStatus) {
+      dnsStatus.style.color = '#8AB4F8';
+      dnsStatus.textContent = isEn ? 'Testing encrypted DoH handshake...' : 'Đang kiểm tra kết nối DoH mã hóa...';
+    }
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '...';
+    }
+    sendCmd({ type: 'test_secure_dns', mode: null });
+  }
+
+  window.__bananaOnDnsTestResult = function(res) {
+    const isEn = currentLang === 'en';
+    const dnsStatus = document.getElementById('dns-test-status');
+    const btn = document.getElementById('btn-verify-dns');
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = isEn ? 'Verify DoH' : 'Đo tốc độ';
+    }
+    if (!dnsStatus || !res) return;
+    dnsStatus.style.color = res.ok ? '#34D399' : '#F87171';
+    dnsStatus.textContent = isEn ? (res.message_en || '') : (res.message_vi || res.message_en || '');
+  };
 
   window.__bananaFocusUrl = function() {
     const inp = document.getElementById('url-input');
@@ -1728,7 +2245,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     ul.style.paddingLeft = '18px';
     digest.bullets.forEach(b => {
       const li = document.createElement('li');
-      li.style.marginBottom = '4px';
+      li.style.marginBottom = '5px';
       li.textContent = b;
       ul.appendChild(li);
     });
@@ -1747,7 +2264,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   const PROFILE_COLORS = ['#3B82F6', '#10B981', '#F97316', '#A855F7', '#EC4899', '#06B6D4', '#EAB308', '#6366F1'];
   let editingProfileId = null;
   let selectedProfileColor = PROFILE_COLORS[0];
-  let pendingCardConfirm = null; // { id, action: 'delete' | 'clear' }
+  let pendingCardConfirm = null;
 
   function renderColorSwatches() {
     const box = document.getElementById('profile-color-swatches');
@@ -1773,21 +2290,20 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     const proxyInp = document.getElementById('profile-proxy-input');
     const proxyStatus = document.getElementById('proxy-test-status');
     const modeLbl = document.getElementById('profile-editor-mode');
-    const grid = document.getElementById('container-cards-grid');
 
     if (profileObj) {
       editingProfileId = profileObj.id;
       selectedProfileColor = profileObj.color || PROFILE_COLORS[0];
       inp.value = isEn ? profileObj.name_en : profileObj.name_vi;
       if (proxyInp) proxyInp.value = profileObj.proxy_url || '';
-      modeLbl.textContent = isEn ? 'Edit Profile:' : 'Sửa Hồ sơ:';
+      modeLbl.textContent = isEn ? 'Edit Profile' : 'Sửa Hồ sơ';
     } else {
       editingProfileId = null;
       const nextColorIdx = (lastState && lastState.containers) ? (lastState.containers.length % PROFILE_COLORS.length) : 0;
       selectedProfileColor = PROFILE_COLORS[nextColorIdx];
       inp.value = '';
       if (proxyInp) proxyInp.value = '';
-      modeLbl.textContent = isEn ? 'New Profile:' : 'Tạo Hồ sơ:';
+      modeLbl.textContent = isEn ? 'New Profile' : 'Tạo Hồ sơ mới';
     }
     if (proxyStatus) {
       proxyStatus.textContent = '';
@@ -1795,11 +2311,11 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     }
     inp.placeholder = isEn
       ? 'Profile name (e.g. Shop 3, TikTok, Work)...'
-      : 'Nhập tên Hồ sơ (VD: Shop Giày, TikTok 2, Kế toán)...';
+      : 'Tên Hồ sơ (VD: Shop Giày, TikTok 2, Kế toán)...';
     if (proxyInp) {
       proxyInp.placeholder = isEn
-        ? 'Optional Proxy: ip:port:user:pass or socks5://ip:port (blank = Direct)'
-        : 'Proxy tùy chọn: ip:port:user:pass hoặc socks5://ip:port (trống = Mạng gốc)';
+        ? 'Optional Proxy: ip:port:user:pass or socks5://ip:port'
+        : 'Proxy tùy chọn: ip:port:user:pass hoặc socks5://ip:port';
     }
     const testBtn = document.getElementById('btn-test-proxy');
     if (testBtn) {
@@ -1810,16 +2326,13 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     document.getElementById('btn-cancel-profile').textContent = isEn ? 'Cancel' : 'Hủy';
     renderColorSwatches();
     bar.classList.add('open');
-    if (grid) grid.style.maxHeight = '64px';
     setTimeout(() => { inp.focus(); inp.select(); }, 20);
   }
 
   function closeProfileEditor() {
     editingProfileId = null;
     const bar = document.getElementById('profile-editor-bar');
-    const grid = document.getElementById('container-cards-grid');
     if (bar) bar.classList.remove('open');
-    if (grid) grid.style.maxHeight = '132px';
   }
 
   function testCurrentEditorProxy() {
@@ -1880,6 +2393,15 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     else if (e.key === 'Escape') closeProfileEditor();
   });
 
+  function dnsDisplayLabel(mode, isEn) {
+    switch ((mode || 'off').toLowerCase()) {
+      case 'cloudflare': return '1.1.1.1';
+      case 'adguard': return 'AdGuard';
+      case 'google': return '8.8.8.8';
+      default: return isEn ? 'System' : 'Mặc định';
+    }
+  }
+
   window.__bananaApplyState = function(state) {
     lastState = state;
     if (state.platform) {
@@ -1893,10 +2415,14 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     if (state.language && state.language !== currentLang) {
       currentLang = state.language;
       applyI18n();
+    } else {
+      const segEn = document.getElementById('seg-lang-en');
+      const segVi = document.getElementById('seg-lang-vi');
+      if (segEn) segEn.classList.toggle('active', currentLang === 'en');
+      if (segVi) segVi.classList.toggle('active', currentLang === 'vi');
     }
     const isEn = currentLang === 'en';
 
-    // Window Maximize / Restore SVG Icon
     const isMax = !!state.is_maximized;
     document.body.classList.toggle('is-maximized', isMax);
     const maxBtn = document.getElementById('win-max-btn');
@@ -1907,17 +2433,28 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         : '<svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.15"><rect x="0.7" y="0.7" width="8.6" height="8.6" rx="1"/></svg>';
     }
 
-    // Drawer visibility
+    const activeTab = state.tabs.find(t => t.id === state.active_tab_id);
+    const isLiveWeb = !!(activeTab && activeTab.url !== 'banana://newtab' && !activeTab.hibernated);
+    document.body.classList.toggle('live-web', isLiveWeb);
+
+    // Popover / Side Panel visibility & contextual active toolbar icon highlighting
     const deck = document.getElementById('command-deck');
-    deck.classList.toggle('open', state.deck_open);
-    document.body.classList.toggle('deck-open', state.deck_open);
-    const menuBtn = document.getElementById('menu-btn');
-    if (menuBtn) menuBtn.classList.toggle('active', state.deck_open);
-    if (state.deck_tab) switchDeckTab(state.deck_tab);
+    deck.classList.toggle('open', !!state.deck_open);
+    document.body.classList.toggle('deck-open', !!state.deck_open);
+    if (!state.deck_open) fromMenu = false;
+
+    const activePane = state.deck_tab || 'menu';
+    switchDeckTab(activePane);
+
+    document.getElementById('menu-btn').classList.toggle('active', !!state.deck_open && activePane === 'menu');
+    document.getElementById('container-picker-btn').classList.toggle('active', !!state.deck_open && activePane === 'containers');
+    document.getElementById('dl-toolbar-btn').classList.toggle('active', !!state.deck_open && activePane === 'media');
+    document.getElementById('ram-pill').classList.toggle('active', !!state.deck_open && activePane === 'ram');
+    document.getElementById('shield-pill').classList.toggle('active', !!state.deck_open && activePane === 'shield');
 
     const defC = state.containers.find(c => c.id === state.default_container_id) || state.containers[0];
 
-    // Render Connected Chrome Folder Tabs with Real Favicons
+    // Connected Chrome Folder Tabs
     const strip = document.getElementById('tabs-strip');
     strip.innerHTML = '';
     const activeIdx = state.tabs.findIndex(t => t.id === state.active_tab_id);
@@ -1932,7 +2469,6 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         + (t.hibernated ? ' hibernated' : '');
       div.onclick = () => sendCmd({ type: 'switch_tab', id: t.id });
 
-      // Hover background & Chrome liquid bottom fillets
       const hoverBg = document.createElement('div');
       hoverBg.className = 'tab-hover-bg';
       div.appendChild(hoverBg);
@@ -1945,7 +2481,6 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       curveR.className = 'tab-curve-r';
       div.appendChild(curveR);
 
-      // Real Website Favicon + Subtle Container Color Dot
       const favWrap = document.createElement('div');
       favWrap.className = 'tab-fav-wrap';
       const fallbackSvg = fallbackSvgForUrl(t.url, t.container_id);
@@ -1977,8 +2512,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
       const title = document.createElement('span');
       title.className = 'tab-title';
-      const fallbackTitle = isEn ? 'New Tab' : 'Tab mới';
-      title.textContent = t.title || fallbackTitle;
+      title.textContent = t.title || (isEn ? 'New Tab' : 'Tab mới');
       div.title = `${isEn ? c.name_en : c.name_vi}${c.proxy_badge ? ' · Proxy: ' + c.proxy_badge : ''}`;
       div.appendChild(title);
 
@@ -1989,7 +2523,6 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         pb.title = `Proxy: ${c.proxy_badge}`;
         div.appendChild(pb);
       }
-
       if (t.hibernated) {
         const b = document.createElement('span');
         b.className = 'tab-sleep-pill';
@@ -2005,12 +2538,9 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         sendCmd({ type: 'close_tab', id: t.id });
       };
       div.appendChild(closeBtn);
-
       strip.appendChild(div);
     });
 
-    // Active Tab URL, Contextual Omnibox Icons & Right-Side Chrome Profile Ring
-    const activeTab = state.tabs.find(t => t.id === state.active_tab_id);
     if (activeTab) {
       const actC = state.containers.find(x => x.id === activeTab.container_id) || defC;
       const ring = document.getElementById('profile-ring');
@@ -2018,12 +2548,12 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       ring.innerHTML = profileShortCode(actC, isEn);
       const actProxySuffix = actC.proxy_badge ? ` · Proxy: ${actC.proxy_badge}` : '';
       document.getElementById('container-picker-btn').title = isEn
-        ? `Active Profile: ${actC.name_en}${actProxySuffix} (Click to switch isolated container)`
-        : `Hồ sơ đang mở: ${actC.name_vi}${actProxySuffix} (Bấm để mở tài khoản cô lập khác)`;
+        ? `Active Profile: ${actC.name_en}${actProxySuffix}`
+        : `Hồ sơ đang mở: ${actC.name_vi}${actProxySuffix}`;
 
       document.getElementById('hero-c-dot').style.background = actC.color;
       document.getElementById('hero-c-name').textContent =
-        (isEn ? actC.name_en : actC.name_vi) + (actC.proxy_badge ? ` · ${actC.proxy_badge}` : '');
+        (isEn ? actC.name_en : actC.name_vi) + (actC.proxy_badge ? ' · IP' : '');
 
       const urlInput = document.getElementById('url-input');
       if (document.activeElement !== urlInput) {
@@ -2047,48 +2577,69 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       }
     }
 
-    // Shield metrics (clean tooltip on Omnibox Shield, full telemetry inside Shield drawer)
+    // Secure DNS Mode + Shield Metrics
+    const dnsMode = (state.secure_dns_mode || 'off').toLowerCase();
+    const dnsOn = dnsMode !== 'off';
+    const dnsLbl = dnsDisplayLabel(dnsMode, isEn);
+    document.getElementById('nt-dns-label').textContent = dnsLbl;
+    document.getElementById('nt-dns-chip').classList.toggle('dns-on', dnsOn);
+    document.getElementById('shield-pill').classList.toggle('dns-protected', dnsOn);
+
+    document.querySelectorAll('#dns-provider-grid .dns-opt').forEach(btn => {
+      btn.classList.toggle('selected', btn.getAttribute('data-dns') === dnsMode);
+    });
+
     const totalBlocked = state.shield.blocked_ads + state.shield.blocked_trackers + state.shield.blocked_phishing;
     document.getElementById('shield-count').textContent = totalBlocked;
     document.getElementById('shield-pill').title = isEn
-      ? `Banana Shield ${state.shield.enabled ? 'Active' : 'Paused'} — ${totalBlocked} ads & trackers blocked`
-      : `Banana Shield ${state.shield.enabled ? 'Đang bật' : 'Tạm tắt'} — Đã chặn ${totalBlocked} quảng cáo & tracker`;
+      ? `Banana Shield (${state.shield.enabled ? 'ON' : 'Paused'}) · DNS: ${dnsLbl} · ${totalBlocked} blocked`
+      : `Banana Shield (${state.shield.enabled ? 'Đang bật' : 'Tạm tắt'}) · DNS: ${dnsLbl} · Đã chặn ${totalBlocked}`;
     document.getElementById('tile-blocked').textContent = totalBlocked;
+
+    const menuDnsBadge = document.getElementById('menu-badge-dns');
+    if (menuDnsBadge) {
+      menuDnsBadge.textContent = dnsOn ? dnsLbl : (state.shield.enabled ? 'ON' : 'OFF');
+      menuDnsBadge.classList.toggle('green', state.shield.enabled || dnsOn);
+    }
+
+    document.getElementById('sh-stat-ads').textContent = state.shield.blocked_ads;
+    document.getElementById('sh-stat-trk').textContent = state.shield.blocked_trackers;
+    document.getElementById('sh-stat-prm').textContent = state.shield.stripped_params;
+    document.getElementById('sh-stat-phs').textContent = state.shield.blocked_phishing;
 
     const shieldToggle = document.getElementById('btn-toggle-shield');
     shieldToggle.textContent = state.shield.enabled ? (isEn ? 'ENABLED' : 'ĐANG BẬT') : (isEn ? 'PAUSED' : 'TẠM TẮT');
     shieldToggle.classList.toggle('active-green', state.shield.enabled);
-    document.getElementById('shield-summary-line').textContent = isEn
-      ? `Rules: ${state.shield.rules_loaded} · Ads Blocked: ${state.shield.blocked_ads} · Trackers: ${state.shield.blocked_trackers}`
-      : `Luật lọc: ${state.shield.rules_loaded} · Quảng cáo: ${state.shield.blocked_ads} · Tracker: ${state.shield.blocked_trackers}`;
-    document.getElementById('shield-param-line').textContent = isEn
-      ? `Trackers Stripped: ${state.shield.stripped_params} · Phishing Blocked: ${state.shield.blocked_phishing} · Saved ~${state.shield.estimated_saved_mb} MB`
-      : `Mã utm/fbclid đã xóa: ${state.shield.stripped_params} · Web lừa đảo chặn: ${state.shield.blocked_phishing} · Tiết kiệm ~${state.shield.estimated_saved_mb} MB`;
 
     const logBox = document.getElementById('shield-logs');
     if (state.shield.recent_logs && state.shield.recent_logs.length > 0) {
       logBox.innerHTML = state.shield.recent_logs.map(item => {
         const col = item.kind === 'PHISHING' ? '#F87171' : (item.kind === 'AD' ? '#F5C518' : '#34D399');
-        return `<div class="log-row"><span style="color:${col};font-weight:700">[${item.kind}]</span><span style="color:#E5E7EB">${item.host}</span><span style="color:#76797D">${item.url_preview}</span></div>`;
+        return `<div class="log-row"><span style="color:${col};font-weight:700">[${item.kind}]</span><span style="color:#E5E7EB">${item.host}</span></div>`;
       }).join('');
     }
 
-    // Memory Saver telemetry (clean tooltip on Gauge icon, full numbers inside drawer & New Tab)
+    // Memory Saver Telemetry (Positive clean metrics — zero misleading negative numbers!)
     const mem = state.memory;
     document.getElementById('ram-mb').textContent = `${mem.total_working_set_mb} MB`;
     document.getElementById('ram-pill').title = isEn
-      ? `Memory Saver — Physical RAM: ${mem.total_working_set_mb} MB (Saved ${mem.saved_vs_chrome_mb} MB vs Chrome)`
-      : `Tiết kiệm bộ nhớ — RAM thực tế: ${mem.total_working_set_mb} MB (Nhẹ hơn Chrome ${mem.saved_vs_chrome_mb} MB)`;
+      ? `Memory Saver — Physical RAM: ${mem.total_working_set_mb} MB`
+      : `Tiết kiệm bộ nhớ — RAM thực tế: ${mem.total_working_set_mb} MB`;
     document.getElementById('tile-ram').textContent = `${mem.total_working_set_mb} MB`;
-    document.getElementById('tile-saved').textContent = `-${mem.saved_vs_chrome_mb} MB`;
+    const menuRamBadge = document.getElementById('menu-badge-ram');
+    if (menuRamBadge) menuRamBadge.textContent = `${Math.round(mem.total_working_set_mb)} MB`;
+
     document.getElementById('deck-total-ram').textContent = `${mem.total_working_set_mb} MB`;
     document.getElementById('deck-rust-ram').textContent = isEn
       ? `Rust Native Host: ${mem.rust_shell_mb} MB · ${mem.process_count} OS processes`
-      : `Nhân Rust: ${mem.rust_shell_mb} MB · ${mem.process_count} tiến trình`;
-    document.getElementById('deck-saved-ram').textContent = `-${mem.saved_vs_chrome_mb} MB`;
+      : `Nhân Rust gốc: ${mem.rust_shell_mb} MB · ${mem.process_count} tiến trình`;
+    const savedPos = Math.max(0, Number(mem.saved_vs_chrome_mb || 0));
+    document.getElementById('deck-saved-ram').textContent = isEn
+      ? `⚡ ${savedPos.toFixed(0)} MB lighter`
+      : `⚡ Nhẹ hơn ${savedPos.toFixed(0)} MB`;
     document.getElementById('deck-chrome-est').textContent = isEn
-      ? `Equivalent Multi-Profile Chromium: ~${mem.estimated_chrome_mb} MB`
-      : `Chrome tương đương: ~${mem.estimated_chrome_mb} MB`;
+      ? `Multi-profile Chromium equivalent: ~${mem.estimated_chrome_mb} MB`
+      : `Đa cửa sổ Chrome tương đương: ~${mem.estimated_chrome_mb} MB`;
 
     document.querySelectorAll('#cap-buttons button').forEach(btn => {
       const val = Number(btn.getAttribute('data-cap'));
@@ -2108,12 +2659,16 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         ? `${detectedCount} Video/Audio stream(s) ready to download`
         : `Phát hiện ${detectedCount} luồng Video/Nhạc sẵn sàng tải`;
 
-      const dlBtn = document.getElementById('dl-toolbar-btn');
-      dlBtn.classList.toggle('has-alert', hasMediaOrDl);
+      document.getElementById('dl-toolbar-btn').classList.toggle('has-alert', hasMediaOrDl);
+      const menuDlBadge = document.getElementById('menu-badge-dl');
+      if (menuDlBadge) {
+        menuDlBadge.textContent = activeDl > 0 ? `${activeDl} active` : `${(m.jobs || []).length}`;
+        menuDlBadge.classList.toggle('gold', hasMediaOrDl);
+      }
 
       document.getElementById('direct-dl-input').placeholder = isEn
-        ? 'Paste direct MP4 / MP3 / ZIP / EXE URL for 4-Thread Turbo...'
-        : 'Dán link trực tiếp MP4 / MP3 / ZIP / EXE để tải nhanh 4 luồng...';
+        ? 'Paste direct MP4 / MP3 / ZIP URL...'
+        : 'Dán link trực tiếp MP4 / MP3 / ZIP...';
 
       const isMsix = !!state.is_msix_store;
       const ytBox = document.getElementById('ytdlp-controls');
@@ -2121,21 +2676,21 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         ytBox.innerHTML = '';
       } else {
         ytBox.innerHTML = `
-          <button class="pill-btn cta-gold" style="height:24px;font-size:11px;padding:0 10px" onclick="sendCmd({type:'ytdlp_extract', audio_only:false})">${isEn ? 'Page Video (MP4)' : 'Tải Video Trang'}</button>
-          <button class="pill-btn active-green" style="height:24px;font-size:11px;padding:0 10px" onclick="sendCmd({type:'ytdlp_extract', audio_only:true})">${isEn ? 'Audio (MP3/M4A)' : 'Tách Nhạc'}</button>
+          <button class="pill-btn cta-gold" style="height:23px;font-size:10.5px;padding:0 9px" onclick="sendCmd({type:'ytdlp_extract', audio_only:false})">${isEn ? 'Video MP4' : 'Tải Video'}</button>
+          <button class="pill-btn active-green" style="height:23px;font-size:10.5px;padding:0 9px" onclick="sendCmd({type:'ytdlp_extract', audio_only:true})">${isEn ? 'Audio' : 'Tách Nhạc'}</button>
         `;
       }
 
       const detBox = document.getElementById('detected-media-list');
       if (!m.active_tab_media || m.active_tab_media.length === 0) {
-        detBox.innerHTML = `<div style="color:var(--text-dim);padding:4px 0">${
+        detBox.innerHTML = `<div style="color:var(--text-dim);padding:4px 0;white-space:normal;line-height:1.4">${
           isMsix
             ? (isEn
-                ? 'Play any open HTML5 video/audio file to capture streams, or paste a direct file URL below.'
-                : 'Phát video/nhạc HTML5 mở trên trang để bắt luồng, hoặc dán link tải trực tiếp bên dưới.')
+                ? 'Play any open HTML5 video/audio to capture streams, or paste a direct file URL below.'
+                : 'Phát video/nhạc HTML5 trên trang để bắt luồng, hoặc dán link file trực tiếp bên dưới.')
             : (isEn
-                ? 'Open any TikTok, YouTube, or HTML5 video/audio page to auto-capture streams, or paste a URL below.'
-                : 'Mở video TikTok, YouTube hoặc web video/nhạc HTML5 để tự bắt link ngay trên thanh địa chỉ.')
+                ? 'Open any TikTok, YouTube, or HTML5 video page to auto-capture streams.'
+                : 'Mở TikTok, YouTube hoặc web video/nhạc HTML5 để tự bắt link.')
         }</div>`;
       } else {
         detBox.innerHTML = '';
@@ -2155,16 +2710,16 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
           const actions = document.createElement('div');
           actions.style.display = 'flex';
-          actions.style.gap = '5px';
+          actions.style.gap = '4px';
           actions.style.flexShrink = '0';
 
           if (item.in_page_fetch) {
             const btn = document.createElement('button');
             btn.className = 'pill-btn cta-gold';
             btn.style.height = '22px';
-            btn.style.fontSize = '11px';
-            btn.style.padding = '0 9px';
-            btn.textContent = isEn ? 'Save MP4' : 'Tải MP4';
+            btn.style.fontSize = '10.5px';
+            btn.style.padding = '0 8px';
+            btn.textContent = 'MP4';
             btn.onclick = () => sendCmd({
               type: 'in_page_media_download',
               url: item.url,
@@ -2177,16 +2732,16 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
             const vBtn = document.createElement('button');
             vBtn.className = 'pill-btn cta-gold';
             vBtn.style.height = '22px';
-            vBtn.style.fontSize = '11px';
-            vBtn.style.padding = '0 9px';
+            vBtn.style.fontSize = '10.5px';
+            vBtn.style.padding = '0 8px';
             vBtn.textContent = 'MP4';
             vBtn.onclick = () => sendCmd({ type: 'ytdlp_extract_url', url: targetUrl, audio_only: false });
 
             const aBtn = document.createElement('button');
             aBtn.className = 'pill-btn active-green';
             aBtn.style.height = '22px';
-            aBtn.style.fontSize = '11px';
-            aBtn.style.padding = '0 9px';
+            aBtn.style.fontSize = '10.5px';
+            aBtn.style.padding = '0 8px';
             aBtn.textContent = isEn ? 'Audio' : 'Nhạc';
             aBtn.onclick = () => sendCmd({ type: 'ytdlp_extract_url', url: targetUrl, audio_only: true });
 
@@ -2196,9 +2751,9 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
             const btn = document.createElement('button');
             btn.className = 'pill-btn cta-gold';
             btn.style.height = '22px';
-            btn.style.fontSize = '11px';
-            btn.style.padding = '0 9px';
-            btn.textContent = isEn ? '4x Turbo' : 'Tải 4x';
+            btn.style.fontSize = '10.5px';
+            btn.style.padding = '0 8px';
+            btn.textContent = '4x';
             btn.onclick = () => sendCmd({ type: 'start_media_download', url: item.url, title: item.title });
             actions.appendChild(btn);
           }
@@ -2210,23 +2765,23 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
       const jobsBox = document.getElementById('download-jobs-list');
       if (!m.jobs || m.jobs.length === 0) {
-        jobsBox.innerHTML = `<div style="color:var(--text-dim);padding:4px 0">${
+        jobsBox.innerHTML = `<div style="color:var(--text-dim);padding:4px 0;white-space:normal;line-height:1.4">${
           isEn
-            ? `No downloads in this session yet. Files save directly to your ${isMacPlatform ? 'macOS' : 'Windows'} Downloads folder.`
-            : `Chưa có tiến trình tải nào. File lưu thẳng vào thư mục Downloads của ${isMacPlatform ? 'macOS' : 'Windows'}.`
+            ? `No downloads yet. Files save directly to your ${isMacPlatform ? 'macOS' : 'Windows'} Downloads folder.`
+            : `Chưa có file tải nào. File lưu thẳng vào thư mục Downloads của ${isMacPlatform ? 'macOS' : 'Windows'}.`
         }</div>`;
       } else {
         jobsBox.innerHTML = '';
         m.jobs.forEach(j => {
           const wrap = document.createElement('div');
           wrap.style.padding = '5px 0';
-          wrap.style.borderBottom = '1px solid #26282E';
+          wrap.style.borderBottom = '1px solid #282B32';
 
           const top = document.createElement('div');
           top.style.display = 'flex';
           top.style.justifyContent = 'space-between';
           top.style.alignItems = 'center';
-          top.style.gap = '8px';
+          top.style.gap = '6px';
 
           const nameSpan = document.createElement('span');
           nameSpan.style.color = '#E3E3E3';
@@ -2240,16 +2795,15 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
           const right = document.createElement('div');
           right.style.display = 'flex';
           right.style.alignItems = 'center';
-          right.style.gap = '6px';
+          right.style.gap = '5px';
           right.style.flexShrink = '0';
 
           const statusCol = j.status === 'completed' ? '#34D399' : (j.status === 'error' ? '#F87171' : '#8AB4F8');
-          const sizeTxt = j.total_mb > 0 ? `${j.downloaded_mb}/${j.total_mb} MB` : `${j.downloaded_mb} MB`;
           const meta = document.createElement('span');
           meta.style.color = statusCol;
           meta.textContent = j.status === 'completed'
-            ? `Done · ${j.downloaded_mb} MB (${j.mode_label})`
-            : (j.status === 'error' ? 'Failed' : `${j.progress_pct}% · ${sizeTxt} · ${j.mode_label}`);
+            ? `${j.downloaded_mb} MB`
+            : (j.status === 'error' ? 'Failed' : `${j.progress_pct}%`);
           right.appendChild(meta);
 
           if (j.status === 'completed') {
@@ -2283,6 +2837,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
             const errDiv = document.createElement('div');
             errDiv.style.color = '#FCA5A5';
             errDiv.style.fontSize = '10px';
+            errDiv.style.whiteSpace = 'normal';
             errDiv.textContent = j.error;
             wrap.appendChild(errDiv);
           }
@@ -2292,10 +2847,8 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       }
     }
 
-    // Software Update Badge & Drawer (adapts automatically for Microsoft Store MSIX vs Standalone!)
-    if (state.is_msix_store) {
-      renderSpeedCards();
-    }
+    // Software Update Badge & Pane
+    if (state.is_msix_store) renderSpeedCards();
     if (state.update) {
       const upd = state.update;
       const isMsix = !!state.is_msix_store;
@@ -2306,8 +2859,10 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       const autoBtnEl = document.getElementById('btn-auto-upd');
       const msStoreBtn = document.getElementById('btn-ms-store');
       const chanLbl = document.getElementById('upd-channel-lbl');
+      const menuVerBadge = document.getElementById('menu-badge-ver');
 
       document.getElementById('upd-cur-ver').textContent = `v${upd.current_version}`;
+      if (menuVerBadge) menuVerBadge.textContent = `v${upd.current_version}`;
 
       if (isMsix) {
         updPill.style.display = 'none';
@@ -2337,9 +2892,13 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         const isAvail = upd.status === 'update_available';
         updPill.style.display = isAvail ? 'inline-flex' : 'none';
         if (isAvail) {
-          updPill.textContent = isEn
-            ? `Update v${upd.latest_version}`
-            : `Bản mới v${upd.latest_version}`;
+          updPill.textContent = isEn ? `Update v${upd.latest_version}` : `Bản mới v${upd.latest_version}`;
+          if (menuVerBadge) {
+            menuVerBadge.textContent = `Update v${upd.latest_version}`;
+            menuVerBadge.classList.add('gold');
+          }
+        } else if (menuVerBadge) {
+          menuVerBadge.classList.remove('gold');
         }
         document.getElementById('upd-status-msg').textContent = isEn ? upd.message_en : upd.message_vi;
         document.getElementById('upd-status-msg').style.color =
@@ -2351,24 +2910,22 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     const autoBtn = document.getElementById('btn-auto-upd');
     if (autoBtn) {
       const on = state.auto_check_updates !== false;
-      autoBtn.textContent = isEn
-        ? `Auto-Check: ${on ? 'ON' : 'OFF'}`
-        : `Tự kiểm tra: ${on ? 'BẬT' : 'TẮT'}`;
+      autoBtn.textContent = isEn ? `Auto: ${on ? 'ON' : 'OFF'}` : `Tự động: ${on ? 'BẬT' : 'TẮT'}`;
       autoBtn.classList.toggle('active-green', on);
     }
 
-    // Container Profile Cards inside Drawer (with Create / Edit / Clear Data / Delete controls)
-    document.getElementById('tile-containers').textContent = isEn
-      ? `${state.containers.length} Ready`
-      : `${state.containers.length} Hồ sơ`;
+    // Vertical 1-Column Isolated Profile List
+    const menuProfBadge = document.getElementById('menu-badge-profiles');
+    if (menuProfBadge) menuProfBadge.textContent = `${state.containers.length}`;
+
     const profSum = document.getElementById('profiles-summary-lbl');
     if (profSum) {
       profSum.textContent = isEn
-        ? `${state.containers.length} Isolated Profiles · Independent Cookies, Storage & HTTP/SOCKS5 Proxy`
-        : `${state.containers.length} Hồ sơ cô lập · Tách biệt 100% Cookie, Phiên đăng nhập & Proxy HTTP/SOCKS5`;
+        ? `${state.containers.length} Profiles · Isolated Cookies & Proxy`
+        : `${state.containers.length} Hồ sơ · Tách biệt Cookie & Proxy`;
     }
     const addLbl = document.getElementById('lbl-add-profile');
-    if (addLbl) addLbl.textContent = isEn ? 'Add Profile' : 'Thêm Hồ sơ';
+    if (addLbl) addLbl.textContent = isEn ? 'Add' : 'Thêm';
 
     const cGrid = document.getElementById('container-cards-grid');
     cGrid.innerHTML = '';
@@ -2380,9 +2937,8 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
       const label = isEn ? c.name_en : c.name_vi;
       const desc = c.incognito
-        ? (isEn ? 'Ephemeral session wiped on exit' : 'Không lưu lịch sử & cookie sau khi đóng')
-        : (isEn ? '100% isolated cookies & login session' : 'Cookie & phiên đăng nhập tách biệt 100%');
-      const ctaLine = isEn ? '+ Open Tab in Profile' : '+ Mở Tab trong Hồ sơ này';
+        ? (isEn ? 'Ephemeral session wiped on exit' : 'Xóa sạch dấu vết ngay khi đóng')
+        : (isEn ? 'Isolated cookies & login session' : 'Cookie & đăng nhập tách biệt 100%');
 
       const topRow = document.createElement('div');
       topRow.className = 'c-card-top';
@@ -2396,6 +2952,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       const nameSpan = document.createElement('span');
       nameSpan.style.overflow = 'hidden';
       nameSpan.style.textOverflow = 'ellipsis';
+      nameSpan.style.whiteSpace = 'nowrap';
       nameSpan.textContent = label;
       titleWrap.appendChild(miniRing);
       titleWrap.appendChild(nameSpan);
@@ -2405,10 +2962,9 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       actRow.className = 'c-card-actions';
 
       if (!c.incognito) {
-        // 1. Edit Name, Color & Per-Profile Proxy Button
         const editBtn = document.createElement('button');
         editBtn.className = 'c-act-btn';
-        editBtn.title = isEn ? 'Rename, color or configure HTTP/SOCKS5 Proxy' : 'Đổi tên, màu hoặc gắn Proxy HTTP/SOCKS5 riêng';
+        editBtn.title = isEn ? 'Edit name, color & HTTP/SOCKS5 Proxy' : 'Sửa tên, màu & gắn Proxy HTTP/SOCKS5';
         editBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
         editBtn.onclick = (ev) => {
           ev.stopPropagation();
@@ -2416,11 +2972,10 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         };
         actRow.appendChild(editBtn);
 
-        // 2. Clear Session / Logout Data Button (2-step safe confirm)
         const isConfirmClear = pendingCardConfirm && pendingCardConfirm.id === c.id && pendingCardConfirm.action === 'clear';
         const clearBtn = document.createElement('button');
         clearBtn.className = 'c-act-btn' + (isConfirmClear ? ' confirm-warn' : '');
-        clearBtn.title = isEn ? 'Clear cookies & log out all sites in this profile' : 'Xóa sạch cookie & đăng xuất Hồ sơ này';
+        clearBtn.title = isEn ? 'Clear cookies & log out this profile' : 'Xóa cookie & đăng xuất Hồ sơ này';
         if (isConfirmClear) {
           clearBtn.textContent = isEn ? 'Clear?' : 'Xóa phiên?';
         } else {
@@ -2445,11 +3000,10 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       }
 
       if (!c.builtin_locked && !c.incognito && c.id !== 'personal' && c.id !== 'private') {
-        // 3. Delete Profile & Storage Button (2-step safe confirm)
         const isConfirmDel = pendingCardConfirm && pendingCardConfirm.id === c.id && pendingCardConfirm.action === 'delete';
         const delBtn = document.createElement('button');
         delBtn.className = 'c-act-btn' + (isConfirmDel ? ' confirm-del' : '');
-        delBtn.title = isEn ? 'Delete profile and wipe storage' : 'Xóa Hồ sơ này khỏi máy';
+        delBtn.title = isEn ? 'Delete profile' : 'Xóa Hồ sơ này';
         if (isConfirmDel) {
           delBtn.textContent = isEn ? 'Delete?' : 'Xóa?';
         } else {
@@ -2484,18 +3038,10 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       if (c.proxy_badge) {
         const proxyPill = document.createElement('div');
         proxyPill.className = 'c-proxy-pill';
-        proxyPill.textContent = `🌐 ${c.proxy_badge}`;
+        proxyPill.textContent = `● ${c.proxy_badge}`;
         proxyPill.title = `Dedicated Proxy: ${c.proxy_badge}`;
         card.appendChild(proxyPill);
       }
-
-      const ctaDiv = document.createElement('div');
-      ctaDiv.style.marginTop = '7px';
-      ctaDiv.style.fontSize = '11px';
-      ctaDiv.style.color = 'var(--blue-focus)';
-      ctaDiv.style.fontWeight = '500';
-      ctaDiv.textContent = ctaLine;
-      card.appendChild(ctaDiv);
 
       cGrid.appendChild(card);
     });

@@ -1,4 +1,4 @@
-# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.8.0`)
+# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.8.1`)
 
 ![Banana Browser Open-Source Rust Engine](docs/media/banana_brand_banner.png)
 
@@ -6,7 +6,21 @@
 
 ---
 
-## `v0.8.0` *(Latest Release — Per-Profile HTTP & SOCKS5 Authenticated Proxy Isolation, WebRTC Leak Guard & 1-Click Exit IP Tester)*
+## `v0.8.1` *(Latest Release — 1-Click Secure DNS `DoH + TLS 1.3 ECH`, Chrome Right-Popover UI & Minimalist New Tab)*
+
+- **Cross-Platform Editions**:
+  - **🍎 `BananaBrowser-macOS-Universal.dmg` *(Recommended for all Macs — Apple Silicon M1/M2/M3/M4 & Intel x86_64)***: Drag-and-drop Retina `Banana Browser.app` disk image powered by Apple's OS-shared `WKWebView` engine (`~3.6 MB` download).
+  - **🍎 `BananaBrowser-macOS-AppleSilicon-arm64.dmg` *(Ultra-Light M1/M2/M3/M4 Native Edition)***: Pure `arm64` native build (`~2.3 MB`) for Apple Silicon MacBooks, Mac mini, and Mac Studio.
+  - **🪟 `BananaBrowser-Setup-x64.exe` (`~3.1 MB` — Recommended for Windows 10/11)**: 1-Click Zero-UAC Windows installer (`< 0.25s`), automatically creates **Desktop** and **Start Menu** shortcuts and registers in *Windows Installed Apps*.
+  - **🪟 `BananaBrowser-Portable-x64.exe` (`~3.1 MB`)**: Zero-install standalone Windows executable.
+- **What's New in `v0.8.1` (🇬🇧 English & 🇻🇳 Tiếng Việt)**:
+  1. **1-Click Secure DNS (`DoH + TLS 1.3 ECH`) with `0 MB` Extra RAM (`src/dns.rs`)**: Switch instantly between **System DNS**, **Cloudflare `1.1.1.1`**, **AdGuard DNS** (DNS-level ad/tracker filtering), and **Google `8.8.8.8`** inside the Shield popover. Uses literal-IP RFC 8484 bootstrap endpoints (`https://1.1.1.1/dns-query`, `https://94.140.14.14/dns-query`, `https://8.8.8.8/dns-query`) paired with Chromium's native C++ **TLS 1.3 `EncryptedClientHello` (`ECH`) + `UseDnsHttpsSvcb`** on Windows and an encrypted TTL-cached DoH resolver on macOS—bypassing ISP DNS poisoning & SNI filtering without running heavy background WARP/VPN services. Includes a **1-Click `Verify DoH`** latency probe.
+  2. **Right-Aligned `368px` Chrome Popover / Side Panel & Authentic `⋮` Chrome Menu (`src/ui_html.rs` · `src/main.rs`)**: Replaced the full-width `1920px` horizontal top drawer with a focused **`368px` right-aligned Chrome Popover / Side Panel**—eliminating empty horizontal dead space, stretched input fields, clipped profile cards, and vertical webpage jumps. Clicking `(P)`, `(⬇️)`, `(Memory)`, `(Shield)`, or `(⋮)` opens its dedicated vertical card directly.
+  3. **Zero White Scrollbars & Minimalist Chrome-Grade `New Tab`**: Enabled global `color-scheme: dark` with `5px` translucent slim scrollbars across all views, simplified the `New Tab` search box, and replaced the 4 bulky telemetry tiles (and misleading negative saved-RAM prefix) with a sleek interactive 1-row status bar (`Profile · Blocked · DNS · RAM`).
+
+---
+
+## `v0.8.0` *(Per-Profile HTTP & SOCKS5 Authenticated Proxy Isolation, WebRTC Leak Guard & 1-Click Exit IP Tester)*
 
 - **Cross-Platform Editions**:
   - **🍎 `BananaBrowser-macOS-Universal.dmg` *(Recommended for all Macs — Apple Silicon M1/M2/M3/M4 & Intel x86_64)***: Drag-and-drop Retina `Banana Browser.app` disk image powered by Apple's OS-shared `WKWebView` engine (`~3.6 MB` download).
