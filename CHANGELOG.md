@@ -2,6 +2,11 @@
 
 All notable changes to **Banana Browser** are documented in this file.
 
+## [0.9.2] - 2026-12-27
+
+### Added
+- **Per-Profile Isolated Bookmarks Bar & `1:1` Multi-Profile Brave / Chrome Mapping (`src/bookmarks.rs` + `src/main.rs` + `src/ui_html.rs`)**: Scoped bookmarks to each isolated Multi-Account Container (`container_id`), dynamically switching the `28px` Bookmarks Bar in `0 ms` as you switch tabs across profiles (and auto-collapsing the bar on empty profiles to reclaim `28px` of viewport height). Importing from Brave/Chrome/Edge now maps `Default` and every secondary profile (`Profile 1`, `Profile 2`, ...) `1:1` into their own isolated Banana Containers, automatically splits legacy `v0.9.0`/`v0.9.1` merged profile folders on boot, and adds a **`[This Profile] / [All Profiles]`** cross-profile search toggle opening bookmarks safely inside their owning isolated profile & proxy (`16/16` self-tests).
+
 ## [0.9.1] - 2026-12-27
 
 ### Added

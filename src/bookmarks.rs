@@ -7,6 +7,21 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_BOOKMARKS: usize = 2000;
 
+fn default_bookmark_container() -> String {
+    "personal".to_string()
+}
+
+/// Normalizes a tab's `container_id` into its persistent bookmark storage profile
+/// (`"private"` incognito tabs read/save against `"personal"` so bookmarks are never lost).
+pub fn effective_bookmark_container_id(raw_cid: &str) -> String {
+    let trimmed = raw_cid.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("private") {
+        "personal".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BookmarkEntry {
     pub id: u64,
@@ -16,6 +31,9 @@ pub struct BookmarkEntry {
     /// `"Other"` or `"Other/Reading"` = Other Bookmarks bucket pinned on the right of the bar.
     #[serde(default)]
     pub folder: String,
+    /// Isolated Profile (`ContainerProfile.id`) owning this bookmark (`"personal"` by default).
+    #[serde(default = "default_bookmark_container")]
+    pub container_id: String,
     #[serde(default)]
     pub created_at: u64,
 }
@@ -170,19 +188,43 @@ impl BookmarkManager {
         }
     }
 
-    pub fn is_bookmarked(&self, url: &str) -> bool {
+    pub fn is_bookmarked_in(&self, container_id: &str, url: &str) -> bool {
+        let cid = effective_bookmark_container_id(container_id);
         let key = normalize_bookmark_key(url);
         if key.is_empty() || key.starts_with("banana://") || key == "about:blank" {
             return false;
         }
-        self.items
-            .iter()
-            .any(|b| normalize_bookmark_key(&b.url) == key)
+        self.items.iter().any(|b| {
+            effective_bookmark_container_id(&b.container_id) == cid
+                && normalize_bookmark_key(&b.url) == key
+        })
     }
 
-    /// Toggles bookmark for `(title, url)`: removes if already saved, otherwise adds to Bookmarks Bar.
+    pub fn has_bookmarks_for(&self, container_id: &str) -> bool {
+        let cid = effective_bookmark_container_id(container_id);
+        self.items
+            .iter()
+            .any(|b| effective_bookmark_container_id(&b.container_id) == cid)
+    }
+
+    pub fn count_for(&self, container_id: &str) -> usize {
+        let cid = effective_bookmark_container_id(container_id);
+        self.items
+            .iter()
+            .filter(|b| effective_bookmark_container_id(&b.container_id) == cid)
+            .count()
+    }
+
+    /// Toggles bookmark for `(title, url)` inside a specific isolated profile (`container_id`).
     /// Returns `Some(true)` when added, `Some(false)` when removed, or `None` if URL is not bookmarkable.
-    pub fn toggle_bookmark(&mut self, title: &str, url: &str, folder: &str) -> Option<bool> {
+    pub fn toggle_bookmark_in(
+        &mut self,
+        container_id: &str,
+        title: &str,
+        url: &str,
+        folder: &str,
+    ) -> Option<bool> {
+        let cid = effective_bookmark_container_id(container_id);
         let clean_url = url.trim();
         if clean_url.is_empty()
             || clean_url.starts_with("banana://")
@@ -192,25 +234,31 @@ impl BookmarkManager {
             return None;
         }
         let key = normalize_bookmark_key(clean_url);
-        if let Some(pos) = self
-            .items
-            .iter()
-            .position(|b| normalize_bookmark_key(&b.url) == key)
-        {
+        if let Some(pos) = self.items.iter().position(|b| {
+            effective_bookmark_container_id(&b.container_id) == cid
+                && normalize_bookmark_key(&b.url) == key
+        }) {
             self.items.remove(pos);
             self.save();
             return Some(false);
         }
 
-        let _ = self.add_deduped(title, clean_url, folder);
+        let _ = self.add_deduped_in(&cid, title, clean_url, folder);
         self.save();
         Some(true)
     }
 
-    pub fn add_deduped(&mut self, title: &str, url: &str, folder: &str) -> bool {
+    pub fn add_deduped_in(
+        &mut self,
+        container_id: &str,
+        title: &str,
+        url: &str,
+        folder: &str,
+    ) -> bool {
         if self.items.len() >= MAX_BOOKMARKS {
             return false;
         }
+        let cid = effective_bookmark_container_id(container_id);
         let clean_url = url.trim();
         if !(clean_url.starts_with("http://")
             || clean_url.starts_with("https://")
@@ -219,11 +267,10 @@ impl BookmarkManager {
             return false;
         }
         let key = normalize_bookmark_key(clean_url);
-        if self
-            .items
-            .iter()
-            .any(|b| normalize_bookmark_key(&b.url) == key)
-        {
+        if self.items.iter().any(|b| {
+            effective_bookmark_container_id(&b.container_id) == cid
+                && normalize_bookmark_key(&b.url) == key
+        }) {
             return false;
         }
 
@@ -244,24 +291,29 @@ impl BookmarkManager {
             title: final_title,
             url: clean_url.to_string(),
             folder: sanitize_folder_path(folder),
+            container_id: cid,
             created_at: unix_now_secs(),
         });
         true
     }
 
-    /// Used during browser/HTML import: inserts new bookmarks or upgrades the hierarchical folder path
-    /// of already-imported URLs in-place (without duplicating entries).
-    pub fn import_upsert(&mut self, title: &str, url: &str, folder: &str) -> bool {
+    /// Used during per-profile browser/HTML import: inserts new bookmarks into `container_id`
+    /// or upgrades the hierarchical folder path of already-imported URLs in that same profile.
+    pub fn import_upsert_in(
+        &mut self,
+        container_id: &str,
+        title: &str,
+        url: &str,
+        folder: &str,
+    ) -> bool {
+        let cid = effective_bookmark_container_id(container_id);
         let clean_url = url.trim();
         let key = normalize_bookmark_key(clean_url);
         let clean_folder = sanitize_folder_path(folder);
-        if let Some(existing) = self
-            .items
-            .iter_mut()
-            .find(|b| normalize_bookmark_key(&b.url) == key)
-        {
-            // Upgrade flattened v0.9.0 single-segment subfolder names (`"Child"` -> `"Parent/Child"`)
-            // without ever stealing root Bookmarks Bar links (`existing.folder == ""`) into secondary profiles!
+        if let Some(existing) = self.items.iter_mut().find(|b| {
+            effective_bookmark_container_id(&b.container_id) == cid
+                && normalize_bookmark_key(&b.url) == key
+        }) {
             if !existing.folder.is_empty()
                 && !clean_folder.is_empty()
                 && clean_folder != existing.folder
@@ -276,17 +328,98 @@ impl BookmarkManager {
             }
             return false;
         }
-        self.add_deduped(title, clean_url, &clean_folder)
+        self.add_deduped_in(&cid, title, clean_url, &clean_folder)
     }
 
-    /// Partitions bookmarks into ordered Top-Level Bookmarks Bar nodes (root links + grouped top-level folders)
-    /// and the count of items stored in the right-pinned `Other Bookmarks` bucket.
-    pub fn compute_bar_layout(&self) -> (Vec<TopBarNodeSnapshot>, usize) {
+    /// Automatically migrates legacy `v0.9.0`/`v0.9.1` secondary-profile bookmarks that were previously
+    /// imported under `"personal"` with `folder == "<ProfileName>"` or `"<ProfileName>/..."` directly
+    /// into their matching isolated Banana Container (`profile_id`), stripping the redundant profile folder wrapper!
+    pub fn migrate_legacy_merged_profiles(&mut self, custom_profiles: &[(String, String)]) -> usize {
+        if custom_profiles.is_empty() {
+            return 0;
+        }
+        let mut migrated = 0usize;
+        let mut to_remove_ids: HashSet<u64> = HashSet::new();
+
+        // Snapshot existing `(container_id, normalized_url)` pairs in target profiles to prevent duplicates
+        let mut existing_in_targets: HashSet<(String, String)> = self
+            .items
+            .iter()
+            .filter(|b| effective_bookmark_container_id(&b.container_id) != "personal")
+            .map(|b| {
+                (
+                    effective_bookmark_container_id(&b.container_id),
+                    normalize_bookmark_key(&b.url),
+                )
+            })
+            .collect();
+
+        for item in &mut self.items {
+            if effective_bookmark_container_id(&item.container_id) != "personal" {
+                continue;
+            }
+            let tf = item.folder.trim();
+            if tf.is_empty() {
+                continue;
+            }
+            let mut parts = tf.splitn(2, '/');
+            let head = parts.next().unwrap_or("").trim();
+            let tail = parts.next().unwrap_or("").trim();
+
+            if let Some((target_cid, _)) = custom_profiles
+                .iter()
+                .find(|(_, pname)| !pname.trim().is_empty() && head.eq_ignore_ascii_case(pname.trim()))
+            {
+                let url_key = normalize_bookmark_key(&item.url);
+                if existing_in_targets.insert((target_cid.clone(), url_key)) {
+                    item.container_id = target_cid.clone();
+                    item.folder = sanitize_folder_path(tail);
+                    migrated += 1;
+                } else {
+                    to_remove_ids.insert(item.id);
+                    migrated += 1;
+                }
+            }
+        }
+
+        if !to_remove_ids.is_empty() {
+            self.items.retain(|b| !to_remove_ids.contains(&b.id));
+        }
+        if migrated > 0 {
+            self.save();
+        }
+        migrated
+    }
+
+    /// Removes all bookmarks belonging to a deleted custom profile (`container_id`).
+    pub fn delete_by_container(&mut self, container_id: &str) -> usize {
+        let cid = effective_bookmark_container_id(container_id);
+        if cid == "personal" {
+            return 0;
+        }
+        let before = self.items.len();
+        self.items
+            .retain(|b| effective_bookmark_container_id(&b.container_id) != cid);
+        let removed = before.saturating_sub(self.items.len());
+        if removed > 0 {
+            self.save();
+        }
+        removed
+    }
+
+    /// Partitions bookmarks belonging to `container_id` into ordered Top-Level Bookmarks Bar nodes
+    /// (root links + grouped top-level folders) and the count of items in `Other Bookmarks`.
+    pub fn compute_bar_layout_for(&self, container_id: &str) -> (Vec<TopBarNodeSnapshot>, usize) {
+        let cid = effective_bookmark_container_id(container_id);
         let mut nodes: Vec<TopBarNodeSnapshot> = Vec::new();
-        let mut seen_folders: Vec<(String, usize)> = Vec::new(); // (top_folder_lower, index in `nodes`)
+        let mut seen_folders: Vec<(String, usize)> = Vec::new();
         let mut other_count = 0usize;
 
-        for b in &self.items {
+        for b in self
+            .items
+            .iter()
+            .filter(|b| effective_bookmark_container_id(&b.container_id) == cid)
+        {
             if is_other_bookmarks_folder(&b.folder) {
                 other_count += 1;
                 continue;
@@ -799,13 +932,18 @@ pub fn merge_custom_adblock_rules(banana_data_dir: &Path, incoming_rules: &[Stri
     to_append.len()
 }
 
-/// Imports Bookmarks, extra Profiles, Brave Shields custom filter rules, Search Engine, and Secure DNS
-/// from an explicitly provided Chromium/Brave `User Data` directory (or `.html` file).
+/// Imports Bookmarks (mapped `1:1` per Profile!), Brave Shields custom filter rules, Search Engine, and Secure DNS
+/// from an explicitly provided Chromium/Brave `User Data` directory.
+/// - `primary_container_id`: Banana Container receiving `Default` (Profile 0) bookmarks (e.g. `"personal"`).
+/// - `resolve_secondary_profile(idx, profile_name)`: returns `Some(container_id)` to map secondary Brave/Chrome
+///   profiles (`Profile 1`, `Profile 2`, ...) `1:1` into their own isolated Banana Containers, or `None` to skip secondary profiles.
 pub fn import_from_chromium_dir(
     source_label: &str,
     user_data_dir: &Path,
     banana_data_dir: &Path,
+    primary_container_id: &str,
     bookmarks: &mut BookmarkManager,
+    resolve_secondary_profile: &mut dyn FnMut(usize, &str) -> Option<String>,
 ) -> BrowserImportReport {
     let profiles = list_chromium_profiles(user_data_dir);
     if profiles.is_empty() {
@@ -818,19 +956,43 @@ pub fn import_from_chromium_dir(
         };
     }
 
+    let primary_cid = effective_bookmark_container_id(primary_container_id);
     let mut added = 0usize;
     let mut skipped = 0usize;
     let mut extra_profile_names = Vec::new();
+    let mut mapped_pairs: Vec<(String, String)> = Vec::new();
 
-    for (idx, (pdir, pname)) in profiles.iter().enumerate() {
-        if idx > 0 && !pname.trim().is_empty() {
-            extra_profile_names.push(pname.clone());
+    // Pre-resolve secondary container IDs & clean up any legacy v0.9.0/v0.9.1 merged folders in `personal`
+    let mut resolved_targets: Vec<Option<String>> = Vec::with_capacity(profiles.len());
+    for (idx, (_, pname)) in profiles.iter().enumerate() {
+        if idx == 0 {
+            resolved_targets.push(Some(primary_cid.clone()));
+        } else {
+            let trimmed_name = pname.trim();
+            if let Some(sec_cid) = resolve_secondary_profile(idx, trimmed_name) {
+                if !trimmed_name.is_empty() {
+                    extra_profile_names.push(trimmed_name.to_string());
+                    mapped_pairs.push((sec_cid.clone(), trimmed_name.to_string()));
+                }
+                resolved_targets.push(Some(sec_cid));
+            } else {
+                resolved_targets.push(None);
+            }
         }
-        let prefix = if idx == 0 { "" } else { pname.as_str() };
+    }
+
+    if !mapped_pairs.is_empty() {
+        let _ = bookmarks.migrate_legacy_merged_profiles(&mapped_pairs);
+    }
+
+    for ((pdir, _), target_opt) in profiles.iter().zip(resolved_targets.into_iter()) {
+        let Some(target_cid) = target_opt else {
+            continue;
+        };
         if let Ok(raw_bm) = fs::read_to_string(pdir.join("Bookmarks")) {
-            let entries = parse_chromium_bookmarks_json(&raw_bm, prefix);
+            let entries = parse_chromium_bookmarks_json(&raw_bm, "");
             for (title, url, folder) in entries {
-                if bookmarks.import_upsert(&title, &url, &folder) {
+                if bookmarks.import_upsert_in(&target_cid, &title, &url, &folder) {
                     added += 1;
                 } else {
                     skipped += 1;
@@ -845,6 +1007,10 @@ pub fn import_from_chromium_dir(
 
     let mut extras_en = Vec::new();
     let mut extras_vi = Vec::new();
+    if !extra_profile_names.is_empty() {
+        extras_en.push(format!("{} isolated profiles", extra_profile_names.len() + 1));
+        extras_vi.push(format!("tách riêng {} Hồ sơ", extra_profile_names.len() + 1));
+    }
     if added_rules > 0 {
         extras_en.push(format!("{added_rules} Brave Shield rules"));
         extras_vi.push(format!("{added_rules} luật chặn quảng cáo Brave"));
@@ -891,11 +1057,14 @@ pub fn import_from_source(
     source_id_or_path: &str,
     banana_data_dir: &Path,
     downloads_dir: &Path,
+    primary_container_id: &str,
     bookmarks: &mut BookmarkManager,
+    resolve_secondary_profile: &mut dyn FnMut(usize, &str) -> Option<String>,
 ) -> BrowserImportReport {
     let trimmed = source_id_or_path.trim().trim_matches('"');
+    let primary_cid = effective_bookmark_container_id(primary_container_id);
 
-    // Case 1: Netscape `.html` file (explicit path or auto-detected in Downloads)
+    // Case 1: Netscape `.html` file (imports directly into the active profile!)
     if trimmed == "html_downloads"
         || trimmed.to_ascii_lowercase().ends_with(".html")
         || trimmed.to_ascii_lowercase().ends_with(".htm")
@@ -933,7 +1102,7 @@ pub fn import_from_source(
         let mut added = 0usize;
         let mut skipped = 0usize;
         for (title, url, folder) in entries {
-            if bookmarks.import_upsert(&title, &url, &folder) {
+            if bookmarks.import_upsert_in(&primary_cid, &title, &url, &folder) {
                 added += 1;
             } else {
                 skipped += 1;
@@ -945,25 +1114,32 @@ pub fn import_from_source(
             source_name: "Bookmarks HTML".to_string(),
             bookmarks_added: added,
             bookmarks_skipped_dup: skipped,
-            message_en: format!("✓ Imported {added} bookmarks from HTML file ({skipped} duplicates skipped)"),
-            message_vi: format!("✓ Đã nhập {added} dấu trang từ tệp HTML (bỏ qua {skipped} link trùng)"),
+            message_en: format!("✓ Imported {added} bookmarks from HTML file into this profile ({skipped} duplicates skipped)"),
+            message_vi: format!("✓ Đã nhập {added} dấu trang từ tệp HTML vào Hồ sơ hiện tại (bỏ qua {skipped} link trùng)"),
             ..Default::default()
         };
     }
 
     // Case 2: Installed Chromium/Brave browser ID (`brave` | `chrome` | `edge` | `coccoc`)
     if let Some((label, root)) = resolve_browser_user_data_root(trimmed) {
-        return import_from_chromium_dir(&label, &root, banana_data_dir, bookmarks);
+        return import_from_chromium_dir(
+            &label,
+            &root,
+            banana_data_dir,
+            &primary_cid,
+            bookmarks,
+            resolve_secondary_profile,
+        );
     }
 
-    // Case 3: Custom directory path containing `Bookmarks` or `Default/Bookmarks`
+    // Case 3: Custom directory path containing `Bookmarks` (single profile) or `User Data` (multi-profile)
     let custom_dir = PathBuf::from(trimmed);
     if custom_dir.join("Bookmarks").is_file() {
         if let Ok(raw_bm) = fs::read_to_string(custom_dir.join("Bookmarks")) {
             let entries = parse_chromium_bookmarks_json(&raw_bm, "");
             let mut added = 0usize;
             for (t, u, f) in entries {
-                if bookmarks.import_upsert(&t, &u, &f) {
+                if bookmarks.import_upsert_in(&primary_cid, &t, &u, &f) {
                     added += 1;
                 }
             }
@@ -972,13 +1148,20 @@ pub fn import_from_source(
                 ok: true,
                 source_name: "Custom Profile".to_string(),
                 bookmarks_added: added,
-                message_en: format!("✓ Imported {added} bookmarks from custom folder."),
-                message_vi: format!("✓ Đã nhập {added} dấu trang từ thư mục tùy chọn."),
+                message_en: format!("✓ Imported {added} bookmarks into this profile."),
+                message_vi: format!("✓ Đã nhập {added} dấu trang vào Hồ sơ hiện tại."),
                 ..Default::default()
             };
         }
     } else if custom_dir.is_dir() {
-        return import_from_chromium_dir("Custom Browser", &custom_dir, banana_data_dir, bookmarks);
+        return import_from_chromium_dir(
+            "Custom Browser",
+            &custom_dir,
+            banana_data_dir,
+            &primary_cid,
+            bookmarks,
+            resolve_secondary_profile,
+        );
     }
 
     BrowserImportReport {
@@ -1097,17 +1280,18 @@ fn build_recursive_folder_entries(
 }
 
 impl BookmarkManager {
-    /// Builds a platform-agnostic hierarchical popup menu tree + `1`-indexed `PopupMenuAction` table for:
-    /// - `kind = "folder"` (`folder`: top-level folder name on Bookmarks Bar, e.g. `"Dev Tools"`)
-    /// - `kind = "other"` (`Other Bookmarks` / `Dấu trang khác` bucket)
-    /// - `kind = "overflow"` (`start_index`: first hidden item index in `compute_bar_layout().0`)
-    pub fn build_popup_menu_model(
+    /// Builds a platform-agnostic hierarchical popup menu tree + `1`-indexed `PopupMenuAction` table
+    /// scoped strictly to `container_id` (the active tab's isolated profile!).
+    pub fn build_popup_menu_model_for(
         &self,
+        container_id: &str,
         kind: &str,
         folder: &str,
         start_index: usize,
         is_en: bool,
     ) -> (Vec<PopupMenuEntry>, Vec<PopupMenuAction>) {
+        let cid = effective_bookmark_container_id(container_id);
+        let profile_count = self.count_for(&cid);
         let mut actions = Vec::new();
         let mut root_entries = Vec::new();
 
@@ -1116,7 +1300,10 @@ impl BookmarkManager {
                 let scoped: Vec<(&str, &BookmarkEntry)> = self
                     .items
                     .iter()
-                    .filter(|b| is_other_bookmarks_folder(&b.folder))
+                    .filter(|b| {
+                        effective_bookmark_container_id(&b.container_id) == cid
+                            && is_other_bookmarks_folder(&b.folder)
+                    })
                     .map(|b| (strip_other_bookmarks_prefix(&b.folder), b))
                     .collect();
 
@@ -1155,7 +1342,7 @@ impl BookmarkManager {
                 ));
             }
             "overflow" => {
-                let (bar_nodes, _) = self.compute_bar_layout();
+                let (bar_nodes, _) = self.compute_bar_layout_for(&cid);
                 let slice = if start_index < bar_nodes.len() {
                     &bar_nodes[start_index..]
                 } else {
@@ -1168,7 +1355,10 @@ impl BookmarkManager {
                         let scoped: Vec<(&str, &BookmarkEntry)> = self
                             .items
                             .iter()
-                            .filter(|b| !is_other_bookmarks_folder(&b.folder))
+                            .filter(|b| {
+                                effective_bookmark_container_id(&b.container_id) == cid
+                                    && !is_other_bookmarks_folder(&b.folder)
+                            })
                             .filter_map(|b| {
                                 let tf = b.folder.trim();
                                 let mut parts = tf.splitn(2, '/');
@@ -1217,7 +1407,7 @@ impl BookmarkManager {
                         &mut actions,
                         PopupMenuAction::ManageAndSearch(String::new()),
                         if is_en {
-                            format!("🔍 +{extra} more items — Search All Bookmarks...")
+                            format!("🔍 +{extra} more items — Search Bookmarks...")
                         } else {
                             format!("🔍 Còn +{extra} mục nữa — Mở Tìm kiếm Dấu trang...")
                         },
@@ -1229,20 +1419,23 @@ impl BookmarkManager {
                     &mut actions,
                     PopupMenuAction::ManageAndSearch(String::new()),
                     if is_en {
-                        format!("🔍 Search & Manage All {} Bookmarks...", self.items.len())
+                        format!("🔍 Search & Manage Profile Bookmarks ({profile_count})...")
                     } else {
-                        format!("🔍 Tìm kiếm & Quản lý toàn bộ {} dấu trang...", self.items.len())
+                        format!("🔍 Tìm kiếm & Quản lý dấu trang Hồ sơ này ({profile_count})...")
                     },
                 ));
             }
             _ => {
-                // Specific top-level folder on the Bookmarks Bar (`kind == "folder"`)
+                // Specific top-level folder on the active profile's Bookmarks Bar (`kind == "folder"`)
                 let target = folder.trim();
                 let target_lower = target.to_lowercase();
                 let scoped: Vec<(&str, &BookmarkEntry)> = self
                     .items
                     .iter()
-                    .filter(|b| !is_other_bookmarks_folder(&b.folder))
+                    .filter(|b| {
+                        effective_bookmark_container_id(&b.container_id) == cid
+                            && !is_other_bookmarks_folder(&b.folder)
+                    })
                     .filter_map(|b| {
                         let tf = b.folder.trim();
                         let mut parts = tf.splitn(2, '/');
@@ -1715,30 +1908,67 @@ pub fn run_bookmarks_and_brave_import_self_test() {
         .expect("write Profile 1 Bookmarks");
 
     let mut mgr = BookmarkManager::load(&banana_data);
-    let report = import_from_chromium_dir("Brave Browser", &mock_brave, &banana_data, &mut mgr);
+    // Simulate legacy v0.9.0/v0.9.1 merged profile bookmark in `personal` before per-profile migration
+    let _ = mgr.add_deduped_in(
+        "personal",
+        "Legacy TikTok Ads",
+        "https://ads.tiktok.com",
+        "TikTok Shop US/Campaigns",
+    );
+    let report = import_from_chromium_dir(
+        "Brave Browser",
+        &mock_brave,
+        &banana_data,
+        "personal",
+        &mut mgr,
+        &mut |_idx, pname| {
+            if pname == "TikTok Shop US" {
+                Some("tiktok_shop_us".to_string())
+            } else {
+                None
+            }
+        },
+    );
     assert!(report.ok);
-    assert_eq!(report.bookmarks_added, 6);
-    assert_eq!(report.bookmarks_skipped_dup, 1);
+    // Both `Default` (5 bookmarks) AND `Profile 1` (2 bookmarks, including its own copy of GitHub Rust!)
+    // now import cleanly into their respective isolated profiles!
+    assert_eq!(report.bookmarks_added, 7);
+    assert_eq!(report.bookmarks_skipped_dup, 0);
     assert_eq!(report.profiles_imported, vec!["TikTok Shop US".to_string()]);
     assert_eq!(report.custom_adblock_rules_added, 2);
     assert_eq!(report.imported_search_engine.as_deref(), Some("brave"));
     assert_eq!(report.imported_secure_dns.as_deref(), Some("cloudflare"));
-    assert!(mgr.is_bookmarked("https://crates.io"));
-    assert!(mgr.is_bookmarked("https://doc.rust-lang.org/std/"));
+    assert!(mgr.is_bookmarked_in("personal", "https://crates.io"));
+    assert!(mgr.is_bookmarked_in("personal", "https://doc.rust-lang.org/std/"));
+    assert!(!mgr.is_bookmarked_in("personal", "https://seller-us.tiktok.com"));
+    assert!(mgr.is_bookmarked_in("tiktok_shop_us", "https://seller-us.tiktok.com"));
+    assert!(mgr.is_bookmarked_in("tiktok_shop_us", "https://github.com/rust-lang/rust"));
+    // Legacy merged entry moved out of `personal` into `tiktok_shop_us` under `Campaigns`!
+    assert!(!mgr.is_bookmarked_in("personal", "https://ads.tiktok.com"));
+    assert!(mgr.is_bookmarked_in("tiktok_shop_us", "https://ads.tiktok.com"));
 
-    // Verify Top-Bar folder grouping + `Other Bookmarks` separation + Multi-Level Popup Menu model!
-    let (bar_nodes, other_count) = mgr.compute_bar_layout();
-    assert_eq!(other_count, 2, "Expected 2 items partitioned into Other Bookmarks");
+    // Verify Top-Bar folder grouping + `Other Bookmarks` separation per profile!
+    let (personal_bar, personal_other) = mgr.compute_bar_layout_for("personal");
+    assert_eq!(personal_other, 2, "Expected 2 items partitioned into Personal Other Bookmarks");
     assert_eq!(
-        bar_nodes.len(),
-        3,
-        "Expected 3 top-level bar nodes: GitHub Rust (url), Dev Tools (folder), TikTok Shop US (folder)"
+        personal_bar.len(),
+        2,
+        "Expected 2 clean top-level bar nodes on Personal: GitHub Rust (url) & Dev Tools (folder)"
     );
-    assert_eq!(bar_nodes[1].kind, "folder");
-    assert_eq!(bar_nodes[1].label, "Dev Tools");
-    assert_eq!(bar_nodes[1].count, 2);
+    assert_eq!(personal_bar[1].kind, "folder");
+    assert_eq!(personal_bar[1].label, "Dev Tools");
+    assert_eq!(personal_bar[1].count, 2);
 
-    let (dev_menu, dev_actions) = mgr.build_popup_menu_model("folder", "Dev Tools", 0, true);
+    let (shop_bar, shop_other) = mgr.compute_bar_layout_for("tiktok_shop_us");
+    assert_eq!(shop_other, 0);
+    assert_eq!(
+        shop_bar.len(),
+        3,
+        "Expected 3 bar nodes on TikTok Shop US: Campaigns (migrated folder), Seller Center, Duplicate GitHub"
+    );
+
+    let (dev_menu, dev_actions) =
+        mgr.build_popup_menu_model_for("personal", "folder", "Dev Tools", 0, true);
     assert!(
         dev_menu
             .iter()
@@ -1751,14 +1981,15 @@ pub fn run_bookmarks_and_brave_import_self_test() {
             .any(|a| a == &PopupMenuAction::OpenUrl("https://doc.rust-lang.org/std/".to_string())),
         "Expected nested Std Lib action in popup action table"
     );
-    let (overflow_menu, _) = mgr.build_popup_menu_model("overflow", "", 1, false);
+    let (overflow_menu, _) =
+        mgr.build_popup_menu_model_for("personal", "overflow", "", 1, false);
     assert!(
         overflow_menu
             .iter()
             .any(|e| matches!(e, PopupMenuEntry::Submenu { label, .. } if label.contains("Dev Tools"))),
         "Expected overflow menu starting at index 1 to contain 'Dev Tools' folder submenu"
     );
-    let (other_menu, _) = mgr.build_popup_menu_model("other", "", 0, false);
+    let (other_menu, _) = mgr.build_popup_menu_model_for("personal", "other", "", 0, false);
     assert!(
         other_menu
             .iter()
@@ -1766,7 +1997,7 @@ pub fn run_bookmarks_and_brave_import_self_test() {
         "Expected Other Bookmarks popup menu to contain nested 'Reading' submenu"
     );
 
-    // 4. Verify Netscape HTML Bookmark Import & Toggle Persistence
+    // 4. Verify Netscape HTML Bookmark Import into a specific profile & Toggle Persistence
     let sample_html = r#"<!DOCTYPE NETSCAPE-Bookmark-file-1>
     <DL><p>
         <DT><H3 PERSONAL_TOOLBAR_FOLDER="true">Bookmarks bar</H3>
@@ -1780,19 +2011,23 @@ pub fn run_bookmarks_and_brave_import_self_test() {
         &html_file.to_string_lossy(),
         &banana_data,
         &tmp_root,
+        "tiktok_shop_us",
         &mut mgr,
+        &mut |_, _| None,
     );
     assert!(html_rep.ok && html_rep.bookmarks_added == 1);
-    assert!(mgr.is_bookmarked("https://news.ycombinator.com"));
+    assert!(mgr.is_bookmarked_in("tiktok_shop_us", "https://news.ycombinator.com"));
+    assert!(!mgr.is_bookmarked_in("personal", "https://news.ycombinator.com"));
 
-    // Toggle off & reload from disk
+    // Toggle off in `tiktok_shop_us` & reload from disk
     assert_eq!(
-        mgr.toggle_bookmark("HN", "https://news.ycombinator.com", ""),
+        mgr.toggle_bookmark_in("tiktok_shop_us", "HN", "https://news.ycombinator.com", ""),
         Some(false)
     );
     let reloaded = BookmarkManager::load(&banana_data);
-    assert_eq!(reloaded.items.len(), 6);
-    assert!(!reloaded.is_bookmarked("https://news.ycombinator.com"));
+    assert_eq!(reloaded.count_for("personal"), 5);
+    assert_eq!(reloaded.count_for("tiktok_shop_us"), 3);
+    assert!(!reloaded.is_bookmarked_in("tiktok_shop_us", "https://news.ycombinator.com"));
 
     let _ = fs::remove_dir_all(&tmp_root);
 }

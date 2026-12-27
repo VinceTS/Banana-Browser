@@ -13,11 +13,12 @@ mod ui_html;
 mod updater;
 
 use bookmarks::{
-    detect_installed_browsers, import_from_source, run_bookmarks_and_brave_import_self_test,
-    show_native_bookmark_popup_menu, BookmarkEntry, BookmarkManager, DetectedBrowserSource,
-    PopupMenuAction, TopBarNodeSnapshot,
+    detect_installed_browsers, effective_bookmark_container_id, import_from_source,
+    run_bookmarks_and_brave_import_self_test, show_native_bookmark_popup_menu, BookmarkEntry,
+    BookmarkManager, DetectedBrowserSource, PopupMenuAction, TopBarNodeSnapshot,
 };
 use containers::{verify_profile_crud_in_temp, ContainerManager, ContainerProfile};
+#[allow(unused_imports)]
 use dns::{
     build_webview2_browser_args, current_secure_dns_mode, run_dns_engine_self_test,
     set_global_secure_dns_mode, sync_webview2_local_state_doh, test_doh_connectivity,
@@ -191,6 +192,8 @@ enum ShellCommand {
     },
     #[serde(rename = "delete_bookmark")]
     DeleteBookmark { id: u64 },
+    #[serde(rename = "open_bookmark_in_container")]
+    OpenBookmarkInContainer { container_id: String, url: String },
     #[serde(rename = "toggle_bookmarks_bar")]
     ToggleBookmarksBar,
     #[serde(rename = "toggle_compact_bookmarks_bar")]
@@ -301,6 +304,8 @@ struct UiStateSnapshot {
     show_bookmarks_bar: bool,
     compact_bookmarks_bar: bool,
     active_tab_bookmarked: bool,
+    active_bookmark_container_id: String,
+    active_profile_bookmarks_count: usize,
     bar_nodes: Vec<TopBarNodeSnapshot>,
     other_bookmarks_count: usize,
     bookmarks: Vec<BookmarkEntry>,
@@ -388,7 +393,14 @@ impl BrowserApp {
             }
         }
         let downloader = MediaDownloadManager::new(data_dir.clone());
-        let bookmarks = BookmarkManager::load(&data_dir);
+        let mut bookmarks = BookmarkManager::load(&data_dir);
+        let custom_profile_pairs: Vec<(String, String)> = containers
+            .profiles
+            .iter()
+            .filter(|p| !p.builtin_locked && !p.incognito)
+            .map(|p| (p.id.clone(), p.name_en.clone()))
+            .collect();
+        let _ = bookmarks.migrate_legacy_merged_profiles(&custom_profile_pairs);
         let detected_browsers = detect_installed_browsers(&MediaDownloadManager::downloads_folder());
         let is_default_browser = is_registered_default_browser();
         let mut settings = settings;
@@ -458,8 +470,19 @@ impl BrowserApp {
         (l.width.max(480.0), l.height.max(360.0))
     }
 
+    fn active_bookmark_container_id(&self) -> String {
+        let raw = self
+            .tabs
+            .iter()
+            .find(|t| t.id == self.active_tab_id)
+            .map(|t| t.container_id.as_str())
+            .unwrap_or(self.settings.default_container_id.as_str());
+        effective_bookmark_container_id(raw)
+    }
+
     fn top_bar_height(&self) -> f64 {
-        if self.settings.show_bookmarks_bar && !self.bookmarks.items.is_empty() {
+        let active_cid = self.active_bookmark_container_id();
+        if self.settings.show_bookmarks_bar && self.bookmarks.has_bookmarks_for(&active_cid) {
             TOP_BAR_HEIGHT + BOOKMARKS_BAR_HEIGHT
         } else {
             TOP_BAR_HEIGHT
@@ -1180,8 +1203,11 @@ impl BrowserApp {
         self.window
             .set_title(&format!("{active_title} — Banana Browser"));
 
-        let active_tab_bookmarked = self.bookmarks.is_bookmarked(&active_url);
-        let (bar_nodes, other_bookmarks_count) = self.bookmarks.compute_bar_layout();
+        let active_bm_cid = self.active_bookmark_container_id();
+        let active_tab_bookmarked = self.bookmarks.is_bookmarked_in(&active_bm_cid, &active_url);
+        let active_profile_bookmarks_count = self.bookmarks.count_for(&active_bm_cid);
+        let (bar_nodes, other_bookmarks_count) =
+            self.bookmarks.compute_bar_layout_for(&active_bm_cid);
 
         let snapshot = UiStateSnapshot {
             platform: std::env::consts::OS.to_string(),
@@ -1194,6 +1220,8 @@ impl BrowserApp {
             show_bookmarks_bar: self.settings.show_bookmarks_bar,
             compact_bookmarks_bar: self.settings.compact_bookmarks_bar,
             active_tab_bookmarked,
+            active_bookmark_container_id: active_bm_cid,
+            active_profile_bookmarks_count,
             bar_nodes,
             other_bookmarks_count,
             bookmarks: self.bookmarks.items.clone(),
@@ -1470,6 +1498,7 @@ impl BrowserApp {
 
                 match self.containers.delete_profile(&id) {
                     Ok(removed_name) => {
+                        let _ = self.bookmarks.delete_by_container(&id);
                         self.proxy_relays.remove_profile(&id);
                         let _ = trim_all_browser_memory(self.eco_qos_enabled);
                         self.relayout();
@@ -1892,20 +1921,24 @@ impl BrowserApp {
             ShellCommand::AddBookmark { title, url, folder } => {
                 let normalized =
                     Self::normalize_input_url_with_engine(&url, &self.settings.search_engine);
-                if self.bookmarks.add_deduped(&title, &normalized, &folder) {
+                let target_cid = self.active_bookmark_container_id();
+                if self
+                    .bookmarks
+                    .add_deduped_in(&target_cid, &title, &normalized, &folder)
+                {
                     self.bookmarks.save();
                     self.relayout();
                     self.push_state_to_shell();
                     self.show_toast(if self.is_en() {
-                        "⭐ Saved to Bookmarks!"
+                        "⭐ Saved to this profile's Bookmarks!"
                     } else {
-                        "⭐ Đã lưu vào Dấu trang!"
+                        "⭐ Đã lưu vào Dấu trang của Hồ sơ này!"
                     });
                 } else {
                     self.show_toast(if self.is_en() {
-                        "Bookmark already exists or URL is invalid."
+                        "Bookmark already exists in this profile or URL is invalid."
                     } else {
-                        "Trang này đã có trong Dấu trang hoặc URL không hợp lệ."
+                        "Trang này đã có trong Dấu trang của Hồ sơ này hoặc URL không hợp lệ."
                     });
                 }
             }
@@ -1913,6 +1946,32 @@ impl BrowserApp {
                 if self.bookmarks.delete_by_id(id) {
                     self.relayout();
                     self.push_state_to_shell();
+                }
+            }
+            ShellCommand::OpenBookmarkInContainer { container_id, url } => {
+                let active_cid = self.active_bookmark_container_id();
+                let valid_cid = if self
+                    .containers
+                    .profiles
+                    .iter()
+                    .any(|p| p.id == container_id)
+                {
+                    container_id
+                } else {
+                    active_cid.clone()
+                };
+                if valid_cid == active_cid {
+                    self.navigate_active_tab(&url);
+                } else {
+                    self.deck_open = false;
+                    self.create_tab(&valid_cid, &url, true);
+                    let prof = self.containers.get_profile(&valid_cid);
+                    let msg = if self.is_en() {
+                        format!("↗ Opened bookmark in isolated profile: {}", prof.name_en)
+                    } else {
+                        format!("↗ Đã mở dấu trang đúng Hồ sơ cô lập: {}", prof.name_vi)
+                    };
+                    self.show_toast(&msg);
                 }
             }
             ShellCommand::ToggleBookmarksBar => {
@@ -1945,7 +2004,9 @@ impl BrowserApp {
                 x,
                 y,
             } => {
-                let (entries, actions) = self.bookmarks.build_popup_menu_model(
+                let active_bm_cid = self.active_bookmark_container_id();
+                let (entries, actions) = self.bookmarks.build_popup_menu_model_for(
+                    &active_bm_cid,
                     &kind,
                     &folder,
                     start_index,
@@ -1991,7 +2052,8 @@ impl BrowserApp {
                                         || t_url.starts_with("https://")
                                         || t_url.starts_with("file://")
                                     {
-                                        let _ = self.bookmarks.import_upsert(
+                                        let _ = self.bookmarks.import_upsert_in(
+                                            &active_bm_cid,
                                             &t_title,
                                             &t_url,
                                             &target_folder,
@@ -2035,33 +2097,65 @@ impl BrowserApp {
                 import_profiles,
             } => {
                 let dl_dir = MediaDownloadManager::downloads_folder();
+                let active_bm_cid = self.active_bookmark_container_id();
+                // When importing multi-profile browsers (`import_profiles == true`), `Default` maps to `"personal"`,
+                // while `Profile 1`, `Profile 2`, ... map `1:1` into their own isolated Banana Containers!
+                // When `import_profiles == false` (or importing `.html`), everything imports into the active profile.
+                let primary_target = if import_profiles {
+                    "personal".to_string()
+                } else {
+                    active_bm_cid
+                };
+                let palette = [
+                    "#F97316", "#10B981", "#06B6D4", "#EC4899", "#EAB308", "#6366F1",
+                ];
+                let mut created_count = 0usize;
+                let containers_ref = &mut self.containers;
+
                 let mut report = import_from_source(
                     &source,
                     &self.data_dir,
                     &dl_dir,
+                    &primary_target,
                     &mut self.bookmarks,
+                    &mut |idx, pname| {
+                        if !import_profiles {
+                            return None;
+                        }
+                        let clean_name = if pname.trim().is_empty() {
+                            format!("Profile {idx}")
+                        } else {
+                            pname.trim().to_string()
+                        };
+                        if let Some(existing) = containers_ref.profiles.iter().find(|p| {
+                            !p.incognito
+                                && (p.name_en.eq_ignore_ascii_case(&clean_name)
+                                    || p.name_vi.eq_ignore_ascii_case(&clean_name))
+                        }) {
+                            return Some(existing.id.clone());
+                        }
+                        let col = palette[idx % palette.len()];
+                        match containers_ref.create_profile(&clean_name, col, "") {
+                            Ok(created) => {
+                                created_count += 1;
+                                Some(created.id)
+                            }
+                            Err(_) => containers_ref
+                                .profiles
+                                .iter()
+                                .find(|p| !p.incognito && p.id != "personal")
+                                .map(|p| p.id.clone()),
+                        }
+                    },
                 );
                 if report.ok {
-                    // 1. Optionally create isolated Banana Containers for extra Brave/Chrome profiles!
-                    if import_profiles && !report.profiles_imported.is_empty() {
-                        let palette = ["#F97316", "#10B981", "#06B6D4", "#EC4899", "#EAB308", "#6366F1"];
-                        let mut created_count = 0usize;
-                        for (idx, pname) in report.profiles_imported.iter().enumerate() {
-                            let exists = self.containers.profiles.iter().any(|p| {
-                                p.name_en.eq_ignore_ascii_case(pname)
-                                    || p.name_vi.eq_ignore_ascii_case(pname)
-                            });
-                            if !exists {
-                                let col = palette[idx % palette.len()];
-                                if self.containers.create_profile(pname, col, "").is_ok() {
-                                    created_count += 1;
-                                }
-                            }
-                        }
-                        if created_count > 0 {
-                            report.message_en.push_str(&format!(" · +{created_count} Profiles"));
-                            report.message_vi.push_str(&format!(" · +{created_count} Hồ sơ"));
-                        }
+                    if created_count > 0 {
+                        report
+                            .message_en
+                            .push_str(&format!(" · +{created_count} new Containers"));
+                        report
+                            .message_vi
+                            .push_str(&format!(" · +{created_count} Hồ sơ mới"));
                     }
 
                     // 2. Reload `adblock-rust` ShieldEngine live if custom Brave Shields rules were imported!
@@ -2525,7 +2619,14 @@ impl BrowserApp {
         else {
             return;
         };
-        match self.bookmarks.toggle_bookmark(&title, &url, "") {
+        let target_cid = self.active_bookmark_container_id();
+        let prof = self.containers.get_profile(&target_cid);
+        let prof_name = if self.is_en() {
+            prof.name_en.clone()
+        } else {
+            prof.name_vi.clone()
+        };
+        match self.bookmarks.toggle_bookmark_in(&target_cid, &title, &url, "") {
             Some(true) => {
                 if !self.settings.show_bookmarks_bar {
                     self.settings.show_bookmarks_bar = true;
@@ -2533,20 +2634,22 @@ impl BrowserApp {
                 }
                 self.relayout();
                 self.push_state_to_shell();
-                self.show_toast(if self.is_en() {
-                    "⭐ Added to Bookmarks Bar (Ctrl+D)"
+                let msg = if self.is_en() {
+                    format!("⭐ Saved to {prof_name} Bookmarks Bar (Ctrl+D)")
                 } else {
-                    "⭐ Đã lưu vào Thanh Dấu trang (Ctrl+D)"
-                });
+                    format!("⭐ Đã lưu vào Thanh Dấu trang của Hồ sơ {prof_name} (Ctrl+D)")
+                };
+                self.show_toast(&msg);
             }
             Some(false) => {
                 self.relayout();
                 self.push_state_to_shell();
-                self.show_toast(if self.is_en() {
-                    "Removed from Bookmarks"
+                let msg = if self.is_en() {
+                    format!("Removed from {prof_name} Bookmarks")
                 } else {
-                    "Đã xóa khỏi Dấu trang"
-                });
+                    format!("Đã xóa khỏi Dấu trang Hồ sơ {prof_name}")
+                };
+                self.show_toast(&msg);
             }
             None => {
                 self.show_toast(if self.is_en() {
@@ -2968,10 +3071,11 @@ fn run_headless_self_test() -> i32 {
         Some("https://duongbirken.deta.vn")
     );
     let _ = std::fs::remove_dir_all(&tmp_si_dir);
-    println!("[14/15] Bookmarks Bar, Brave/Chrome/HTML Importer & Single-Instance Default Browser IPC -> verified=true");
-    println!("[15/15] Multi-Level Bookmark Folders, Other-Bookmarks Partitioning & Overflow Popup Tree -> verified=true");
+    println!("[14/16] Bookmarks Bar, Brave/Chrome/HTML Importer & Single-Instance Default Browser IPC -> verified=true");
+    println!("[15/16] Multi-Level Bookmark Folders, Other-Bookmarks Partitioning & Overflow Popup Tree -> verified=true");
+    println!("[16/16] Per-Profile Isolated Bookmarks, 1:1 Brave Multi-Profile Mapping & Legacy Split -> verified=true");
 
-    println!("=== ALL 15 SELF-TESTS PASSED ===");
+    println!("=== ALL 16 SELF-TESTS PASSED ===");
     0
 }
 

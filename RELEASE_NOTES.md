@@ -1,4 +1,4 @@
-# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.9.1`)
+# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.9.2`)
 
 ![Banana Browser Open-Source Rust Engine](docs/media/banana_brand_banner.png)
 
@@ -6,7 +6,21 @@
 
 ---
 
-## `v0.9.1` *(Latest Release — Grouped Bookmark Folders, Native Multi-Level Dropdown Menus, Auto `»` Overflow & Compact Icon-Only Bar)*
+## `v0.9.2` *(Latest Release — Per-Profile Isolated Bookmarks Bar, `1:1` Brave/Chrome Multi-Profile Mapping & Cross-Profile Search)*
+
+- **Cross-Platform Editions**:
+  - **🍎 `BananaBrowser-macOS-Universal.dmg` *(Recommended for all Macs — Apple Silicon M1/M2/M3/M4 & Intel x86_64)***: Drag-and-drop Retina `Banana Browser.app` disk image powered by Apple's OS-shared `WKWebView` engine (`~3.8 MB` download).
+  - **🍎 `BananaBrowser-macOS-AppleSilicon-arm64.dmg` *(Ultra-Light M1/M2/M3/M4 Native Edition)***: Pure `arm64` native build (`~2.4 MB`) for Apple Silicon MacBooks, Mac mini, and Mac Studio.
+  - **🪟 `BananaBrowser-Setup-x64.exe` (`~3.2 MB` — Recommended for Windows 10/11)**: 1-Click Zero-UAC Windows installer (`< 0.25s`), automatically creates **Desktop** & **Start Menu** shortcuts, registers in *Windows Installed Apps*, and registers **Windows Default Browser** capabilities (`HTTP`, `HTTPS`, `.html`, `.pdf`).
+  - **🪟 `BananaBrowser-Portable-x64.exe` (`~3.2 MB`)**: Zero-install standalone Windows executable.
+- **What's New in `v0.9.2` (🇬🇧 English & 🇻🇳 Tiếng Việt)**:
+  1. **Per-Profile Contextual Bookmarks Bar (`0 ms` Tab Switching — `src/bookmarks.rs` · `src/main.rs`)**: Every Multi-Account Container (`Personal`, `Shop 1`, `Shop 2`, `Work`, and custom profiles) now maintains its own dedicated Bookmarks Bar (`container_id`). Switching tabs across profiles updates the `28px` Bookmarks Bar instantaneously, and profiles with `0` bookmarks auto-collapse the bar to reclaim `28px` of vertical screen space.
+  2. **`1:1` Multi-Profile Import from Brave / Chrome / Edge + Automatic Legacy Split**: Clicking **`Import`** maps Brave/Chrome's `Default` profile to `Personal` and maps `Profile 1`, `Profile 2`, ... directly into their own isolated Banana Containers (allowing shared sites like Gmail or Seller Center to exist independently in each profile), while automatically splitting legacy `v0.9.0`/`v0.9.1` merged profile folders on startup.
+  3. **Cross-Profile Search (`[This Profile] / [All Profiles]`) with Proxy-Safe Profile Routing (`src/ui_html.rs`)**: Switch between searching the active profile's bookmarks or all 24 profiles at once; clicking a bookmark owned by another profile automatically opens it inside **that profile's isolated container & dedicated proxy**.
+
+---
+
+## `v0.9.1` *(Grouped Bookmark Folders, Native Multi-Level Dropdown Menus, Auto `»` Overflow & Compact Icon-Only Bar)*
 
 - **Cross-Platform Editions**:
   - **🍎 `BananaBrowser-macOS-Universal.dmg` *(Recommended for all Macs — Apple Silicon M1/M2/M3/M4 & Intel x86_64)***: Drag-and-drop Retina `Banana Browser.app` disk image powered by Apple's OS-shared `WKWebView` engine (`~3.8 MB` download).

@@ -1543,9 +1543,9 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       <button class="bm-more-btn" id="bm-compact-bar-btn" onclick="sendCmd({type:'toggle_compact_bookmarks_bar'})" title="Toggle Compact Icon-Only Mode">
         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="7" height="7" rx="1.5"/><rect x="14" y="4" width="7" height="7" rx="1.5"/><rect x="3" y="13" width="7" height="7" rx="1.5"/><rect x="14" y="13" width="7" height="7" rx="1.5"/></svg>
       </button>
-      <button class="bm-more-btn" id="bm-all-btn" onclick="sendCmd({type:'toggle_deck', tab:'bookmarks'})" title="Search & Manage All Bookmarks">
-        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-        <span id="bm-all-lbl">All</span>
+      <button class="bm-more-btn" id="bm-all-btn" onclick="sendCmd({type:'toggle_deck', tab:'bookmarks'})" title="Search & Manage Profile Bookmarks">
+        <span id="bm-prof-dot" style="width:7px;height:7px;border-radius:50%;background:#3B82F6;flex-shrink:0"></span>
+        <span id="bm-all-lbl">0</span>
       </button>
     </div>
   </div>
@@ -1937,11 +1937,15 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
             </div>
           </div>
 
-          <!-- Saved Bookmarks Search & Quick Add -->
+          <!-- Saved Bookmarks Search & Quick Add (Per-Profile + Cross-Profile Switcher) -->
           <div class="deck-card">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:7px">
-              <span style="font-weight:600;font-size:12px" id="bm-saved-count-hdr">Saved Bookmarks (0)</span>
+              <span style="font-weight:600;font-size:12px" id="bm-saved-count-hdr">Profile Bookmarks (0)</span>
               <button class="pill-btn cta-gold" style="height:23px;padding:0 9px;font-size:11px" onclick="sendCmd({type:'toggle_bookmark_current'})" id="btn-bm-save-cur">★ Bookmark Tab</button>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-bottom:7px">
+              <button type="button" class="pill-btn active-gold" style="height:24px;font-size:11px;padding:0 6px" id="bm-scope-profile-btn" onclick="setBookmarkManagerScope('profile')">This Profile (0)</button>
+              <button type="button" class="pill-btn" style="height:24px;font-size:11px;padding:0 6px" id="bm-scope-all-btn" onclick="setBookmarkManagerScope('all')">All Profiles (0)</button>
             </div>
             <input id="bm-search-input" type="text" class="editor-field" style="height:27px;font-size:11.5px;margin-bottom:7px" placeholder="Filter bookmarks by title, URL, or folder..." oninput="renderBookmarksManagerList()" />
             <div class="log-list" id="bm-manager-list" style="max-height:175px;font-family:var(--sans)"></div>
@@ -2816,20 +2820,42 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     window.addEventListener('resize', recalculateBookmarksBarOverflow);
   }
 
+  let bmManagerScope = 'profile'; // 'profile' | 'all'
+
+  function setBookmarkManagerScope(scope) {
+    bmManagerScope = scope === 'all' ? 'all' : 'profile';
+    const pBtn = document.getElementById('bm-scope-profile-btn');
+    const aBtn = document.getElementById('bm-scope-all-btn');
+    if (pBtn) pBtn.classList.toggle('active-gold', bmManagerScope === 'profile');
+    if (aBtn) aBtn.classList.toggle('active-gold', bmManagerScope === 'all');
+    renderBookmarksManagerList();
+  }
+
   function renderBookmarksManagerList() {
     const box = document.getElementById('bm-manager-list');
     if (!box || !lastState) return;
     const isEn = currentLang === 'en';
     const all = lastState.bookmarks || [];
+    const activeBmCid = lastState.active_bookmark_container_id || 'personal';
+    const containers = lastState.containers || [];
+    const scoped = bmManagerScope === 'all'
+      ? all
+      : all.filter(b => (b.container_id || 'personal') === activeBmCid);
     const q = ((document.getElementById('bm-search-input') || {}).value || '').trim().toLowerCase();
     const filtered = q
-      ? all.filter(b => (b.title || '').toLowerCase().includes(q) || (b.url || '').toLowerCase().includes(q) || (b.folder || '').toLowerCase().includes(q))
-      : all;
+      ? scoped.filter(b => (b.title || '').toLowerCase().includes(q) || (b.url || '').toLowerCase().includes(q) || (b.folder || '').toLowerCase().includes(q))
+      : scoped;
 
     if (filtered.length === 0) {
       box.innerHTML = `<div style="color:var(--text-dim);padding:6px 2px;font-size:11.5px">${
-        all.length === 0
-          ? (isEn ? 'No bookmarks yet. Click Import on Brave / Chrome above or press Ctrl+D on any site!' : 'Chưa có dấu trang nào. Bấm Nhập từ Brave / Chrome phía trên hoặc nhấn Ctrl+D trên trang web bất kỳ!')
+        scoped.length === 0
+          ? (isEn
+              ? (all.length > 0
+                  ? 'No bookmarks in this profile yet. Switch to "All Profiles" above or press Ctrl+D to save pages here!'
+                  : 'No bookmarks yet. Click Import on Brave / Chrome above or press Ctrl+D on any site!')
+              : (all.length > 0
+                  ? 'Hồ sơ này chưa có dấu trang nào. Bấm "Tất cả Hồ sơ" phía trên để tìm xuyên hồ sơ hoặc nhấn Ctrl+D để lưu trang vào Hồ sơ này!'
+                  : 'Chưa có dấu trang nào. Bấm Nhập từ Brave / Chrome phía trên hoặc nhấn Ctrl+D trên trang web bất kỳ!'))
           : (isEn ? 'No matching bookmarks found.' : 'Không tìm thấy dấu trang khớp từ khóa.')
       }</div>`;
       return;
@@ -2837,12 +2863,13 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
     box.innerHTML = '';
     filtered.slice(0, 250).forEach(b => {
+      const bCid = b.container_id || 'personal';
       const row = document.createElement('div');
       row.className = 'log-row';
       row.style.alignItems = 'center';
       row.style.justifyContent = 'space-between';
       row.style.cursor = 'pointer';
-      row.onclick = () => sendCmd({ type: 'navigate', url: b.url });
+      row.onclick = () => sendCmd({ type: 'open_bookmark_in_container', container_id: bCid, url: b.url });
 
       const left = document.createElement('div');
       left.style.overflow = 'hidden';
@@ -2851,6 +2878,22 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       left.style.alignItems = 'center';
       left.style.gap = '6px';
       left.style.minWidth = '0';
+
+      if (bmManagerScope === 'all') {
+        const ownerProf = containers.find(c => c.id === bCid);
+        const pSpan = document.createElement('span');
+        const pCol = ownerProf ? ownerProf.color : '#8AB4F8';
+        const pName = ownerProf ? (isEn ? ownerProf.name_en : ownerProf.name_vi) : bCid;
+        pSpan.style.color = pCol;
+        pSpan.style.fontSize = '10px';
+        pSpan.style.fontWeight = '600';
+        pSpan.style.padding = '1px 5px';
+        pSpan.style.borderRadius = '999px';
+        pSpan.style.border = `1px solid ${pCol}55`;
+        pSpan.style.flexShrink = '0';
+        pSpan.textContent = `● ${pName}`;
+        left.appendChild(pSpan);
+      }
 
       if (b.folder) {
         const fSpan = document.createElement('span');
@@ -3542,10 +3585,14 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
     // ================= BOOKMARKS BAR, OMNIBOX STAR, BRAVE IMPORTER & DEFAULT BROWSER =================
     const bms = state.bookmarks || [];
+    const activeBmCid = state.active_bookmark_container_id || 'personal';
+    const activeBmProf = state.containers.find(c => c.id === activeBmCid) || defC;
+    const activeBmProfName = isEn ? activeBmProf.name_en : activeBmProf.name_vi;
+    const activeProfCount = Number(state.active_profile_bookmarks_count || 0);
     const barNodes = state.bar_nodes || [];
     const otherCount = Number(state.other_bookmarks_count || 0);
     const isCompactBar = !!state.compact_bookmarks_bar;
-    const showBmBar = !!state.show_bookmarks_bar && bms.length > 0;
+    const showBmBar = !!state.show_bookmarks_bar && activeProfCount > 0;
     document.body.classList.toggle('has-bm-bar', showBmBar);
     document.body.classList.toggle('bm-compact', isCompactBar);
 
@@ -3557,19 +3604,36 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       starSvg.setAttribute('fill', starred ? '#F5C518' : 'none');
       starSvg.setAttribute('stroke', starred ? '#F5C518' : 'currentColor');
       starBtn.title = isMacPlatform
-        ? (isEn ? 'Bookmark This Tab (⌘D)' : 'Lưu dấu trang Tab này (⌘D)')
-        : (isEn ? 'Bookmark This Tab (Ctrl+D)' : 'Lưu dấu trang Tab này (Ctrl+D)');
+        ? (isEn ? `Bookmark in ${activeBmProfName} (⌘D)` : `Lưu dấu trang vào Hồ sơ ${activeBmProfName} (⌘D)`)
+        : (isEn ? `Bookmark in ${activeBmProfName} (Ctrl+D)` : `Lưu dấu trang vào Hồ sơ ${activeBmProfName} (Ctrl+D)`);
     }
 
     const menuBmBadge = document.getElementById('menu-badge-bm');
-    if (menuBmBadge) menuBmBadge.textContent = `${bms.length}`;
+    if (menuBmBadge) menuBmBadge.textContent = `${activeProfCount}`;
+    const bmProfDot = document.getElementById('bm-prof-dot');
+    if (bmProfDot) bmProfDot.style.background = activeBmProf.color || '#3B82F6';
     const bmAllLbl = document.getElementById('bm-all-lbl');
-    if (bmAllLbl) bmAllLbl.textContent = `${bms.length}`;
+    if (bmAllLbl) bmAllLbl.textContent = `${activeProfCount}`;
     const bmAllBtn = document.getElementById('bm-all-btn');
     if (bmAllBtn) {
       bmAllBtn.title = isEn
-        ? `Search & Manage All ${bms.length} Bookmarks`
-        : `Tìm kiếm & Quản lý toàn bộ ${bms.length} dấu trang`;
+        ? `${activeBmProfName} Bookmarks (${activeProfCount} in this profile · ${bms.length} total)`
+        : `Dấu trang Hồ sơ ${activeBmProfName} (${activeProfCount} trang riêng · Tổng ${bms.length} toàn trình duyệt)`;
+    }
+
+    const scopeProfBtn = document.getElementById('bm-scope-profile-btn');
+    const scopeAllBtn = document.getElementById('bm-scope-all-btn');
+    if (scopeProfBtn) {
+      scopeProfBtn.textContent = isEn
+        ? `${activeBmProfName} (${activeProfCount})`
+        : `${activeBmProfName} (${activeProfCount})`;
+      scopeProfBtn.classList.toggle('active-gold', bmManagerScope === 'profile');
+    }
+    if (scopeAllBtn) {
+      scopeAllBtn.textContent = isEn
+        ? `All Profiles (${bms.length})`
+        : `Tất cả Hồ sơ (${bms.length})`;
+      scopeAllBtn.classList.toggle('active-gold', bmManagerScope === 'all');
     }
 
     const bmBarToggleBtn = document.getElementById('btn-toggle-bm-bar');
@@ -3606,7 +3670,11 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     }
 
     const bmHdr = document.getElementById('bm-saved-count-hdr');
-    if (bmHdr) bmHdr.textContent = isEn ? `Saved Bookmarks (${bms.length})` : `Dấu Trang Đã Lưu (${bms.length})`;
+    if (bmHdr) {
+      bmHdr.textContent = isEn
+        ? `${activeBmProfName} Bookmarks (${activeProfCount})`
+        : `Dấu Trang · ${activeBmProfName} (${activeProfCount})`;
+    }
     const saveCurBtn = document.getElementById('btn-bm-save-cur');
     if (saveCurBtn) {
       saveCurBtn.textContent = state.active_tab_bookmarked
@@ -3760,9 +3828,11 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     }
     const ntBmLbl = document.getElementById('nt-bm-label');
     if (ntBmLbl) {
-      ntBmLbl.textContent = bms.length > 0
-        ? (isEn ? `${bms.length} Bookmarks` : `${bms.length} Dấu trang`)
-        : (isEn ? 'Import Brave / Chrome' : 'Nhập Dấu trang Brave');
+      ntBmLbl.textContent = activeProfCount > 0
+        ? (isEn ? `${activeProfCount} Bookmarks` : `${activeProfCount} Dấu trang`)
+        : (bms.length > 0
+            ? (isEn ? `0 in ${activeBmProfName} (${bms.length} total)` : `0 ở ${activeBmProfName} (Tổng ${bms.length})`)
+            : (isEn ? 'Import Brave / Chrome' : 'Nhập Dấu trang Brave'));
     }
     const ntDefChip = document.getElementById('nt-default-chip');
     const ntDefLbl = document.getElementById('nt-default-label');
