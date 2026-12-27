@@ -1519,18 +1519,17 @@ unsafe fn build_macos_nsmenu(
                 enabled,
             } => {
                 let ns_title = NSString::from_str(label);
-                let item: Retained<AnyObject> = msg_send_id![item_cls, alloc];
                 let item: Retained<AnyObject> = if *enabled && *cmd_id > 0 {
                     msg_send_id![
-                        item,
-                        initWithTitle: &*ns_title,
+                        &menu,
+                        addItemWithTitle: &*ns_title,
                         action: Some(sel!(onBananaBookmarkMenuPick:)),
                         keyEquivalent: &*empty_key
                     ]
                 } else {
                     msg_send_id![
-                        item,
-                        initWithTitle: &*ns_title,
+                        &menu,
+                        addItemWithTitle: &*ns_title,
                         action: None::<objc2::runtime::Sel>,
                         keyEquivalent: &*empty_key
                     ]
@@ -1540,20 +1539,17 @@ unsafe fn build_macos_nsmenu(
                     let _: () = msg_send![&item, setTag: *cmd_id as isize];
                 }
                 let _: () = msg_send![&item, setEnabled: *enabled];
-                let _: () = msg_send![&menu, addItem: &*item];
             }
             PopupMenuEntry::Submenu { label, children } => {
                 if let Some(sub_menu) = build_macos_nsmenu(children, target_obj) {
                     let ns_title = NSString::from_str(label);
-                    let item: Retained<AnyObject> = msg_send_id![item_cls, alloc];
                     let item: Retained<AnyObject> = msg_send_id![
-                        item,
-                        initWithTitle: &*ns_title,
+                        &menu,
+                        addItemWithTitle: &*ns_title,
                         action: None::<objc2::runtime::Sel>,
                         keyEquivalent: &*empty_key
                     ];
                     let _: () = msg_send![&item, setSubmenu: Some(&*sub_menu)];
-                    let _: () = msg_send![&menu, addItem: &*item];
                 }
             }
         }
