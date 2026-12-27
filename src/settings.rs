@@ -19,6 +19,12 @@ pub struct AppSettings {
     /// 1-Click Secure DNS (DoH + TLS 1.3 ECH) mode: `"off"` | `"cloudflare"` | `"adguard"` | `"google"`.
     #[serde(default = "default_dns_mode")]
     pub secure_dns_mode: String,
+    /// Omnibox default search engine: `"google"` | `"brave"` | `"duckduckgo"` | `"bing"`.
+    #[serde(default = "default_search_engine")]
+    pub search_engine: String,
+    /// Show the 28px Bookmarks Bar under the Omnibox when bookmarks exist.
+    #[serde(default = "default_true")]
+    pub show_bookmarks_bar: bool,
 }
 
 fn default_lang() -> String {
@@ -41,6 +47,10 @@ fn default_dns_mode() -> String {
     "off".to_string()
 }
 
+fn default_search_engine() -> String {
+    "google".to_string()
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -49,6 +59,8 @@ impl Default for AppSettings {
             default_container_id: default_container(),
             auto_check_updates: true,
             secure_dns_mode: default_dns_mode(),
+            search_engine: default_search_engine(),
+            show_bookmarks_bar: true,
         }
     }
 }
@@ -60,6 +72,12 @@ impl AppSettings {
             if let Ok(mut parsed) = serde_json::from_str::<AppSettings>(&raw) {
                 if parsed.language != "en" && parsed.language != "vi" {
                     parsed.language = "en".to_string();
+                }
+                if !matches!(
+                    parsed.search_engine.as_str(),
+                    "google" | "brave" | "duckduckgo" | "bing"
+                ) {
+                    parsed.search_engine = "google".to_string();
                 }
                 return parsed;
             }

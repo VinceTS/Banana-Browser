@@ -95,6 +95,21 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
       </array>
     </dict>
   </array>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>HTML Document</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.html</string>
+        <string>public.xhtml</string>
+        <string>com.adobe.pdf</string>
+      </array>
+    </dict>
+  </array>
 </dict>
 </plist>
 EOF

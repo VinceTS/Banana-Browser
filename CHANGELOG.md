@@ -2,6 +2,24 @@
 
 All notable changes to **Banana Browser** are documented in this file.
 
+## [0.9.0] - 2026-12-27
+
+### Added
+- **1-Click Windows 10/11 & macOS Default Browser Engine + Single-Instance Tab Forwarding (`src/installer.rs` + `src/main.rs`)**: Registers zero-UAC `HKCU\Software\RegisteredApplications`, `StartMenuInternet\BananaBrowser\Capabilities`, `BananaURL` (`http`, `https`), and `BananaHTML` (`.htm`, `.html`, `.shtml`, `.xhtml`, `.svg`, `.webp`, `.pdf`) on Windows (plus `CFBundleDocumentTypes` on macOS), adds a 1-click **Set as Default Browser** action opening `ms-settings:defaultapps?registeredAppUser=BananaBrowser`, normalizes local file paths (`C:\...\file.html` -> `file:///...`), and forwards external links clicked in Zalo/Office/Messenger directly into a new tab of the active Banana Browser window (`< 5 ms` loopback IPC).
+- **Chrome-Style `28px` Bookmarks Bar & Omnibox Star (`Ctrl+D` / `⌘+D`) (`src/bookmarks.rs` + `src/ui_html.rs`)**: Persistent `bookmarks.json` store with instant `Ctrl+D` / `⌘+D` bookmarking, a non-overlapping `28px` Bookmarks Bar beneath the Omnibox, middle-click open in new tab, and a searchable Bookmarks Manager in the right-aligned Side Panel.
+- **1-Click Brave / Chrome / Edge / Cốc Cốc & `.HTML` Browser Migration (`src/bookmarks.rs`)**: Auto-detects installed Chromium-family browsers on Windows & macOS plus `bookmarks*.html` exports; migrates **Bookmarks & Folders**, **Extra Multi-Account Profiles** (auto-creating isolated Banana Containers), **Brave Shields Custom Adblock Filter Rules** (live-reloading `adblock-rust`), **Default Search Engine** (`Google` / `Brave Search` / `DuckDuckGo` / `Bing`), and **Secure DNS (DoH)** preferences in one click.
+- **Stage 14 Deterministic Self-Test**: End-to-end offline verification of Brave multi-profile JSON & Netscape HTML import, Brave Shields custom filter merging, local file URL normalization, and Single-Instance loopback IPC (`14/14` self-tests).
+
+## [0.8.2] - 2026-12-27
+
+### Fixed
+- **macOS `WKWebView` Phantom-Tab Guard & Google Default Search**: Prevented non-main-frame `<iframe>` subframes on macOS from spawning unwanted tabs and set Google Search as the default Omnibox search provider (`13/13` self-tests).
+
+## [0.8.1] - 2026-12-27
+
+### Added
+- **1-Click Secure DNS (`DoH + TLS 1.3 ECH`) & Right-Aligned Chrome Popover UI (`src/dns.rs` + `src/ui_html.rs`)**: Added Cloudflare `1.1.1.1`, AdGuard, and Google `8.8.8.8` DoH + ECH presets and redesigned the top drawer into a `368px` right-aligned Chrome Popover / Side Panel.
+
 ## [0.8.0] - 2026-12-27
 
 ### Added

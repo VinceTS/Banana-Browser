@@ -978,6 +978,9 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
     } else if (primaryMod && (e.code === 'KeyL' || e.key === 'l' || e.key === 'L')) {
       e.preventDefault();
       if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'hotkey', action: 'focus_url' }));
+    } else if (primaryMod && (e.code === 'KeyD' || e.key === 'd' || e.key === 'D')) {
+      e.preventDefault();
+      if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'hotkey', action: 'bookmark_tab' }));
     }
   });
 

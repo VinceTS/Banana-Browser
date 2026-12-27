@@ -21,7 +21,8 @@ mod win_impl {
         TH32CS_SNAPPROCESS,
     };
     use windows::Win32::System::Registry::{
-        RegDeleteTreeW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_DWORD, REG_SZ,
+        RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER,
+        REG_DWORD, REG_SZ, RRF_RT_REG_SZ,
     };
     use windows::Win32::System::Threading::{
         GetCurrentProcessId, OpenProcess, TerminateProcess, PROCESS_TERMINATE,
@@ -34,6 +35,10 @@ mod win_impl {
 
     const UNINSTALL_REG_SUBKEY: &str =
         r"Software\Microsoft\Windows\CurrentVersion\Uninstall\BananaBrowser";
+    const START_MENU_INTERNET_SUBKEY: &str = r"Software\Clients\StartMenuInternet\BananaBrowser";
+    const REGISTERED_APPS_SUBKEY: &str = r"Software\RegisteredApplications";
+    const URL_PROGID_SUBKEY: &str = r"Software\Classes\BananaURL";
+    const HTML_PROGID_SUBKEY: &str = r"Software\Classes\BananaHTML";
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     #[allow(dead_code)]
@@ -202,7 +207,122 @@ pub fn default_install_dir() -> PathBuf {
         );
         set_hkcu_dword(UNINSTALL_REG_SUBKEY, "NoModify", 1);
         set_hkcu_dword(UNINSTALL_REG_SUBKEY, "NoRepair", 1);
-        set_hkcu_dword(UNINSTALL_REG_SUBKEY, "EstimatedSize", 2950);
+        set_hkcu_dword(UNINSTALL_REG_SUBKEY, "EstimatedSize", 3100);
+
+        register_default_browser_capabilities(target_exe);
+    }
+
+    /// Registers Banana Browser in `HKCU\Software\RegisteredApplications` and `StartMenuInternet`
+    /// (zero UAC admin prompt required) so Windows 10 & Windows 11 display Banana Browser with a
+    /// 1-click "Set default" button for `HTTP`, `HTTPS`, `.html`, `.htm`, `.pdf`, `.svg`, and `.webp`.
+    pub fn register_default_browser_capabilities(target_exe: &Path) {
+        let exe_str = target_exe.to_string_lossy().into_owned();
+        let icon_val = format!("\"{exe_str}\",0");
+        let open_cmd = format!("\"{exe_str}\" \"%1\"");
+        let bare_cmd = format!("\"{exe_str}\"");
+
+        // 1. URL Protocol ProgID (`BananaURL` for http / https)
+        set_hkcu_sz(URL_PROGID_SUBKEY, "", "Banana Browser URL");
+        set_hkcu_sz(URL_PROGID_SUBKEY, "URL Protocol", "");
+        set_hkcu_sz(&format!(r"{URL_PROGID_SUBKEY}\DefaultIcon"), "", &icon_val);
+        set_hkcu_sz(
+            &format!(r"{URL_PROGID_SUBKEY}\shell\open\command"),
+            "",
+            &open_cmd,
+        );
+
+        // 2. HTML / Document File ProgID (`BananaHTML`)
+        set_hkcu_sz(HTML_PROGID_SUBKEY, "", "Banana Browser HTML Document");
+        set_hkcu_sz(&format!(r"{HTML_PROGID_SUBKEY}\DefaultIcon"), "", &icon_val);
+        set_hkcu_sz(
+            &format!(r"{HTML_PROGID_SUBKEY}\shell\open\command"),
+            "",
+            &open_cmd,
+        );
+
+        // 3. StartMenuInternet Client & Capabilities
+        set_hkcu_sz(START_MENU_INTERNET_SUBKEY, "", "Banana Browser");
+        set_hkcu_sz(
+            &format!(r"{START_MENU_INTERNET_SUBKEY}\DefaultIcon"),
+            "",
+            &icon_val,
+        );
+        set_hkcu_sz(
+            &format!(r"{START_MENU_INTERNET_SUBKEY}\shell\open\command"),
+            "",
+            &bare_cmd,
+        );
+
+        let cap_key = format!(r"{START_MENU_INTERNET_SUBKEY}\Capabilities");
+        set_hkcu_sz(&cap_key, "ApplicationName", "Banana Browser");
+        set_hkcu_sz(
+            &cap_key,
+            "ApplicationDescription",
+            "Banana Browser — Ultra-Lightweight Rust Web Browser with Native Adblock & Multi-Account Isolation",
+        );
+        set_hkcu_sz(&cap_key, "ApplicationIcon", &icon_val);
+
+        let url_assoc_key = format!(r"{cap_key}\URLAssociations");
+        set_hkcu_sz(&url_assoc_key, "http", "BananaURL");
+        set_hkcu_sz(&url_assoc_key, "https", "BananaURL");
+
+        let file_assoc_key = format!(r"{cap_key}\FileAssociations");
+        for ext in [".htm", ".html", ".shtml", ".xhtml", ".svg", ".webp", ".pdf"] {
+            set_hkcu_sz(&file_assoc_key, ext, "BananaHTML");
+        }
+
+        // 4. Register in `HKCU\Software\RegisteredApplications`
+        set_hkcu_sz(
+            REGISTERED_APPS_SUBKEY,
+            "BananaBrowser",
+            &cap_key,
+        );
+    }
+
+    pub fn is_registered_default_browser() -> bool {
+        let subkey_w = HSTRING::from(
+            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice",
+        );
+        let name_w = HSTRING::from("ProgId");
+        let mut buf = [0u16; 128];
+        let mut byte_len = (buf.len() * 2) as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                &subkey_w,
+                &name_w,
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr() as *mut c_void),
+                Some(&mut byte_len),
+            )
+        };
+        if status.is_err() {
+            return false;
+        }
+        let len = buf.iter().take_while(|&&c| c != 0).count();
+        let prog_id = String::from_utf16_lossy(&buf[..len]).to_ascii_lowercase();
+        prog_id == "bananaurl" || prog_id.contains("bananabrowser")
+    }
+
+    pub fn prompt_set_default_browser(is_msix_store: bool) -> Result<(), String> {
+        if !is_msix_store {
+            if let Ok(cur_exe) = env::current_exe() {
+                register_default_browser_capabilities(&cur_exe);
+                refresh_shell_icons();
+            }
+        }
+        let uri = if is_msix_store {
+            "ms-settings:defaultapps"
+        } else {
+            "ms-settings:defaultapps?registeredAppUser=BananaBrowser"
+        };
+        Command::new("cmd.exe")
+            .args(["/C", "start", "", uri])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Could not open Windows Default Apps Settings: {e}"))?;
+        Ok(())
     }
 
     fn set_hkcu_sz(subkey: &str, name: &str, value: &str) {
@@ -339,8 +459,18 @@ pub fn default_install_dir() -> PathBuf {
         }
 
         unsafe {
-            let subkey_w = HSTRING::from(UNINSTALL_REG_SUBKEY);
-            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &subkey_w);
+            for key in [
+                UNINSTALL_REG_SUBKEY,
+                START_MENU_INTERNET_SUBKEY,
+                URL_PROGID_SUBKEY,
+                HTML_PROGID_SUBKEY,
+            ] {
+                let subkey_w = HSTRING::from(key);
+                let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &subkey_w);
+            }
+            let reg_apps_w = HSTRING::from(REGISTERED_APPS_SUBKEY);
+            let app_val_w = HSTRING::from("BananaBrowser");
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &reg_apps_w, &app_val_w);
         }
         refresh_shell_icons();
 
@@ -487,6 +617,33 @@ pub fn default_install_dir() -> PathBuf {
 
     pub fn register_uninstall_entry(_target_exe: &Path, _version: &str) {}
 
+    pub fn is_registered_default_browser() -> bool {
+        let out = Command::new("defaults")
+            .args([
+                "read",
+                "com.apple.LaunchServices/com.apple.launchservices.secure",
+                "LSHandlers",
+            ])
+            .output();
+        if let Ok(o) = out {
+            let txt = String::from_utf8_lossy(&o.stdout).to_ascii_lowercase();
+            // Lightweight heuristic check if bundle identifier is bound to https
+            if txt.contains("https") && txt.contains("vn.deta.duongbirken.bananabrowser") {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn prompt_set_default_browser(_is_msix_store: bool) -> Result<(), String> {
+        let _ = Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.Desktop-Settings.extension")
+            .spawn()
+            .or_else(|_| Command::new("open").arg("/System/Applications/System Settings.app").spawn())
+            .map_err(|e| format!("Could not open macOS System Settings: {e}"))?;
+        Ok(())
+    }
+
     pub fn run_one_click_install(_version: &str, silent: bool, no_launch: bool) -> i32 {
         match create_desktop_shortcut_for_current_exe() {
             Ok(dest) => {
@@ -573,6 +730,28 @@ pub fn register_uninstall_entry(target_exe: &Path, version: &str) {
     #[cfg(not(target_os = "windows"))]
     {
         unix_impl::register_uninstall_entry(target_exe, version);
+    }
+}
+
+pub fn is_registered_default_browser() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        win_impl::is_registered_default_browser()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        unix_impl::is_registered_default_browser()
+    }
+}
+
+pub fn prompt_set_default_browser(is_msix_store: bool) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        win_impl::prompt_set_default_browser(is_msix_store)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        unix_impl::prompt_set_default_browser(is_msix_store)
     }
 }
 

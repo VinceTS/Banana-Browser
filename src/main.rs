@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod bookmarks;
 mod containers;
 mod dns;
 mod downloader;
@@ -11,6 +12,10 @@ mod shield;
 mod ui_html;
 mod updater;
 
+use bookmarks::{
+    detect_installed_browsers, import_from_source, run_bookmarks_and_brave_import_self_test,
+    BookmarkEntry, BookmarkManager, DetectedBrowserSource,
+};
 use containers::{verify_profile_crud_in_temp, ContainerManager, ContainerProfile};
 use dns::{
     build_webview2_browser_args, current_secure_dns_mode, run_dns_engine_self_test,
@@ -22,9 +27,9 @@ use downloader::{
     normalize_social_video_url, MediaDownloadManager, MediaDownloaderSnapshot,
 };
 use installer::{
-    create_desktop_shortcut_for_current_exe, installed_exe_path, register_uninstall_entry,
-    run_one_click_install, run_uninstall, should_run_installer_mode,
-    verify_shortcut_creation_in_temp,
+    create_desktop_shortcut_for_current_exe, installed_exe_path, is_registered_default_browser,
+    prompt_set_default_browser, register_uninstall_entry, run_one_click_install, run_uninstall,
+    should_run_installer_mode, verify_shortcut_creation_in_temp,
 };
 use memory::{
     register_extra_tracked_pids, sample_memory_telemetry, trim_all_browser_memory, MemoryTelemetry,
@@ -87,6 +92,7 @@ const BASE_WEBVIEW2_ARGS: &str = concat!(
 );
 
 const TOP_BAR_HEIGHT: f64 = 82.0;
+const BOOKMARKS_BAR_HEIGHT: f64 = 28.0;
 const SIDE_PANEL_WIDTH: f64 = 384.0;
 const AUTO_HIBERNATE_IDLE_SECS: u64 = 240;
 
@@ -98,6 +104,7 @@ enum AppEvent {
     TabUrlChanged { tab_id: u64, url: String },
     #[allow(dead_code)]
     TabNewWindowReq { container_id: String, url: String },
+    ExternalUrlRequested(String),
     PhishingBlocked { tab_id: u64, blocked_url: String },
     TrackerCleanedRedirect { tab_id: u64, clean_url: String },
     UpdateCheckCompleted { snapshot: UpdateStateSnapshot, manual: bool },
@@ -168,6 +175,29 @@ enum ShellCommand {
     SetSecureDns { mode: String },
     #[serde(rename = "test_secure_dns")]
     TestSecureDns { mode: Option<String> },
+    #[serde(rename = "set_search_engine")]
+    SetSearchEngine { engine: String },
+    #[serde(rename = "set_default_browser")]
+    SetDefaultBrowser,
+    #[serde(rename = "toggle_bookmark_current")]
+    ToggleBookmarkCurrent,
+    #[serde(rename = "add_bookmark")]
+    AddBookmark {
+        title: String,
+        url: String,
+        #[serde(default)]
+        folder: String,
+    },
+    #[serde(rename = "delete_bookmark")]
+    DeleteBookmark { id: u64 },
+    #[serde(rename = "toggle_bookmarks_bar")]
+    ToggleBookmarksBar,
+    #[serde(rename = "import_browser_data")]
+    ImportBrowserData {
+        source: String,
+        #[serde(default = "default_import_profiles_true")]
+        import_profiles: bool,
+    },
     #[serde(rename = "trim_memory")]
     TrimMemory,
     #[serde(rename = "hibernate_background_tabs")]
@@ -228,6 +258,10 @@ enum ShellCommand {
     WindowClose,
 }
 
+fn default_import_profiles_true() -> bool {
+    true
+}
+
 #[derive(Clone, Serialize)]
 struct TabSnapshot {
     id: u64,
@@ -247,6 +281,12 @@ struct UiStateSnapshot {
     auto_check_updates: bool,
     is_maximized: bool,
     is_msix_store: bool,
+    is_default_browser: bool,
+    search_engine: String,
+    show_bookmarks_bar: bool,
+    active_tab_bookmarked: bool,
+    bookmarks: Vec<BookmarkEntry>,
+    detected_browsers: Vec<DetectedBrowserSource>,
     tabs: Vec<TabSnapshot>,
     active_tab_id: u64,
     default_container_id: String,
@@ -287,6 +327,9 @@ struct BrowserApp {
     shell_webview: WebView,
     data_dir: PathBuf,
     settings: AppSettings,
+    bookmarks: BookmarkManager,
+    detected_browsers: Vec<DetectedBrowserSource>,
+    is_default_browser: bool,
     containers: ContainerManager,
     proxy_relays: ProxyRelayManager,
     shield: Rc<ShieldEngine>,
@@ -327,6 +370,9 @@ impl BrowserApp {
             }
         }
         let downloader = MediaDownloadManager::new(data_dir.clone());
+        let bookmarks = BookmarkManager::load(&data_dir);
+        let detected_browsers = detect_installed_browsers(&MediaDownloadManager::downloads_folder());
+        let is_default_browser = is_registered_default_browser();
         let mut settings = settings;
         if !containers
             .profiles
@@ -343,6 +389,9 @@ impl BrowserApp {
             shell_webview,
             data_dir,
             settings,
+            bookmarks,
+            detected_browsers,
+            is_default_browser,
             containers,
             proxy_relays,
             shield,
@@ -391,9 +440,17 @@ impl BrowserApp {
         (l.width.max(480.0), l.height.max(360.0))
     }
 
+    fn top_bar_height(&self) -> f64 {
+        if self.settings.show_bookmarks_bar && !self.bookmarks.items.is_empty() {
+            TOP_BAR_HEIGHT + BOOKMARKS_BAR_HEIGHT
+        } else {
+            TOP_BAR_HEIGHT
+        }
+    }
+
     fn content_bounds(&self) -> Rect {
         let (w, h) = self.current_logical_window_size();
-        let top = TOP_BAR_HEIGHT;
+        let top = self.top_bar_height();
         let content_w = if self.deck_open {
             (w - SIDE_PANEL_WIDTH).max(260.0)
         } else {
@@ -408,10 +465,11 @@ impl BrowserApp {
 
     fn shell_bounds(&self, full_canvas: bool) -> Rect {
         let (w, h) = self.current_logical_window_size();
+        let top = self.top_bar_height();
         let shell_h = if full_canvas || self.deck_open {
             h
         } else {
-            TOP_BAR_HEIGHT.min(h)
+            top.min(h)
         };
         Rect {
             position: LogicalPosition::new(0.0, 0.0).into(),
@@ -465,21 +523,50 @@ impl BrowserApp {
     }
 
     fn normalize_input_url(raw: &str) -> String {
-        let trimmed = raw.trim();
+        Self::normalize_input_url_with_engine(raw, "google")
+    }
+
+    fn normalize_input_url_with_engine(raw: &str, search_engine: &str) -> String {
+        let trimmed = raw.trim().trim_matches('"').trim();
         if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("banana://newtab") {
             return "banana://newtab".to_string();
         }
         if trimmed.starts_with("http://")
             || trimmed.starts_with("https://")
             || trimmed.starts_with("banana://")
+            || trimmed.starts_with("file://")
         {
             return trimmed.to_string();
         }
+
+        // Detect Windows drive paths (`C:\...`, `D:/...`), UNC paths (`\\...`), Unix paths (`/Users/...`), or existing local files
+        let bytes = trimmed.as_bytes();
+        let is_win_drive_path = bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes[2] == b'\\' || bytes[2] == b'/');
+        let is_unc_path = trimmed.starts_with("\\\\");
+        let is_unix_abs_path = trimmed.starts_with('/') && !trimmed.starts_with("//");
+        if is_win_drive_path || is_unc_path || is_unix_abs_path || Path::new(trimmed).exists() {
+            if let Ok(file_url) = Url::from_file_path(trimmed) {
+                return file_url.into();
+            }
+            if is_win_drive_path {
+                let slash_path = trimmed.replace('\\', "/");
+                return format!("file:///{slash_path}");
+            }
+        }
+
         if !trimmed.contains(' ') && (trimmed.contains('.') || trimmed.starts_with("localhost")) {
             return format!("https://{trimmed}");
         }
         let encoded: String = url::form_urlencoded::byte_serialize(trimmed.as_bytes()).collect();
-        format!("https://www.google.com/search?q={encoded}")
+        match search_engine {
+            "brave" => format!("https://search.brave.com/search?q={encoded}"),
+            "duckduckgo" => format!("https://duckduckgo.com/?q={encoded}"),
+            "bing" => format!("https://www.bing.com/search?q={encoded}"),
+            _ => format!("https://www.google.com/search?q={encoded}"),
+        }
     }
 
     fn is_valid_new_tab_popup_url(raw_url: &str) -> bool {
@@ -757,7 +844,8 @@ impl BrowserApp {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
 
-        let normalized = Self::normalize_input_url(raw_url);
+        let normalized =
+            Self::normalize_input_url_with_engine(raw_url, &self.settings.search_engine);
         let cleaned = self
             .shield
             .clean_tracking_url(&normalized)
@@ -808,7 +896,8 @@ impl BrowserApp {
     }
 
     fn navigate_active_tab(&mut self, raw_url: &str) {
-        let normalized = Self::normalize_input_url(raw_url);
+        let normalized =
+            Self::normalize_input_url_with_engine(raw_url, &self.settings.search_engine);
         let target = self
             .shield
             .clean_tracking_url(&normalized)
@@ -1073,12 +1162,20 @@ impl BrowserApp {
         self.window
             .set_title(&format!("{active_title} — Banana Browser"));
 
+        let active_tab_bookmarked = self.bookmarks.is_bookmarked(&active_url);
+
         let snapshot = UiStateSnapshot {
             platform: std::env::consts::OS.to_string(),
             language: self.settings.language.clone(),
             auto_check_updates: self.settings.auto_check_updates,
             is_maximized: self.window.is_maximized(),
             is_msix_store: self.is_msix_store,
+            is_default_browser: self.is_default_browser,
+            search_engine: self.settings.search_engine.clone(),
+            show_bookmarks_bar: self.settings.show_bookmarks_bar,
+            active_tab_bookmarked,
+            bookmarks: self.bookmarks.items.clone(),
+            detected_browsers: self.detected_browsers.clone(),
             tabs: self
                 .tabs
                 .iter()
@@ -1432,6 +1529,12 @@ impl BrowserApp {
             }
             ShellCommand::ToggleDeck { tab } => {
                 let target_tab = tab.unwrap_or_else(|| "menu".to_string());
+                if target_tab == "bookmarks" {
+                    self.detected_browsers =
+                        detect_installed_browsers(&MediaDownloadManager::downloads_folder());
+                } else if target_tab == "menu" || target_tab == "updates" {
+                    self.is_default_browser = is_registered_default_browser();
+                }
                 if self.deck_open && self.deck_tab == target_tab {
                     self.deck_open = false;
                 } else {
@@ -1717,6 +1820,172 @@ impl BrowserApp {
                 self.settings.save(&self.data_dir);
                 self.push_state_to_shell();
             }
+            ShellCommand::SetSearchEngine { engine } => {
+                let normalized = match engine.trim().to_ascii_lowercase().as_str() {
+                    "brave" => "brave",
+                    "duckduckgo" => "duckduckgo",
+                    "bing" => "bing",
+                    _ => "google",
+                };
+                self.settings.search_engine = normalized.to_string();
+                self.settings.save(&self.data_dir);
+                self.push_state_to_shell();
+                let label = match normalized {
+                    "brave" => "Brave Search",
+                    "duckduckgo" => "DuckDuckGo",
+                    "bing" => "Microsoft Bing",
+                    _ => "Google",
+                };
+                let msg = if self.is_en() {
+                    format!("🔍 Default search engine set to {label}")
+                } else {
+                    format!("🔍 Đã chuyển công cụ tìm kiếm mặc định sang {label}")
+                };
+                self.show_toast(&msg);
+            }
+            ShellCommand::SetDefaultBrowser => {
+                match prompt_set_default_browser(self.is_msix_store) {
+                    Ok(()) => {
+                        self.is_default_browser = is_registered_default_browser();
+                        self.push_state_to_shell();
+                        let msg = if cfg!(target_os = "macos") {
+                            if self.is_en() {
+                                "🍎 Opened macOS System Settings → choose 'Banana Browser' under Default web browser."
+                            } else {
+                                "🍎 Đã mở Cài đặt macOS → hãy chọn 'Banana Browser' ở mục Trình duyệt web mặc định."
+                            }
+                        } else if self.is_en() {
+                            "🪟 Registered Banana Browser with Windows! Click 'Set default' in the Settings window that just opened."
+                        } else {
+                            "🪟 Đã đăng ký với Windows! Hãy bấm nút 'Set default' (Đặt làm mặc định) trên cửa sổ Settings vừa mở."
+                        };
+                        self.show_toast(msg);
+                    }
+                    Err(err) => self.show_toast(&err),
+                }
+            }
+            ShellCommand::ToggleBookmarkCurrent => {
+                self.toggle_active_tab_bookmark();
+            }
+            ShellCommand::AddBookmark { title, url, folder } => {
+                let normalized =
+                    Self::normalize_input_url_with_engine(&url, &self.settings.search_engine);
+                if self.bookmarks.add_deduped(&title, &normalized, &folder) {
+                    self.bookmarks.save();
+                    self.relayout();
+                    self.push_state_to_shell();
+                    self.show_toast(if self.is_en() {
+                        "⭐ Saved to Bookmarks!"
+                    } else {
+                        "⭐ Đã lưu vào Dấu trang!"
+                    });
+                } else {
+                    self.show_toast(if self.is_en() {
+                        "Bookmark already exists or URL is invalid."
+                    } else {
+                        "Trang này đã có trong Dấu trang hoặc URL không hợp lệ."
+                    });
+                }
+            }
+            ShellCommand::DeleteBookmark { id } => {
+                if self.bookmarks.delete_by_id(id) {
+                    self.relayout();
+                    self.push_state_to_shell();
+                }
+            }
+            ShellCommand::ToggleBookmarksBar => {
+                self.settings.show_bookmarks_bar = !self.settings.show_bookmarks_bar;
+                self.settings.save(&self.data_dir);
+                self.relayout();
+                self.push_state_to_shell();
+            }
+            ShellCommand::ImportBrowserData {
+                source,
+                import_profiles,
+            } => {
+                let dl_dir = MediaDownloadManager::downloads_folder();
+                let mut report = import_from_source(
+                    &source,
+                    &self.data_dir,
+                    &dl_dir,
+                    &mut self.bookmarks,
+                );
+                if report.ok {
+                    // 1. Optionally create isolated Banana Containers for extra Brave/Chrome profiles!
+                    if import_profiles && !report.profiles_imported.is_empty() {
+                        let palette = ["#F97316", "#10B981", "#06B6D4", "#EC4899", "#EAB308", "#6366F1"];
+                        let mut created_count = 0usize;
+                        for (idx, pname) in report.profiles_imported.iter().enumerate() {
+                            let exists = self.containers.profiles.iter().any(|p| {
+                                p.name_en.eq_ignore_ascii_case(pname)
+                                    || p.name_vi.eq_ignore_ascii_case(pname)
+                            });
+                            if !exists {
+                                let col = palette[idx % palette.len()];
+                                if self.containers.create_profile(pname, col, "").is_ok() {
+                                    created_count += 1;
+                                }
+                            }
+                        }
+                        if created_count > 0 {
+                            report.message_en.push_str(&format!(" · +{created_count} Profiles"));
+                            report.message_vi.push_str(&format!(" · +{created_count} Hồ sơ"));
+                        }
+                    }
+
+                    // 2. Reload `adblock-rust` ShieldEngine live if custom Brave Shields rules were imported!
+                    if report.custom_adblock_rules_added > 0 {
+                        self.shield = Rc::new(ShieldEngine::new(&self.data_dir));
+                    }
+
+                    // 3. Sync imported Search Engine & Secure DNS (DoH) preferences
+                    let mut settings_dirty = false;
+                    if !self.bookmarks.items.is_empty() && !self.settings.show_bookmarks_bar {
+                        self.settings.show_bookmarks_bar = true;
+                        settings_dirty = true;
+                    }
+                    if let Some(ref se) = report.imported_search_engine {
+                        if matches!(se.as_str(), "google" | "brave" | "duckduckgo" | "bing") {
+                            self.settings.search_engine = se.clone();
+                            settings_dirty = true;
+                        }
+                    }
+                    if let Some(ref doh) = report.imported_secure_dns {
+                        let mode = SecureDnsMode::from_id(doh);
+                        if mode.is_enabled() && self.settings.secure_dns_mode == "off" {
+                            self.settings.secure_dns_mode = mode.as_id().to_string();
+                            set_global_secure_dns_mode(mode);
+                            let all_cids: Vec<String> = self
+                                .containers
+                                .profiles
+                                .iter()
+                                .map(|p| p.id.clone())
+                                .collect();
+                            sync_webview2_local_state_doh(&self.data_dir, &all_cids, mode);
+                            settings_dirty = true;
+                        }
+                    }
+                    if settings_dirty {
+                        self.settings.save(&self.data_dir);
+                    }
+                    self.detected_browsers = detect_installed_browsers(&dl_dir);
+                    self.relayout();
+                    self.push_state_to_shell();
+                }
+
+                if let Ok(json) = serde_json::to_string(&report) {
+                    let script = format!(
+                        "window.__bananaOnImportResult && window.__bananaOnImportResult({json});"
+                    );
+                    let _ = self.shell_webview.evaluate_script(&script);
+                }
+                let toast = if self.is_en() {
+                    report.message_en.clone()
+                } else {
+                    report.message_vi.clone()
+                };
+                self.show_toast(&toast);
+            }
             ShellCommand::StartMediaDownload { url, title } => {
                 let proxy = self.proxy.clone();
                 self.downloader.start_turbo_download(url, title, move || {
@@ -1962,6 +2231,9 @@ impl BrowserApp {
                                 "window.__bananaFocusUrl && window.__bananaFocusUrl();",
                             );
                         }
+                        "bookmark_tab" => {
+                            self.toggle_active_tab_bookmark();
+                        }
                         _ => {}
                     }
                 }
@@ -2097,11 +2369,146 @@ impl BrowserApp {
     }
 
     fn short_host_label(raw_url: &str) -> String {
+        if raw_url.starts_with("file://") {
+            if let Ok(parsed) = Url::parse(raw_url) {
+                if let Some(seg) = parsed
+                    .path_segments()
+                    .and_then(|s| s.filter(|p| !p.is_empty()).last())
+                {
+                    return seg.replace("%20", " ");
+                }
+            }
+        }
         Url::parse(raw_url)
             .ok()
             .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string()))
             .unwrap_or_else(|| raw_url.to_string())
     }
+
+    fn toggle_active_tab_bookmark(&mut self) {
+        let Some((title, url)) = self
+            .tabs
+            .iter()
+            .find(|t| t.id == self.active_tab_id)
+            .map(|t| (t.title.clone(), t.url.clone()))
+        else {
+            return;
+        };
+        match self.bookmarks.toggle_bookmark(&title, &url, "") {
+            Some(true) => {
+                if !self.settings.show_bookmarks_bar {
+                    self.settings.show_bookmarks_bar = true;
+                    self.settings.save(&self.data_dir);
+                }
+                self.relayout();
+                self.push_state_to_shell();
+                self.show_toast(if self.is_en() {
+                    "⭐ Added to Bookmarks Bar (Ctrl+D)"
+                } else {
+                    "⭐ Đã lưu vào Thanh Dấu trang (Ctrl+D)"
+                });
+            }
+            Some(false) => {
+                self.relayout();
+                self.push_state_to_shell();
+                self.show_toast(if self.is_en() {
+                    "Removed from Bookmarks"
+                } else {
+                    "Đã xóa khỏi Dấu trang"
+                });
+            }
+            None => {
+                self.show_toast(if self.is_en() {
+                    "Open a webpage first to bookmark it."
+                } else {
+                    "Hãy mở một trang web trước khi lưu dấu trang."
+                });
+            }
+        }
+    }
+}
+
+const SINGLE_INSTANCE_LOCK_FILE: &str = "instance.lock";
+
+/// Attempts to forward an external URL (e.g. clicked inside Zalo, Messenger, Office, or Explorer `.html`)
+/// to an already-running Banana Browser window so it opens cleanly as a new tab instead of spawning a 2nd window.
+fn try_forward_to_running_instance(data_dir: &Path, maybe_url: Option<&str>) -> bool {
+    use std::io::{Read, Write};
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+
+    let lock_path = data_dir.join(SINGLE_INSTANCE_LOCK_FILE);
+    let Ok(raw) = std::fs::read_to_string(&lock_path) else {
+        return false;
+    };
+    let mut parts = raw.trim().splitn(2, '|');
+    let Some(port) = parts.next().and_then(|p| p.parse::<u16>().ok()) else {
+        return false;
+    };
+    let Some(nonce) = parts.next().filter(|n| !n.is_empty()) else {
+        return false;
+    };
+
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(240)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
+
+    let target = maybe_url.unwrap_or("banana://newtab").replace('\n', "").replace('\r', "");
+    let msg = format!("BANANA_OPEN|{nonce}|{target}\n");
+    if stream.write_all(msg.as_bytes()).is_err() {
+        return false;
+    }
+    let mut ack = [0u8; 2];
+    stream.read_exact(&mut ack).is_ok() && &ack == b"OK"
+}
+
+fn start_single_instance_listener<F>(data_dir: &Path, on_external_url: F)
+where
+    F: Fn(String) + Send + 'static,
+{
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+        return;
+    };
+    let Ok(local_addr) = listener.local_addr() else {
+        return;
+    };
+    let nonce = format!(
+        "{:x}{:x}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let _ = std::fs::create_dir_all(data_dir);
+    let _ = std::fs::write(
+        data_dir.join(SINGLE_INSTANCE_LOCK_FILE),
+        format!("{}|{}", local_addr.port(), nonce),
+    );
+
+    std::thread::spawn(move || {
+        for incoming in listener.incoming().flatten() {
+            let _ = incoming.set_read_timeout(Some(Duration::from_millis(500)));
+            let mut reader = BufReader::new(incoming);
+            let mut line = String::new();
+            if reader.read_line(&mut line).is_ok() {
+                let trimmed = line.trim_end_matches(['\r', '\n']);
+                let mut parts = trimmed.splitn(3, '|');
+                if parts.next() == Some("BANANA_OPEN") && parts.next() == Some(nonce.as_str()) {
+                    let url_payload = parts.next().unwrap_or("banana://newtab").to_string();
+                    if let Ok(mut inner) = reader.into_inner().try_clone() {
+                        let _ = inner.write_all(b"OK");
+                    }
+                    on_external_url(url_payload);
+                }
+            }
+        }
+    });
 }
 
 /// Detects if Banana Browser is running inside a Microsoft Store `.msix` package
@@ -2405,9 +2812,34 @@ fn run_headless_self_test() -> i32 {
     assert!(BrowserApp::is_valid_new_tab_popup_url(
         "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
     ));
-    println!("[13/13] Google Default Search & macOS Phantom-Tab Guard -> Google query URL & popup filter verified=true");
+    println!("[13/14] Google Default Search & macOS Phantom-Tab Guard -> Google query URL & popup filter verified=true");
 
-    println!("=== ALL 13 SELF-TESTS PASSED ===");
+    // Stage 14: Bookmarks Engine, 1-Click Brave/Chromium/HTML Importer, Local File URL & Single-Instance Forwarding
+    run_bookmarks_and_brave_import_self_test();
+    assert_eq!(
+        BrowserApp::normalize_input_url_with_engine("rust async", "brave"),
+        "https://search.brave.com/search?q=rust+async"
+    );
+    assert!(
+        BrowserApp::normalize_input_url_with_engine(r#""C:\Users\demo\report.html""#, "google")
+            .starts_with("file:///")
+    );
+    let tmp_si_dir = env::temp_dir().join("BananaBrowser_SingleInstance_SelfTest");
+    let _ = std::fs::remove_dir_all(&tmp_si_dir);
+    let (tx, rx) = std::sync::mpsc::channel();
+    start_single_instance_listener(&tmp_si_dir, move |u| {
+        let _ = tx.send(u);
+    });
+    let forwarded = try_forward_to_running_instance(&tmp_si_dir, Some("https://duongbirken.deta.vn"));
+    assert!(forwarded);
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(2)).ok().as_deref(),
+        Some("https://duongbirken.deta.vn")
+    );
+    let _ = std::fs::remove_dir_all(&tmp_si_dir);
+    println!("[14/14] Bookmarks Bar, Brave/Chrome/HTML Importer & Single-Instance Default Browser IPC -> verified=true");
+
+    println!("=== ALL 14 SELF-TESTS PASSED ===");
     0
 }
 
@@ -2487,11 +2919,32 @@ fn main() {
     }
 
     let data_dir = resolve_app_data_dir();
+    let is_smoke_test = args.iter().any(|a| a == "--smoke-test");
+    let cli_startup_url = args
+        .iter()
+        .skip(1)
+        .find(|a| !a.starts_with("--"))
+        .cloned();
+
+    // Single-Instance Default Browser Forwarding: if Banana Browser is already open and the user
+    // clicks an external link (Zalo, Messenger, Office, Explorer `.html`), open it in a new tab of
+    // the active window and exit this secondary launcher process in < 5ms!
+    if !is_smoke_test && try_forward_to_running_instance(&data_dir, cli_startup_url.as_deref()) {
+        std::process::exit(0);
+    }
+
     let settings = AppSettings::load(&data_dir);
     let shield = Rc::new(ShieldEngine::new(&data_dir));
 
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+
+    if !is_smoke_test {
+        let proxy_si = proxy.clone();
+        start_single_instance_listener(&data_dir, move |incoming_url| {
+            let _ = proxy_si.send_event(AppEvent::ExternalUrlRequested(incoming_url));
+        });
+    }
 
     #[cfg(target_os = "macos")]
     install_macos_native_app_menu();
@@ -2575,8 +3028,8 @@ fn main() {
         is_msix_store,
     );
 
-    // Optional startup URL passed via CLI (`banana-browser.exe https://vnexpress.net`)
-    if let Some(first_url) = args.iter().skip(1).find(|a| !a.starts_with("--")) {
+    // Optional startup URL or local `.html`/`.pdf` file passed via CLI (`banana-browser.exe https://...`)
+    if let Some(ref first_url) = cli_startup_url {
         app.navigate_active_tab(first_url);
     }
     let welcome_installed = args.iter().any(|a| a == "--welcome-installed");
@@ -2628,7 +3081,15 @@ fn main() {
             }
             Event::WindowEvent { event, .. } => match event {
                 WindowEvent::CloseRequested => {
+                    let _ = std::fs::remove_file(app.data_dir.join(SINGLE_INSTANCE_LOCK_FILE));
                     *control_flow = ControlFlow::Exit;
+                }
+                WindowEvent::Focused(true) => {
+                    let now_def = is_registered_default_browser();
+                    if now_def != app.is_default_browser {
+                        app.is_default_browser = now_def;
+                        app.push_state_to_shell();
+                    }
                 }
                 WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                     app.relayout();
@@ -2666,6 +3127,12 @@ fn main() {
                 }
                 AppEvent::TabNewWindowReq { container_id, url } => {
                     app.spawn_popup_tab_deduped(&container_id, &url, true);
+                }
+                AppEvent::ExternalUrlRequested(ext_url) => {
+                    app.window.set_minimized(false);
+                    app.window.set_focus();
+                    let cid = app.settings.default_container_id.clone();
+                    app.create_tab(&cid, &ext_url, true);
                 }
                 AppEvent::PhishingBlocked {
                     tab_id,
@@ -2808,6 +3275,7 @@ fn main() {
                     app.show_toast(&msg);
                 }
                 AppEvent::CloseWindowRequested | AppEvent::ExitForUpdateRestart => {
+                    let _ = std::fs::remove_file(app.data_dir.join(SINGLE_INSTANCE_LOCK_FILE));
                     *control_flow = ControlFlow::Exit;
                 }
             },

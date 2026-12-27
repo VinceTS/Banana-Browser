@@ -378,6 +378,96 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     position: relative;
     z-index: 700;
   }
+  body.has-bm-bar .nav-row {
+    border-bottom: none;
+  }
+
+  /* ================= ROW 3: OPTIONAL 28px CHROME BOOKMARKS BAR ================= */
+  .bookmarks-bar {
+    display: none;
+    height: 28px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    padding: 0 10px 3px 10px;
+    background: var(--chrome-toolbar);
+    border-bottom: 1px solid var(--chrome-divider);
+    position: relative;
+    z-index: 695;
+  }
+  body.has-bm-bar .bookmarks-bar {
+    display: flex;
+  }
+  .bm-strip {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .bm-strip::-webkit-scrollbar { display: none; }
+  .bm-pill {
+    height: 22px;
+    max-width: 168px;
+    padding: 0 8px;
+    border-radius: 999px;
+    border: none;
+    background: transparent;
+    color: var(--text-main);
+    font-family: var(--sans);
+    font-size: 11.5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    flex-shrink: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transition: background 0.1s ease;
+  }
+  .bm-pill:hover {
+    background: var(--chrome-hover-strong);
+  }
+  .bm-pill img {
+    width: 13px;
+    height: 13px;
+    border-radius: 3px;
+    flex-shrink: 0;
+  }
+  .bm-pill-txt {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .bm-folder-tag {
+    font-size: 9.5px;
+    color: var(--banana);
+    font-family: var(--mono);
+    opacity: 0.9;
+  }
+  .bm-more-btn {
+    height: 22px;
+    padding: 0 9px;
+    border-radius: 999px;
+    border: 1px solid #3A3D46;
+    background: #23252B;
+    color: var(--text-muted);
+    font-family: var(--sans);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .bm-more-btn:hover {
+    background: var(--chrome-hover-strong);
+    color: #FFFFFF;
+  }
 
   .chrome-icon-btn {
     position: relative;
@@ -528,6 +618,9 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     background: transparent;
     z-index: 580;
   }
+  body.has-bm-bar .popover-backdrop {
+    inset: 110px 0 0 0;
+  }
   body.deck-open:not(.live-web) .popover-backdrop {
     display: block;
   }
@@ -542,6 +635,9 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     background: #1B1C20;
     border-left: 1px solid #2F323A;
     z-index: 590;
+  }
+  body.has-bm-bar .side-dock-rail {
+    top: 110px;
   }
   body.deck-open.live-web .side-dock-rail {
     display: block;
@@ -566,6 +662,11 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     top: 88px;
     right: 8px;
     max-height: calc(100vh - 96px);
+  }
+  body.has-bm-bar .command-deck,
+  body.has-bm-bar.deck-open.live-web .command-deck {
+    top: 116px;
+    max-height: calc(100vh - 124px);
   }
   .command-deck.open {
     display: flex;
@@ -1012,6 +1113,9 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     padding: 32px 24px 36px;
     background: #1F2024;
   }
+  body.has-bm-bar .canvas-stage {
+    height: calc(100vh - 110px);
+  }
   .canvas-stage.visible {
     display: flex;
     flex-direction: column;
@@ -1345,6 +1449,12 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
           <path d="M14 18h6"></path>
         </svg>
       </button>
+
+      <button class="omni-icon-btn" id="bookmark-star-btn" onclick="sendCmd({type:'toggle_bookmark_current'})" title="Bookmark This Tab (Ctrl+D)">
+        <svg id="bookmark-star-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+        </svg>
+      </button>
     </div>
 
     <button class="chrome-icon-btn" id="dl-toolbar-btn" onclick="sendCmd({type:'toggle_deck', tab:'media'})" title="Downloads & Media Grabber">
@@ -1374,6 +1484,15 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         <circle cx="12" cy="12" r="1.75"></circle>
         <circle cx="12" cy="19" r="1.75"></circle>
       </svg>
+    </button>
+  </div>
+
+  <!-- ================= ROW 3: CHROME MATERIAL BOOKMARKS BAR ================= -->
+  <div class="bookmarks-bar" id="bookmarks-bar">
+    <div class="bm-strip" id="bm-strip"></div>
+    <button class="bm-more-btn" id="bm-all-btn" onclick="sendCmd({type:'toggle_deck', tab:'bookmarks'})" title="All Bookmarks & Brave/Chrome Importer">
+      <span>★</span>
+      <span id="bm-all-lbl">Bookmarks</span>
     </button>
   </div>
 
@@ -1429,6 +1548,14 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
               <span data-i18n="deck_containers">Profiles & Proxy</span>
             </span>
             <span class="cmenu-badge" id="menu-badge-profiles">5</span>
+          </button>
+
+          <button class="cmenu-item" onclick="openSubPane('bookmarks')">
+            <span class="cmenu-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+              <span data-i18n="deck_bookmarks">Bookmarks & Brave Import</span>
+            </span>
+            <span class="cmenu-badge" id="menu-badge-bm">0</span>
           </button>
 
           <button class="cmenu-item" onclick="openSubPane('shield')">
@@ -1488,6 +1615,14 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
           </button>
 
           <div class="cmenu-sep"></div>
+
+          <button class="cmenu-item" id="menu-default-browser-btn" onclick="sendCmd({type:'set_default_browser'}); sendCmd({type:'close_deck'})">
+            <span class="cmenu-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+              <span data-i18n="menu_set_default">Set as Default Browser</span>
+            </span>
+            <span class="cmenu-badge gold" id="menu-badge-default">1-Click</span>
+          </button>
 
           <div class="cmenu-item" style="cursor:default">
             <span class="cmenu-left">
@@ -1700,8 +1835,59 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
               <button class="pill-btn update-ready-pill" id="btn-apply-upd" style="display:none" onclick="sendCmd({type:'apply_update'})"><span data-i18n="btn_install_restart">Install & Restart (1s)</span></button>
               <button class="pill-btn" onclick="sendCmd({type:'open_releases_page'})"><span data-i18n="btn_view_gh">GitHub</span></button>
               <button class="pill-btn" id="btn-pin-desktop" onclick="sendCmd({type:'create_desktop_shortcut'})"><span data-i18n="btn_pin_desktop">Desktop Icon</span></button>
+              <button class="pill-btn active-green" id="btn-set-default-upd" onclick="sendCmd({type:'set_default_browser'})"><span data-i18n="btn_set_default_short">Set Default Browser</span></button>
               <button class="pill-btn" id="btn-auto-upd" onclick="sendCmd({type:'toggle_auto_update'})">Auto: ON</button>
             </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- PANE 7: BOOKMARKS MANAGER & 1-CLICK BRAVE / CHROME / EDGE / HTML IMPORTER -->
+      <div id="pane-bookmarks" style="display:none">
+        <div class="deck-stack">
+          <!-- 1-Click Migration from Brave / Chrome / Edge / HTML -->
+          <div class="deck-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px">
+              <span style="font-weight:600;font-size:12.5px" data-i18n="bm_import_hdr">Import from Brave / Chrome / Edge</span>
+              <button class="pill-btn" style="height:22px;padding:0 8px;font-size:10.5px" id="btn-toggle-bm-bar" onclick="sendCmd({type:'toggle_bookmarks_bar'})">Bar: ON</button>
+            </div>
+            <div class="sub-metric" style="margin-bottom:8px;line-height:1.38" data-i18n="bm_import_sub">
+              1-click import of Bookmarks, Folders, Extra Profiles, Brave Shield custom rules, Search &amp; Secure DNS.
+            </div>
+
+            <div id="detected-browsers-list" style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px"></div>
+
+            <label style="display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--text-muted);cursor:pointer;margin-bottom:8px">
+              <input type="checkbox" id="chk-import-profiles" checked style="accent-color:#8AB4F8" />
+              <span data-i18n="bm_import_profiles_chk">Also import extra profiles as isolated Containers</span>
+            </label>
+
+            <div style="display:flex;gap:6px">
+              <input id="import-custom-path" type="text" class="editor-field" style="flex:1;height:27px;font-size:11px;font-family:var(--mono)" placeholder="Or paste bookmarks.html / User Data path..." />
+              <button class="pill-btn cta-gold" style="height:27px;padding:0 10px;font-size:11px" onclick="submitCustomBrowserImport()"><span data-i18n="btn_import_file">Import</span></button>
+            </div>
+            <div id="import-status-msg" style="font-size:11px;font-family:var(--mono);color:var(--emerald);margin-top:6px;line-height:1.35"></div>
+          </div>
+
+          <!-- Default Search Engine Selector (Synced automatically when importing from Brave!) -->
+          <div class="deck-card">
+            <h4 data-i18n="search_engine_hdr">Omnibox Search Engine</h4>
+            <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin-top:6px" id="search-engine-grid">
+              <button type="button" class="pill-btn" style="padding:0;font-size:11px" data-se="google" onclick="sendCmd({type:'set_search_engine', engine:'google'})">Google</button>
+              <button type="button" class="pill-btn" style="padding:0;font-size:11px" data-se="brave" onclick="sendCmd({type:'set_search_engine', engine:'brave'})">Brave</button>
+              <button type="button" class="pill-btn" style="padding:0;font-size:11px" data-se="duckduckgo" onclick="sendCmd({type:'set_search_engine', engine:'duckduckgo'})">DDG</button>
+              <button type="button" class="pill-btn" style="padding:0;font-size:11px" data-se="bing" onclick="sendCmd({type:'set_search_engine', engine:'bing'})">Bing</button>
+            </div>
+          </div>
+
+          <!-- Saved Bookmarks Search & Quick Add -->
+          <div class="deck-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:7px">
+              <span style="font-weight:600;font-size:12px" id="bm-saved-count-hdr">Saved Bookmarks (0)</span>
+              <button class="pill-btn cta-gold" style="height:23px;padding:0 9px;font-size:11px" onclick="sendCmd({type:'toggle_bookmark_current'})" id="btn-bm-save-cur">★ Bookmark Tab</button>
+            </div>
+            <input id="bm-search-input" type="text" class="editor-field" style="height:27px;font-size:11.5px;margin-bottom:7px" placeholder="Filter bookmarks by title, URL, or folder..." oninput="renderBookmarksManagerList()" />
+            <div class="log-list" id="bm-manager-list" style="max-height:175px;font-family:var(--sans)"></div>
           </div>
         </div>
       </div>
@@ -1754,6 +1940,14 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         <button class="nt-chip" onclick="sendCmd({type:'toggle_deck', tab:'ram'})">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#F5C518" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
           <strong id="tile-ram">-- MB</strong>
+        </button>
+        <button class="nt-chip" id="nt-import-chip" onclick="sendCmd({type:'toggle_deck', tab:'bookmarks'})">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#F5C518" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+          <strong id="nt-bm-label">Import Brave</strong>
+        </button>
+        <button class="nt-chip" id="nt-default-chip" style="display:none" onclick="sendCmd({type:'set_default_browser'})">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#8AB4F8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+          <strong id="nt-default-label">Set Default</strong>
         </button>
       </div>
 
@@ -1846,11 +2040,19 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       menu_home: 'Speed Dial Home',
       menu_lang: 'UI Language',
       deck_containers: 'Profiles & Proxy',
+      deck_bookmarks: 'Bookmarks & Import',
       deck_media: 'Downloads & Media',
       deck_ram: 'Memory Saver',
       deck_shield: 'Privacy Shield & DNS',
       deck_digest: 'Instant Page Digest',
       deck_updates: 'About Banana Browser',
+      menu_set_default: 'Set as Default Browser',
+      btn_set_default_short: 'Set Default Browser',
+      bm_import_hdr: '1-Click Import (Brave / Chrome / Edge)',
+      bm_import_sub: 'Imports Bookmarks, Folders, Extra Profiles, Brave Shield rules, Search & DoH. OS-encrypted passwords stay locked in Windows DPAPI / Keychain.',
+      bm_import_profiles_chk: 'Also create isolated Containers for extra profiles',
+      btn_import_file: 'Import',
+      search_engine_hdr: 'Default Omnibox Search Engine',
       ram_actual: 'Physical Browser RAM',
       ram_actions: 'Instant Memory Reclamation',
       btn_trim: 'Trim WorkingSet',
@@ -1898,11 +2100,19 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       menu_home: 'Trang chủ Speed Dial',
       menu_lang: 'Ngôn ngữ giao diện',
       deck_containers: 'Hồ Sơ & Proxy',
+      deck_bookmarks: 'Dấu Trang & Nhập Brave',
       deck_media: 'Tải Video & File',
       deck_ram: 'Tiết Kiệm Bộ Nhớ',
       deck_shield: 'Khiên Bảo Mật & DNS',
       deck_digest: 'Tóm Tắt Ý Chính Trang',
       deck_updates: 'Thông Tin & Cập Nhật',
+      menu_set_default: 'Đặt làm trình duyệt mặc định',
+      btn_set_default_short: 'Đặt Làm Mặc Định',
+      bm_import_hdr: 'Nhập 1-Chạm Từ Brave / Chrome / Edge',
+      bm_import_sub: 'Tự động nhập Dấu trang, Thư mục, Hồ sơ phụ, Luật chặn quảng cáo Brave, Tìm kiếm & DoH. Mật khẩu mã hóa phần cứng vẫn khóa an toàn trong Windows DPAPI / Keychain.',
+      bm_import_profiles_chk: 'Tạo luôn Hồ sơ cô lập cho các Profile phụ',
+      btn_import_file: 'Nhập',
+      search_engine_hdr: 'Công Cụ Tìm Kiếm Mặc Định',
       ram_actual: 'RAM Vật Lý Đang Dùng',
       ram_actions: 'Giải Phóng RAM Tức Thì',
       btn_trim: 'Dọn WorkingSet',
@@ -1946,6 +2156,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     const dict = I18N[currentLang] || I18N.en;
     switch (tab) {
       case 'containers': return dict.deck_containers;
+      case 'bookmarks': return dict.deck_bookmarks;
       case 'media': return dict.deck_media;
       case 'ram': return dict.deck_ram;
       case 'shield': return dict.deck_shield;
@@ -2044,6 +2255,9 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       const inp = document.getElementById('url-input');
       inp.focus();
       inp.select();
+    } else if (primaryMod && (e.code === 'KeyD' || e.key === 'd' || e.key === 'D')) {
+      e.preventDefault();
+      sendCmd({ type: 'toggle_bookmark_current' });
     }
   });
 
@@ -2143,7 +2357,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   });
 
   function switchDeckTab(tab) {
-    const valid = ['menu', 'containers', 'media', 'ram', 'shield', 'digest', 'updates'];
+    const valid = ['menu', 'containers', 'bookmarks', 'media', 'ram', 'shield', 'digest', 'updates'];
     const target = valid.includes(tab) ? tab : 'menu';
     if (target === 'menu') fromMenu = false;
     currentDeckTab = target;
@@ -2392,6 +2606,101 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     if (e.key === 'Enter') saveProfileEditor();
     else if (e.key === 'Escape') closeProfileEditor();
   });
+
+  function triggerBrowserImport(sourceId) {
+    const chk = document.getElementById('chk-import-profiles');
+    const import_profiles = chk ? !!chk.checked : true;
+    sendCmd({ type: 'import_browser_data', source: sourceId, import_profiles });
+  }
+
+  function submitCustomBrowserImport() {
+    const inp = document.getElementById('import-custom-path');
+    const val = inp ? (inp.value || '').trim() : '';
+    if (!val) {
+      if (inp) inp.focus();
+      return;
+    }
+    triggerBrowserImport(val);
+  }
+
+  window.__bananaOnImportResult = function(rep) {
+    const isEn = currentLang === 'en';
+    const msgEl = document.getElementById('import-status-msg');
+    if (!msgEl || !rep) return;
+    msgEl.style.color = rep.ok ? '#34D399' : '#F87171';
+    msgEl.textContent = isEn ? (rep.message_en || '') : (rep.message_vi || rep.message_en || '');
+  };
+
+  function renderBookmarksManagerList() {
+    const box = document.getElementById('bm-manager-list');
+    if (!box || !lastState) return;
+    const isEn = currentLang === 'en';
+    const all = lastState.bookmarks || [];
+    const q = ((document.getElementById('bm-search-input') || {}).value || '').trim().toLowerCase();
+    const filtered = q
+      ? all.filter(b => (b.title || '').toLowerCase().includes(q) || (b.url || '').toLowerCase().includes(q) || (b.folder || '').toLowerCase().includes(q))
+      : all;
+
+    if (filtered.length === 0) {
+      box.innerHTML = `<div style="color:var(--text-dim);padding:6px 2px;font-size:11.5px">${
+        all.length === 0
+          ? (isEn ? 'No bookmarks yet. Click Import on Brave / Chrome above or press Ctrl+D on any site!' : 'Chưa có dấu trang nào. Bấm Nhập từ Brave / Chrome phía trên hoặc nhấn Ctrl+D trên trang web bất kỳ!')
+          : (isEn ? 'No matching bookmarks found.' : 'Không tìm thấy dấu trang khớp từ khóa.')
+      }</div>`;
+      return;
+    }
+
+    box.innerHTML = '';
+    filtered.slice(0, 250).forEach(b => {
+      const row = document.createElement('div');
+      row.className = 'log-row';
+      row.style.alignItems = 'center';
+      row.style.justifyContent = 'space-between';
+      row.style.cursor = 'pointer';
+      row.onclick = () => sendCmd({ type: 'navigate', url: b.url });
+
+      const left = document.createElement('div');
+      left.style.overflow = 'hidden';
+      left.style.textOverflow = 'ellipsis';
+      left.style.display = 'flex';
+      left.style.alignItems = 'center';
+      left.style.gap = '6px';
+      left.style.minWidth = '0';
+
+      if (b.folder) {
+        const fSpan = document.createElement('span');
+        fSpan.style.color = '#F5C518';
+        fSpan.style.fontSize = '10px';
+        fSpan.style.fontFamily = 'var(--mono)';
+        fSpan.style.flexShrink = '0';
+        fSpan.textContent = `[${b.folder}]`;
+        left.appendChild(fSpan);
+      }
+
+      const tSpan = document.createElement('span');
+      tSpan.style.color = '#E5E7EB';
+      tSpan.style.fontSize = '12px';
+      tSpan.style.overflow = 'hidden';
+      tSpan.style.textOverflow = 'ellipsis';
+      tSpan.textContent = b.title || b.url;
+      tSpan.title = `${b.title}\n${b.url}`;
+      left.appendChild(tSpan);
+
+      const delBtn = document.createElement('button');
+      delBtn.className = 'c-act-btn';
+      delBtn.style.flexShrink = '0';
+      delBtn.title = isEn ? 'Remove bookmark' : 'Xóa dấu trang';
+      delBtn.textContent = '✕';
+      delBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        sendCmd({ type: 'delete_bookmark', id: b.id });
+      };
+
+      row.appendChild(left);
+      row.appendChild(delBtn);
+      box.appendChild(row);
+    });
+  }
 
   function dnsDisplayLabel(mode, isEn) {
     switch ((mode || 'off').toLowerCase()) {
@@ -3045,6 +3354,183 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
       cGrid.appendChild(card);
     });
+
+    // ================= BOOKMARKS BAR, OMNIBOX STAR, BRAVE IMPORTER & DEFAULT BROWSER =================
+    const bms = state.bookmarks || [];
+    const showBmBar = !!state.show_bookmarks_bar && bms.length > 0;
+    document.body.classList.toggle('has-bm-bar', showBmBar);
+
+    const starBtn = document.getElementById('bookmark-star-btn');
+    const starSvg = document.getElementById('bookmark-star-svg');
+    if (starBtn && starSvg) {
+      const starred = !!state.active_tab_bookmarked;
+      starBtn.classList.toggle('gold-active', starred);
+      starSvg.setAttribute('fill', starred ? '#F5C518' : 'none');
+      starSvg.setAttribute('stroke', starred ? '#F5C518' : 'currentColor');
+      starBtn.title = isMacPlatform
+        ? (isEn ? 'Bookmark This Tab (⌘D)' : 'Lưu dấu trang Tab này (⌘D)')
+        : (isEn ? 'Bookmark This Tab (Ctrl+D)' : 'Lưu dấu trang Tab này (Ctrl+D)');
+    }
+
+    const menuBmBadge = document.getElementById('menu-badge-bm');
+    if (menuBmBadge) menuBmBadge.textContent = `${bms.length}`;
+    const bmAllLbl = document.getElementById('bm-all-lbl');
+    if (bmAllLbl) bmAllLbl.textContent = isEn ? `All (${bms.length})` : `Tất cả (${bms.length})`;
+
+    const bmBarToggleBtn = document.getElementById('btn-toggle-bm-bar');
+    if (bmBarToggleBtn) {
+      const barOn = !!state.show_bookmarks_bar;
+      bmBarToggleBtn.textContent = isEn ? `Bar: ${barOn ? 'ON' : 'OFF'}` : `Thanh: ${barOn ? 'BẬT' : 'TẮT'}`;
+      bmBarToggleBtn.classList.toggle('active-green', barOn);
+    }
+
+    const bmHdr = document.getElementById('bm-saved-count-hdr');
+    if (bmHdr) bmHdr.textContent = isEn ? `Saved Bookmarks (${bms.length})` : `Dấu Trang Đã Lưu (${bms.length})`;
+    const saveCurBtn = document.getElementById('btn-bm-save-cur');
+    if (saveCurBtn) {
+      saveCurBtn.textContent = state.active_tab_bookmarked
+        ? (isEn ? '★ Saved' : '★ Đã lưu')
+        : (isEn ? '+ Bookmark Tab' : '+ Lưu Tab này');
+    }
+
+    // Render Top Bookmarks Bar (prioritizing top-level bar items first, up to 28 items)
+    if (showBmBar) {
+      const bmStrip = document.getElementById('bm-strip');
+      bmStrip.innerHTML = '';
+      const barItems = bms.filter(b => !b.folder).concat(bms.filter(b => !!b.folder)).slice(0, 28);
+      barItems.forEach(b => {
+        const btn = document.createElement('button');
+        btn.className = 'bm-pill';
+        btn.title = `${b.title}${b.folder ? ' [' + b.folder + ']' : ''}\n${b.url}`;
+        btn.onclick = () => sendCmd({ type: 'navigate', url: b.url });
+        btn.onauxclick = (ev) => {
+          if (ev.button === 1) {
+            ev.preventDefault();
+            const cid = state.default_container_id || 'personal';
+            sendCmd({ type: 'new_tab_in_container', container_id: cid });
+            setTimeout(() => sendCmd({ type: 'navigate', url: b.url }), 40);
+          }
+        };
+        if (b.folder) {
+          const fTag = document.createElement('span');
+          fTag.className = 'bm-folder-tag';
+          fTag.textContent = b.folder.slice(0, 8) + '›';
+          btn.appendChild(fTag);
+        } else {
+          const ico = document.createElement('span');
+          ico.style.display = 'inline-flex';
+          ico.style.flexShrink = '0';
+          ico.innerHTML = fallbackSvgForUrl(b.url, '');
+          btn.appendChild(ico);
+        }
+        const txt = document.createElement('span');
+        txt.className = 'bm-pill-txt';
+        txt.textContent = b.title || b.url;
+        btn.appendChild(txt);
+        bmStrip.appendChild(btn);
+      });
+    }
+
+    // Render Auto-Detected Browsers (Brave, Chrome, Edge, Cốc Cốc, HTML)
+    const detBox = document.getElementById('detected-browsers-list');
+    if (detBox && state.detected_browsers) {
+      detBox.innerHTML = '';
+      state.detected_browsers.forEach(src => {
+        const row = document.createElement('div');
+        row.style.display = 'flex';
+        row.style.alignItems = 'center';
+        row.style.justifyContent = 'space-between';
+        row.style.gap = '8px';
+        row.style.padding = '6px 9px';
+        row.style.borderRadius = '8px';
+        row.style.background = '#1E2026';
+        row.style.border = src.id === 'brave' && src.installed ? '1px solid rgba(249,115,22,0.45)' : '1px solid #2E313A';
+
+        const info = document.createElement('div');
+        info.style.minWidth = '0';
+        const titleLine = document.createElement('div');
+        titleLine.style.fontSize = '12px';
+        titleLine.style.fontWeight = '600';
+        titleLine.style.color = src.installed ? '#F3F4F6' : '#76797D';
+        titleLine.textContent = src.name;
+        const subLine = document.createElement('div');
+        subLine.style.fontSize = '10.5px';
+        subLine.style.color = src.installed ? '#34D399' : '#6B7280';
+        subLine.textContent = src.installed
+          ? (isEn
+              ? `${src.bookmarks_count} bookmarks · ${src.profiles_count} profile(s) detected`
+              : `Phát hiện ${src.bookmarks_count} dấu trang · ${src.profiles_count} hồ sơ`)
+          : (isEn ? 'Not detected on this PC' : 'Chưa cài trên máy này');
+        info.appendChild(titleLine);
+        info.appendChild(subLine);
+
+        const impBtn = document.createElement('button');
+        impBtn.className = 'pill-btn' + (src.installed ? ' cta-gold' : '');
+        impBtn.style.height = '24px';
+        impBtn.style.padding = '0 10px';
+        impBtn.style.fontSize = '11px';
+        impBtn.disabled = !src.installed;
+        impBtn.style.opacity = src.installed ? '1' : '0.45';
+        impBtn.textContent = isEn ? 'Import' : 'Nhập ngay';
+        impBtn.onclick = () => triggerBrowserImport(src.id);
+
+        row.appendChild(info);
+        row.appendChild(impBtn);
+        detBox.appendChild(row);
+      });
+    }
+
+    // Search Engine Active Pill & Dynamic Omnibox Placeholder
+    const curSe = (state.search_engine || 'google').toLowerCase();
+    document.querySelectorAll('#search-engine-grid button').forEach(btn => {
+      btn.classList.toggle('active-gold', btn.getAttribute('data-se') === curSe);
+    });
+    const seName = curSe === 'brave' ? 'Brave' : (curSe === 'duckduckgo' ? 'DuckDuckGo' : (curSe === 'bing' ? 'Bing' : 'Google'));
+    const dynPh = isEn ? `Search ${seName} or type a URL` : `Tìm trên ${seName} hoặc nhập địa chỉ web`;
+    document.getElementById('url-input').placeholder = dynPh;
+    document.getElementById('hero-search-input').placeholder = dynPh;
+
+    const customImpInp = document.getElementById('import-custom-path');
+    if (customImpInp) {
+      customImpInp.placeholder = isEn
+        ? 'Or paste bookmarks.html / User Data folder path...'
+        : 'Hoặc dán đường dẫn tệp bookmarks.html / thư mục User Data...';
+    }
+    const bmSearchInp = document.getElementById('bm-search-input');
+    if (bmSearchInp) {
+      bmSearchInp.placeholder = isEn
+        ? 'Filter bookmarks by title, URL, or folder...'
+        : 'Tìm nhanh dấu trang theo tên, URL hoặc thư mục...';
+    }
+
+    renderBookmarksManagerList();
+
+    // Default Browser Status Badges (Menu, About & New Tab Chip)
+    const isDef = !!state.is_default_browser;
+    const defBadge = document.getElementById('menu-badge-default');
+    if (defBadge) {
+      defBadge.textContent = isDef ? (isEn ? '✓ Default' : '✓ Mặc định') : '1-Click';
+      defBadge.classList.toggle('green', isDef);
+      defBadge.classList.toggle('gold', !isDef);
+    }
+    const updDefBtn = document.getElementById('btn-set-default-upd');
+    if (updDefBtn) {
+      updDefBtn.innerHTML = isDef
+        ? (isEn ? '✓ Default Browser' : '✓ Đã Là Mặc Định')
+        : (isEn ? 'Set Default Browser' : 'Đặt Làm Mặc Định');
+    }
+    const ntBmLbl = document.getElementById('nt-bm-label');
+    if (ntBmLbl) {
+      ntBmLbl.textContent = bms.length > 0
+        ? (isEn ? `${bms.length} Bookmarks` : `${bms.length} Dấu trang`)
+        : (isEn ? 'Import Brave / Chrome' : 'Nhập Dấu trang Brave');
+    }
+    const ntDefChip = document.getElementById('nt-default-chip');
+    const ntDefLbl = document.getElementById('nt-default-label');
+    if (ntDefChip && ntDefLbl) {
+      ntDefChip.style.display = isDef ? 'none' : 'inline-flex';
+      ntDefLbl.textContent = isEn ? 'Set Default' : 'Đặt mặc định';
+    }
   };
 
   renderSpeedCards();
