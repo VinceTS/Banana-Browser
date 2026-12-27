@@ -12,19 +12,23 @@
 [![Windows & macOS](https://img.shields.io/badge/Platforms-Windows%20x64%20%C2%B7%20macOS%20Universal-F5C518?style=flat-square)](https://github.com/duongbirken2510/Banana-Browser/releases/latest)
 [![Cold-Start RAM](https://img.shields.io/badge/Cold--Start%20RAM-71.4%20MB-3B82F6?style=flat-square)](src/memory.rs)
 
-[**Download Windows 1-Click Setup (`.EXE`)**](https://github.com/duongbirken2510/Banana-Browser/releases/latest/download/BananaBrowser-Setup-x64.exe) · [**Download macOS Universal (`.DMG` — Apple Silicon & Intel)**](https://github.com/duongbirken2510/Banana-Browser/releases/latest/download/BananaBrowser-macOS-Universal.dmg) · [**Windows Portable `.EXE`**](https://github.com/duongbirken2510/Banana-Browser/releases/latest/download/BananaBrowser-Portable-x64.exe) · [**Watch 1080p Promo Video**](docs/media/banana_browser_promo.mp4) · [**Technical Whitepaper**](info/Introduce_BananaBrowser.md) · [**Privacy Policy**](PRIVACY.md) · [**Product Page**](https://duongbirken.deta.vn/banana-browser)
+[**Download Windows 1-Click Setup (`.EXE`)**](https://github.com/duongbirken2510/Banana-Browser/releases/latest/download/BananaBrowser-Setup-x64.exe) · [**Download macOS Universal (`.DMG` — Apple Silicon & Intel)**](https://github.com/duongbirken2510/Banana-Browser/releases/latest/download/BananaBrowser-macOS-Universal.dmg) · [**Windows Portable `.EXE`**](https://github.com/duongbirken2510/Banana-Browser/releases/latest/download/BananaBrowser-Portable-x64.exe) · [**Watch 1080p Promo (English)**](docs/media/banana_browser_promo.mp4) · [**Video Giới Thiệu (Tiếng Việt)**](docs/media/banana_browser_promo_vi.mp4) · [**Technical Whitepaper**](info/Introduce_BananaBrowser.md) · [**Privacy Policy**](PRIVACY.md) · [**Product Page**](https://duongbirken.deta.vn/banana-browser)
 
 </div>
 
 ---
 
-## Promotional Video Showcase
+## Promotional Video Showcase (`v0.8.1` — English & Vietnamese)
 
 <div align="center">
   <a href="docs/media/banana_browser_promo.mp4">
-    <img src="docs/media/banana_browser_preview.gif" alt="Banana Browser 1080p Promotional Showcase" width="100%" />
+    <img src="docs/media/banana_browser_preview.gif" alt="Banana Browser v0.8.1 1080p Promotional Showcase" width="100%" />
   </a>
-  <p><em>Click the preview above to watch or download the full <strong>1080p HD Promotional Video (MP4)</strong>.</em></p>
+  <p>
+    <strong>🎬 Full 1080p HD Narrated Promo Videos (with Voiceover &amp; Audio):</strong><br/>
+    <a href="docs/media/banana_browser_promo.mp4"><strong>🇺🇸 Watch / Download English Edition (MP4)</strong></a> &nbsp;·&nbsp;
+    <a href="docs/media/banana_browser_promo_vi.mp4"><strong>🇻🇳 Xem / Tải Bản Tiếng Việt (MP4)</strong></a>
+  </p>
 </div>
 
 ---

@@ -4,4 +4,6 @@
 /BananaBrowser-Setup-x64.exe
 /BananaBrowser-Portable-x64.exe
 /scripts/.tmp_frames
+/scripts/.tmp_tiktok
+/docs/media/banana_tiktok_ad_*.mp4
 /dist
