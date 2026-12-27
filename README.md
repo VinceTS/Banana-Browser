@@ -69,6 +69,43 @@ Modern web browsers have turned into memory-hungry operating systems—bundling 
 
 ---
 
+## Real-World Windows 11 Kernel Benchmark (`Banana Browser v0.8.1` vs `Google Chrome`)
+
+> **100% Transparent Process-Tree Methodology**: Recorded in a single **uncut `1920x1080 @ 30fps` One-Take** on `Intel Core i5-11400 · 16 GB RAM · Windows 11 Pro` using [`scripts/run_live_benchmark.ps1`](scripts/run_live_benchmark.ps1). Every `350 ms`, direct Win32 `NtQueryInformationProcess(ProcessVmCounters)` kernel calls sum **100% of `banana-browser.exe` + all descendant `msedgewebview2.exe` processes** against clean `chrome.exe` benchmark process trees (`Hard Gaming RAM Cap = Off` during Stages 1–3 so all 14 tabs run 100% awake and un-hibernated).
+
+<div align="center">
+  <a href="docs/benchmarks/banana_vs_chrome_benchmark_en.mp4">
+    <img src="docs/benchmarks/banana_vs_chrome_benchmark_chart_en.png" alt="Banana Browser v0.8.1 vs Google Chrome — Real-World Windows 11 Kernel Benchmark Chart" width="100%" />
+  </a>
+  <p>
+    <strong>🎬 Watch the Uncut 1080p Live Screen-Recorded Benchmark (with Timestamped Commentary &amp; Subtitles):</strong><br/>
+    <a href="docs/benchmarks/banana_vs_chrome_benchmark_en.mp4"><strong>🇺🇸 English Narrated Benchmark (MP4)</strong></a> &nbsp;·&nbsp;
+    <a href="docs/benchmarks/banana_vs_chrome_benchmark_vi.mp4"><strong>🇻🇳 Video Thuyết Minh Tiếng Việt (MP4)</strong></a> &nbsp;·&nbsp;
+    <a href="docs/benchmarks/banana_vs_chrome_live.mp4"><strong>🎥 Raw Uncut Capture (MP4)</strong></a><br/>
+    <a href="docs/benchmarks/BENCHMARK_REPORT_EN.md">📄 Full English Report</a> &nbsp;·&nbsp;
+    <a href="docs/benchmarks/BENCHMARK_REPORT_VI.md">📄 Báo Cáo Tiếng Việt</a> &nbsp;·&nbsp;
+    <a href="docs/benchmarks/banana_vs_chrome_facebook_chart.png">📊 Biểu Đồ Tiếng Việt (PNG)</a> &nbsp;·&nbsp;
+    <a href="docs/benchmarks/benchmark_raw_samples.csv">📈 Raw 156-Sample Kernel CSV</a>
+  </p>
+</div>
+
+| Live Benchmark Stage | **Banana (`Private WS`)** | **Chrome (`Private WS`)** | **Physical RAM Saved** | **Banana `Private Commit`** | **Chrome `Private Commit`** | **OS Processes** |
+| :--- | ---: | ---: | :--- | ---: | ---: | :---: |
+| **1. Cold Start (`New Tab`)** | **`36.5 MB`** | `277.4 MB` | **`-86.8%` (`7.60x` lighter · Frees `241 MB`)** | **`160.9 MB`** | `413.7 MB` | **`7`** vs `14` |
+| **2. 5 Heavy Websites (`1 Profile · Cap Off`)** | **`1,069.4 MB`** | `1,512.2 MB` | **`-29.3%` (`1.41x` lighter · Frees `443 MB`)** | **`1,454.5 MB`** | `2,048.1 MB` | **`32`** vs `56` |
+| **3. 5 Isolated Profiles (`14 Active Tabs`)** | **`1,893.8 MB`** | `3,906.5 MB` | **`-51.5%` (`2.06x` lighter · Frees `2,013 MB`)** | **`2,699.2 MB`** | `5,619.4 MB` | **`81`** vs `202` |
+| **4. 13 BG Tabs Hibernated (`0-MB Sleep`)** | **`89.4 MB`** | `2,968.9 MB` | **`-97.0%` (`33.22x` lighter · Frees `2,880 MB`)** | **`484.6 MB`** | `3,783.6 MB` | **`13`** vs `75` |
+
+| Stage 1 — Cold Start (`36.5 MB` vs `277.4 MB` · `-86.8%`) | Stage 2 — 5 Heavy Websites (`1,069 MB` vs `1,512 MB` · `-29.3%`) |
+| :---: | :---: |
+| ![Stage 1 Cold Start](docs/benchmarks/stage1_cold_start.png) | ![Stage 2 5 Real Websites](docs/benchmarks/stage2_5_websites.png) |
+
+| Stage 3 — 5 Isolated Profiles · 14 Awake Tabs (`1,894 MB` vs `3,906 MB` · `-51.5%`) | Stage 4 — 1-Click `0-MB` Hibernation (`89.4 MB` vs `2,969 MB` · `-97.0%`) |
+| :---: | :---: |
+| ![Stage 3 5 Isolated Profiles](docs/benchmarks/stage3_5_profiles_14_tabs.png) | ![Stage 4 0-MB Hibernation](docs/benchmarks/stage4_tab_hibernation.png) |
+
+---
+
 ## English Interface Tour
 
 | Zero-Renderer Speed Dial (`71.4 MB` Cold Start) | Single-Window Multi-Account Containers |
@@ -164,6 +201,7 @@ Banana Shield automatically compiles your custom rules into its FlatBuffers netw
 
 ## Documentation
 
+- [**Live Windows 11 Kernel Benchmark Report (`EN` / `VI` + Raw CSV)**](docs/benchmarks/BENCHMARK_REPORT_EN.md)
 - [**10-Chapter Product & Technical Whitepaper**](info/Introduce_BananaBrowser.md)
 - [**Full Release Notes & Version History (`v0.1.0` – `v0.8.1`)**](RELEASE_NOTES.md)
 - [**Changelog (`CHANGELOG.md`)**](CHANGELOG.md)
