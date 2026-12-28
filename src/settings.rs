@@ -28,6 +28,9 @@ pub struct AppSettings {
     /// Compact Icon-Only mode on the 28px Bookmarks Bar so 25-35+ links fit on one row.
     #[serde(default)]
     pub compact_bookmarks_bar: bool,
+    /// Optional user-configured default download folder (empty string = OS default `Downloads`).
+    #[serde(default)]
+    pub custom_downloads_dir: String,
 }
 
 fn default_lang() -> String {
@@ -65,6 +68,7 @@ impl Default for AppSettings {
             search_engine: default_search_engine(),
             show_bookmarks_bar: true,
             compact_bookmarks_bar: false,
+            custom_downloads_dir: String::new(),
         }
     }
 }

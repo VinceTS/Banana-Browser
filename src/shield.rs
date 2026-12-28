@@ -966,19 +966,32 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
 
   window.addEventListener('keydown', (e) => {
     const primaryMod = IS_MAC_TAB ? e.metaKey : e.ctrlKey;
-    if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyA' || e.key === 'a' || e.key === 'A')) {
+    if (e.ctrlKey && e.key === 'Tab') {
+      e.preventDefault();
+      if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'hotkey', action: e.shiftKey ? 'prev_tab' : 'next_tab' }));
+    } else if (primaryMod && e.shiftKey && !e.altKey && (e.code === 'KeyA' || e.key === 'A' || e.key === 'a')) {
+      e.preventDefault();
+      if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'hotkey', action: 'tab_search' }));
+    } else if ((IS_MAC_TAB ? (e.metaKey && e.shiftKey) : (e.ctrlKey && !e.shiftKey)) && !e.altKey && (e.code === 'KeyJ' || e.key === 'j' || e.key === 'J')) {
+      e.preventDefault();
+      if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'hotkey', action: 'open_downloads' }));
+    } else if (primaryMod && !e.shiftKey && !e.altKey && /^Digit[1-9]$/.test(e.code || '')) {
+      e.preventDefault();
+      const idx = Number((e.code || 'Digit1').slice(5));
+      if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'hotkey', action: 'tab_index', index: idx }));
+    } else if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyA' || e.key === 'a' || e.key === 'A')) {
       e.preventDefault();
       window.__bananaToggleTranslate();
-    } else if (primaryMod && (e.code === 'KeyT' || e.key === 't' || e.key === 'T')) {
+    } else if (primaryMod && !e.shiftKey && (e.code === 'KeyT' || e.key === 't' || e.key === 'T')) {
       e.preventDefault();
       if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'hotkey', action: 'new_tab' }));
-    } else if (primaryMod && (e.code === 'KeyW' || e.key === 'w' || e.key === 'W')) {
+    } else if (primaryMod && !e.shiftKey && (e.code === 'KeyW' || e.key === 'w' || e.key === 'W')) {
       e.preventDefault();
       if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'hotkey', action: 'close_tab' }));
-    } else if (primaryMod && (e.code === 'KeyL' || e.key === 'l' || e.key === 'L')) {
+    } else if (primaryMod && !e.shiftKey && (e.code === 'KeyL' || e.key === 'l' || e.key === 'L')) {
       e.preventDefault();
       if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'hotkey', action: 'focus_url' }));
-    } else if (primaryMod && (e.code === 'KeyD' || e.key === 'd' || e.key === 'D')) {
+    } else if (primaryMod && !e.shiftKey && (e.code === 'KeyD' || e.key === 'd' || e.key === 'D')) {
       e.preventDefault();
       if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'hotkey', action: 'bookmark_tab' }));
     }

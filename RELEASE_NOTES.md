@@ -1,4 +1,4 @@
-# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.9.2`)
+# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.9.3`)
 
 ![Banana Browser Open-Source Rust Engine](docs/media/banana_brand_banner.png)
 
@@ -6,7 +6,22 @@
 
 ---
 
-## `v0.9.2` *(Latest Release — Per-Profile Isolated Bookmarks Bar, `1:1` Brave/Chrome Multi-Profile Mapping & Cross-Profile Search)*
+## `v0.9.3` *(Latest Release — Chrome Elastic Tab Strip, Mouse-Wheel Scroll, All-Tabs Search `Ctrl+Shift+A`, Persistent Download History & Custom Download Folder)*
+
+- **Cross-Platform Editions**:
+  - **🍎 `BananaBrowser-macOS-Universal.dmg` *(Recommended for all Macs — Apple Silicon M1/M2/M3/M4 & Intel x86_64)***: Drag-and-drop Retina `Banana Browser.app` disk image powered by Apple's OS-shared `WKWebView` engine (`~3.8 MB` download).
+  - **🍎 `BananaBrowser-macOS-AppleSilicon-arm64.dmg` *(Ultra-Light M1/M2/M3/M4 Native Edition)***: Pure `arm64` native build (`~2.4 MB`) for Apple Silicon MacBooks, Mac mini, and Mac Studio.
+  - **🪟 `BananaBrowser-Setup-x64.exe` (`~3.2 MB` — Recommended for Windows 10/11)**: 1-Click Zero-UAC Windows installer (`< 0.25s`), automatically creates **Desktop** & **Start Menu** shortcuts, registers in *Windows Installed Apps*, and registers **Windows Default Browser** capabilities (`HTTP`, `HTTPS`, `.html`, `.pdf`).
+  - **🪟 `BananaBrowser-Portable-x64.exe` (`~3.2 MB`)**: Zero-install standalone Windows executable.
+- **What's New in `v0.9.3` (🇬🇧 English & 🇻🇳 Tiếng Việt)**:
+  1. **Fluid Chrome Tab Strip + Mouse-Wheel Horizontal Scroll + `<` `>` Overflow Arrows (`src/ui_html.rs`)**: Tabs now elastically resize from `210px` down to `76px` (`120px` for the active tab, auto-hiding close `✕` on narrow inactive tabs until hovered to prevent misclicks) so 16–18 tabs fit comfortably on one screen. When 20+ tabs overflow, rolling the **mouse wheel** up/down anywhere over the tab strip glides tabs smoothly left/right without losing scroll position across memory telemetry refreshes, paired with `‹` `›` overflow arrows and automatic smooth scroll to newly opened tabs.
+  2. **All Open Tabs Switcher & Instant Tab Search (`⌄` / `Ctrl+Shift+A` / `⌘+Shift+A` + Middle-Click Close + `Ctrl+Tab` / `Ctrl+1..9`)**: Clicking the top-left `⌄` button (or pressing `Ctrl+Shift+A` / `⌘+Shift+A`) opens a dedicated **Open Tabs Search** panel listing every tab with full titles, profile color/proxy badges, `0MB` sleep state, instant search filter, and 1-click background tab closing—plus **Middle-Click** to close any tab and **`Ctrl+Tab` / `Ctrl+Shift+Tab` / `Ctrl+1..9` (`⌘+1..9`)** tab switching across both browser chrome and live webpages.
+  3. **Persistent Download History (`downloads_history.json`) & Custom Default Download Folder (`Browse...` — `src/downloader.rs` · `src/settings.rs`)**: Downloaded files now persist across browser restarts (`Ctrl+J` / `⌘+Shift+J`) with file-existence detection, timestamps, instant filename search filter, 1-click **`Open`**, **`Folder`**, single-item removal, and **`Clear History`**—paired with a **Default Download Location** configurator featuring a zero-bloat native OS Folder Picker (**Win32 `IFileOpenDialog`** on Windows 10/11 & **Finder** on macOS), manual path editor, and 1-click reset to OS default `Downloads`.
+  4. **Expanded Deterministic Self-Test Suite (`17/17` Checks)**: Added automated verification for persistent `downloads_history.json` serialization, missing-file detection, and runtime custom download directory write-probing.
+
+---
+
+## `v0.9.2` *(Per-Profile Isolated Bookmarks Bar, `1:1` Brave/Chrome Multi-Profile Mapping & Cross-Profile Search)*
 
 - **Cross-Platform Editions**:
   - **🍎 `BananaBrowser-macOS-Universal.dmg` *(Recommended for all Macs — Apple Silicon M1/M2/M3/M4 & Intel x86_64)***: Drag-and-drop Retina `Banana Browser.app` disk image powered by Apple's OS-shared `WKWebView` engine (`~3.8 MB` download).

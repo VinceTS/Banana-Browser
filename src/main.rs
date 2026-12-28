@@ -26,7 +26,8 @@ use dns::{
 };
 use downloader::{
     build_safe_output_filename, classify_open_media_url, is_tiktok_cdn_video_url,
-    normalize_social_video_url, MediaDownloadManager, MediaDownloaderSnapshot,
+    normalize_social_video_url, pick_download_folder_dialog, run_download_history_self_test,
+    unique_destination_path, MediaDownloadManager, MediaDownloaderSnapshot,
 };
 use installer::{
     create_desktop_shortcut_for_current_exe, installed_exe_path, is_registered_default_browser,
@@ -121,6 +122,7 @@ enum AppEvent {
         save_path: Option<PathBuf>,
         success: bool,
     },
+    DownloadFolderPicked(Option<PathBuf>),
     CloseWindowRequested,
     ExitForUpdateRestart,
 }
@@ -155,6 +157,12 @@ enum ShellCommand {
     ClearContainerData { id: String },
     #[serde(rename = "switch_tab")]
     SwitchTab { id: u64 },
+    #[serde(rename = "switch_next_tab")]
+    SwitchNextTab,
+    #[serde(rename = "switch_prev_tab")]
+    SwitchPrevTab,
+    #[serde(rename = "switch_tab_index")]
+    SwitchTabIndex { index: usize },
     #[serde(rename = "close_tab")]
     CloseTab { id: u64 },
     #[serde(rename = "undo_close_tab")]
@@ -250,8 +258,18 @@ enum ShellCommand {
     StartMediaDownload { url: String, title: Option<String> },
     #[serde(rename = "open_downloads_folder")]
     OpenDownloadsFolder,
+    #[serde(rename = "pick_downloads_folder")]
+    PickDownloadsFolder,
+    #[serde(rename = "set_downloads_folder")]
+    SetDownloadsFolder { path: String },
+    #[serde(rename = "open_downloaded_file")]
+    OpenDownloadedFile { path: String },
     #[serde(rename = "reveal_downloaded_file")]
     RevealDownloadedFile { path: String },
+    #[serde(rename = "remove_download_history")]
+    RemoveDownloadHistory { id: u64 },
+    #[serde(rename = "clear_download_history")]
+    ClearDownloadHistory,
     #[serde(rename = "install_ytdlp")]
     InstallYtDlp,
     #[serde(rename = "ytdlp_extract")]
@@ -392,7 +410,10 @@ impl BrowserApp {
                 let _ = proxy_relays.sync_profile_proxy(&prof.id, &prof.proxy_url);
             }
         }
-        let downloader = MediaDownloadManager::new(data_dir.clone());
+        let downloader = MediaDownloadManager::new_with_custom_dir(
+            data_dir.clone(),
+            &settings.custom_downloads_dir,
+        );
         let mut bookmarks = BookmarkManager::load(&data_dir);
         let custom_profile_pairs: Vec<(String, String)> = containers
             .profiles
@@ -401,7 +422,7 @@ impl BrowserApp {
             .map(|p| (p.id.clone(), p.name_en.clone()))
             .collect();
         let _ = bookmarks.migrate_legacy_merged_profiles(&custom_profile_pairs);
-        let detected_browsers = detect_installed_browsers(&MediaDownloadManager::downloads_folder());
+        let detected_browsers = detect_installed_browsers(&downloader.active_downloads_folder());
         let is_default_browser = is_registered_default_browser();
         let mut settings = settings;
         if !containers
@@ -730,6 +751,7 @@ impl BrowserApp {
         let last_dl_target = std::sync::Arc::new(std::sync::Mutex::new(None::<PathBuf>));
         let last_dl_for_start = last_dl_target.clone();
         let last_dl_for_end = last_dl_target;
+        let dl_mgr_for_start = self.downloader.clone();
 
         let builder = builder
             .with_bounds(bounds)
@@ -773,14 +795,14 @@ impl BrowserApp {
                 true
             })
             .with_download_started_handler(move |_url, default_path| {
-                let dl_dir = MediaDownloadManager::downloads_folder();
+                let dl_dir = dl_mgr_for_start.active_downloads_folder();
                 let _ = std::fs::create_dir_all(&dl_dir);
                 if let Some(fname) = default_path
                     .file_name()
                     .and_then(|s| s.to_str())
                     .map(|s| s.to_string())
                 {
-                    let target = dl_dir.join(fname);
+                    let target = unique_destination_path(&dl_dir, &fname);
                     if let Ok(mut slot) = last_dl_for_start.lock() {
                         *slot = Some(target.clone());
                     }
@@ -1002,6 +1024,70 @@ impl BrowserApp {
             }
             self.relayout();
             self.push_state_to_shell();
+        }
+    }
+
+    fn cycle_tab(&mut self, delta: isize) {
+        let len = self.tabs.len();
+        if len <= 1 {
+            return;
+        }
+        let cur_idx = self
+            .tabs
+            .iter()
+            .position(|t| t.id == self.active_tab_id)
+            .unwrap_or(0);
+        let next_idx = ((cur_idx as isize + delta).rem_euclid(len as isize)) as usize;
+        let next_id = self.tabs[next_idx].id;
+        self.switch_tab(next_id);
+    }
+
+    fn switch_tab_one_based(&mut self, one_based: usize) {
+        if self.tabs.is_empty() || one_based == 0 {
+            return;
+        }
+        let idx = if one_based >= 9 {
+            self.tabs.len() - 1
+        } else if one_based <= self.tabs.len() {
+            one_based - 1
+        } else {
+            return;
+        };
+        let target_id = self.tabs[idx].id;
+        self.switch_tab(target_id);
+    }
+
+    fn apply_downloads_folder_setting(&mut self, raw_path: &str) {
+        match self.downloader.set_custom_downloads_dir(raw_path) {
+            Ok(Some(chosen)) => {
+                let path_str = chosen.to_string_lossy().into_owned();
+                self.settings.custom_downloads_dir = path_str.clone();
+                self.settings.save(&self.data_dir);
+                self.detected_browsers = detect_installed_browsers(&chosen);
+                self.push_state_to_shell();
+                let msg = if self.is_en() {
+                    format!("📂 Default download folder set to: {path_str}")
+                } else {
+                    format!("📂 Đã đặt thư mục lưu tải về mặc định: {path_str}")
+                };
+                self.show_toast(&msg);
+            }
+            Ok(None) => {
+                self.settings.custom_downloads_dir.clear();
+                self.settings.save(&self.data_dir);
+                let def_dir = self.downloader.active_downloads_folder();
+                self.detected_browsers = detect_installed_browsers(&def_dir);
+                self.push_state_to_shell();
+                let msg = if self.is_en() {
+                    format!("📂 Restored OS default Downloads folder: {}", def_dir.display())
+                } else {
+                    format!("📂 Đã khôi phục thư mục Downloads mặc định: {}", def_dir.display())
+                };
+                self.show_toast(&msg);
+            }
+            Err(err) => {
+                self.show_toast(&err);
+            }
         }
     }
 
@@ -1551,6 +1637,9 @@ impl BrowserApp {
                 }
             }
             ShellCommand::SwitchTab { id } => self.switch_tab(id),
+            ShellCommand::SwitchNextTab => self.cycle_tab(1),
+            ShellCommand::SwitchPrevTab => self.cycle_tab(-1),
+            ShellCommand::SwitchTabIndex { index } => self.switch_tab_one_based(index),
             ShellCommand::CloseTab { id } => self.close_tab(id),
             ShellCommand::UndoCloseTab => self.undo_close_tab(),
             ShellCommand::Navigate { url } => {
@@ -1582,10 +1671,12 @@ impl BrowserApp {
                 let target_tab = tab.unwrap_or_else(|| "menu".to_string());
                 if target_tab == "bookmarks" {
                     self.detected_browsers =
-                        detect_installed_browsers(&MediaDownloadManager::downloads_folder());
+                        detect_installed_browsers(&self.downloader.active_downloads_folder());
                 } else if target_tab == "menu" || target_tab == "updates" {
                     self.is_default_browser = is_registered_default_browser();
                 }
+                let opening_tabs_search =
+                    !(self.deck_open && self.deck_tab == target_tab) && target_tab == "tabs";
                 if self.deck_open && self.deck_tab == target_tab {
                     self.deck_open = false;
                 } else {
@@ -1594,6 +1685,11 @@ impl BrowserApp {
                 }
                 self.relayout();
                 self.push_state_to_shell();
+                if opening_tabs_search {
+                    let _ = self.shell_webview.evaluate_script(
+                        "window.__bananaFocusTabSearch && window.__bananaFocusTabSearch();",
+                    );
+                }
             }
             ShellCommand::CloseDeck => {
                 self.deck_open = false;
@@ -2227,7 +2323,7 @@ impl BrowserApp {
                 });
             }
             ShellCommand::OpenDownloadsFolder => {
-                let dir = MediaDownloadManager::downloads_folder();
+                let dir = self.downloader.active_downloads_folder();
                 let _ = std::fs::create_dir_all(&dir);
                 #[cfg(target_os = "windows")]
                 let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
@@ -2236,8 +2332,39 @@ impl BrowserApp {
                 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
                 let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
             }
+            ShellCommand::PickDownloadsFolder => {
+                let cur_dir = self.downloader.active_downloads_folder();
+                let is_en = self.is_en();
+                let proxy_ev = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let chosen = pick_download_folder_dialog(&cur_dir, is_en);
+                    let _ = proxy_ev.send_event(AppEvent::DownloadFolderPicked(chosen));
+                });
+            }
+            ShellCommand::SetDownloadsFolder { path } => {
+                self.apply_downloads_folder_setting(&path);
+            }
+            ShellCommand::OpenDownloadedFile { path } => {
+                let p = PathBuf::from(&path);
+                if p.exists() {
+                    #[cfg(target_os = "windows")]
+                    let _ = std::process::Command::new("explorer.exe").arg(&p).spawn();
+                    #[cfg(target_os = "macos")]
+                    let _ = std::process::Command::new("open").arg(&p).spawn();
+                    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                    let _ = std::process::Command::new("xdg-open").arg(&p).spawn();
+                } else {
+                    self.show_toast(if self.is_en() {
+                        "⚠️ File was moved or deleted from disk."
+                    } else {
+                        "⚠️ Tệp này đã bị di chuyển hoặc xóa khỏi ổ cứng."
+                    });
+                    self.push_state_to_shell();
+                }
+            }
             ShellCommand::RevealDownloadedFile { path } => {
                 let p = PathBuf::from(&path);
+                let fallback_dir = self.downloader.active_downloads_folder();
                 #[cfg(target_os = "windows")]
                 {
                     if p.is_file() {
@@ -2245,8 +2372,7 @@ impl BrowserApp {
                             .arg(format!("/select,{}", p.display()))
                             .spawn();
                     } else {
-                        let dir = MediaDownloadManager::downloads_folder();
-                        let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+                        let _ = std::process::Command::new("explorer.exe").arg(fallback_dir).spawn();
                     }
                 }
                 #[cfg(target_os = "macos")]
@@ -2256,15 +2382,28 @@ impl BrowserApp {
                             .args(["-R", &p.to_string_lossy()])
                             .spawn();
                     } else {
-                        let dir = MediaDownloadManager::downloads_folder();
-                        let _ = std::process::Command::new("open").arg(dir).spawn();
+                        let _ = std::process::Command::new("open").arg(fallback_dir).spawn();
                     }
                 }
                 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
                 {
-                    let dir = MediaDownloadManager::downloads_folder();
-                    let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+                    let _ = std::process::Command::new("xdg-open").arg(fallback_dir).spawn();
                 }
+            }
+            ShellCommand::RemoveDownloadHistory { id } => {
+                if self.downloader.remove_history_item(id) {
+                    self.push_state_to_shell();
+                }
+            }
+            ShellCommand::ClearDownloadHistory => {
+                let cleared = self.downloader.clear_completed_history();
+                self.push_state_to_shell();
+                let msg = if self.is_en() {
+                    format!("🧹 Cleared {cleared} item(s) from download history (files on disk kept intact).")
+                } else {
+                    format!("🧹 Đã xóa {cleared} mục khỏi lịch sử tải về (tệp trên ổ cứng vẫn giữ nguyên).")
+                };
+                self.show_toast(&msg);
             }
             ShellCommand::InstallYtDlp => {
                 if self.is_msix_store {
@@ -2458,6 +2597,32 @@ impl BrowserApp {
                         }
                         "bookmark_tab" => {
                             self.toggle_active_tab_bookmark();
+                        }
+                        "next_tab" => {
+                            self.cycle_tab(1);
+                        }
+                        "prev_tab" => {
+                            self.cycle_tab(-1);
+                        }
+                        "tab_index" => {
+                            if let Some(idx) = val.get("index").and_then(|v| v.as_u64()) {
+                                self.switch_tab_one_based(idx as usize);
+                            }
+                        }
+                        "tab_search" => {
+                            self.deck_open = true;
+                            self.deck_tab = "tabs".to_string();
+                            self.relayout();
+                            self.push_state_to_shell();
+                            let _ = self.shell_webview.evaluate_script(
+                                "window.__bananaFocusTabSearch && window.__bananaFocusTabSearch();",
+                            );
+                        }
+                        "open_downloads" => {
+                            self.deck_open = true;
+                            self.deck_tab = "media".to_string();
+                            self.relayout();
+                            self.push_state_to_shell();
                         }
                         _ => {}
                     }
@@ -3073,9 +3238,12 @@ fn run_headless_self_test() -> i32 {
     let _ = std::fs::remove_dir_all(&tmp_si_dir);
     println!("[14/16] Bookmarks Bar, Brave/Chrome/HTML Importer & Single-Instance Default Browser IPC -> verified=true");
     println!("[15/16] Multi-Level Bookmark Folders, Other-Bookmarks Partitioning & Overflow Popup Tree -> verified=true");
-    println!("[16/16] Per-Profile Isolated Bookmarks, 1:1 Brave Multi-Profile Mapping & Legacy Split -> verified=true");
+    println!("[16/17] Per-Profile Isolated Bookmarks, 1:1 Brave Multi-Profile Mapping & Legacy Split -> verified=true");
 
-    println!("=== ALL 16 SELF-TESTS PASSED ===");
+    run_download_history_self_test();
+    println!("[17/17] Persistent Download History (downloads_history.json) & Custom Download Folder -> verified=true");
+
+    println!("=== ALL 17 SELF-TESTS PASSED ===");
     0
 }
 
@@ -3497,11 +3665,18 @@ fn main() {
                             app.push_state_to_shell();
                         }
                     }
+                    let dir_name = app
+                        .downloader
+                        .active_downloads_folder()
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Downloads")
+                        .to_string();
                     let msg = if success {
                         if app.is_en() {
-                            format!("✅ Saved to Downloads: {filename}")
+                            format!("✅ Saved to {dir_name}: {filename}")
                         } else {
-                            format!("✅ Đã lưu vào thư mục Downloads: {filename}")
+                            format!("✅ Đã lưu vào thư mục {dir_name}: {filename}")
                         }
                     } else if app.is_en() {
                         format!("⚠️ Download interrupted: {filename}")
@@ -3509,6 +3684,12 @@ fn main() {
                         format!("⚠️ Tải file bị gián đoạn: {filename}")
                     } ;
                     app.show_toast(&msg);
+                }
+                AppEvent::DownloadFolderPicked(opt_dir) => {
+                    if let Some(chosen) = opt_dir {
+                        let s = chosen.to_string_lossy().into_owned();
+                        app.apply_downloads_folder_setting(&s);
+                    }
                 }
                 AppEvent::CloseWindowRequested | AppEvent::ExitForUpdateRestart => {
                     let _ = std::fs::remove_file(app.data_dir.join(SINGLE_INSTANCE_LOCK_FILE));

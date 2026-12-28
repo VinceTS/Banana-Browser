@@ -3,7 +3,7 @@ use crate::installer::resolve_downloads_dir;
 use crate::updater::verify_macos_macho_executable;
 #[cfg(target_os = "windows")]
 use crate::updater::verify_windows_pe_executable;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 #[cfg(target_os = "windows")]
 use std::ffi::c_void;
@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 use url::Url;
 #[cfg(target_os = "windows")]
 use windows::core::{HSTRING, PCWSTR};
@@ -83,6 +84,8 @@ pub struct DownloadJobSnapshot {
     pub total_mb: f64,
     pub progress_pct: u8,
     pub threads: u8,
+    pub finished_at: u64,
+    pub file_exists: bool,
     pub error: Option<String>,
 }
 
@@ -91,8 +94,34 @@ pub struct MediaDownloaderSnapshot {
     pub active_tab_media: Vec<DetectedMediaItem>,
     pub jobs: Vec<DownloadJobSnapshot>,
     pub active_downloads_count: usize,
+    pub total_history_count: usize,
     pub ytdlp_available: bool,
     pub downloads_dir: String,
+    pub is_custom_downloads_dir: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct PersistedDownloadRecord {
+    id: u64,
+    filename: String,
+    save_path: String,
+    mode_label: String,
+    status: String,
+    size_bytes: u64,
+    #[serde(default)]
+    finished_at: u64,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+const DOWNLOAD_HISTORY_FILE: &str = "downloads_history.json";
+const MAX_DOWNLOAD_HISTORY: usize = 150;
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 struct DownloadJobInternal {
@@ -105,11 +134,52 @@ struct DownloadJobInternal {
     total_bytes: Arc<AtomicU64>,
     progress_override: Option<u8>,
     threads: u8,
+    finished_at: u64,
     error: Option<String>,
+}
+
+fn persist_download_jobs(data_dir: &Path, jobs: &Mutex<Vec<DownloadJobInternal>>) {
+    let records: Vec<PersistedDownloadRecord> = match jobs.lock() {
+        Ok(list) => {
+            let start = list.len().saturating_sub(MAX_DOWNLOAD_HISTORY);
+            list[start..]
+                .iter()
+                .filter(|j| j.status != "downloading")
+                .map(|j| {
+                    let dl = j.downloaded_bytes.load(Ordering::Relaxed);
+                    let tot = j.total_bytes.load(Ordering::Relaxed);
+                    PersistedDownloadRecord {
+                        id: j.id,
+                        filename: j.filename.clone(),
+                        save_path: j.save_path.to_string_lossy().into_owned(),
+                        mode_label: j.mode_label.clone(),
+                        status: j.status.clone(),
+                        size_bytes: dl.max(tot),
+                        finished_at: j.finished_at,
+                        error: j.error.clone(),
+                    }
+                })
+                .collect()
+        }
+        Err(_) => return,
+    };
+
+    let _ = fs::create_dir_all(data_dir);
+    let hist_path = data_dir.join(DOWNLOAD_HISTORY_FILE);
+    let tmp_path = data_dir.join("downloads_history.tmp");
+    if let Ok(json) = serde_json::to_string_pretty(&records) {
+        if fs::write(&tmp_path, &json).is_ok() {
+            let _ = fs::remove_file(&hist_path);
+            let _ = fs::rename(&tmp_path, &hist_path);
+        } else {
+            let _ = fs::write(&hist_path, json);
+        }
+    }
 }
 
 pub struct MediaDownloadManager {
     data_dir: PathBuf,
+    custom_downloads_dir: Mutex<Option<PathBuf>>,
     next_media_id: AtomicU64,
     next_job_id: AtomicU64,
     /// Map `tab_id -> Vec<DetectedMediaItem>` (capped at 15 per tab, < 30 KB RAM)
@@ -119,17 +189,142 @@ pub struct MediaDownloadManager {
 
 impl MediaDownloadManager {
     pub fn new(data_dir: PathBuf) -> Arc<Self> {
+        Self::new_with_custom_dir(data_dir, "")
+    }
+
+    pub fn new_with_custom_dir(data_dir: PathBuf, initial_custom_dir: &str) -> Arc<Self> {
+        let mut loaded_jobs = Vec::new();
+        let mut max_id = 0u64;
+        let hist_path = data_dir.join(DOWNLOAD_HISTORY_FILE);
+        if let Ok(raw) = fs::read_to_string(&hist_path) {
+            if let Ok(records) = serde_json::from_str::<Vec<PersistedDownloadRecord>>(&raw) {
+                let start = records.len().saturating_sub(MAX_DOWNLOAD_HISTORY);
+                for rec in records.into_iter().skip(start) {
+                    if rec.id > max_id {
+                        max_id = rec.id;
+                    }
+                    let status = if rec.status == "downloading" {
+                        "error".to_string()
+                    } else {
+                        rec.status
+                    };
+                    let pct = if status == "completed" { Some(100) } else { Some(0) };
+                    loaded_jobs.push(DownloadJobInternal {
+                        id: rec.id,
+                        filename: rec.filename,
+                        save_path: PathBuf::from(rec.save_path),
+                        mode_label: rec.mode_label,
+                        status,
+                        downloaded_bytes: Arc::new(AtomicU64::new(rec.size_bytes)),
+                        total_bytes: Arc::new(AtomicU64::new(rec.size_bytes)),
+                        progress_override: pct,
+                        threads: 1,
+                        finished_at: rec.finished_at,
+                        error: rec.error,
+                    });
+                }
+            }
+        }
+
+        let init_custom = normalize_custom_download_path(initial_custom_dir)
+            .filter(|p| fs::create_dir_all(p).is_ok() && p.is_dir());
+
         Arc::new(Self {
             data_dir,
+            custom_downloads_dir: Mutex::new(init_custom),
             next_media_id: AtomicU64::new(1),
-            next_job_id: AtomicU64::new(1),
+            next_job_id: AtomicU64::new(max_id + 1),
             detected_by_tab: Mutex::new(HashMap::new()),
-            jobs: Arc::new(Mutex::new(Vec::new())),
+            jobs: Arc::new(Mutex::new(loaded_jobs)),
         })
     }
 
     pub fn downloads_folder() -> PathBuf {
         resolve_downloads_dir()
+    }
+
+    pub fn active_downloads_folder(&self) -> PathBuf {
+        if let Ok(guard) = self.custom_downloads_dir.lock() {
+            if let Some(ref custom) = *guard {
+                if custom.is_dir() || fs::create_dir_all(custom).is_ok() {
+                    return custom.clone();
+                }
+            }
+        }
+        resolve_downloads_dir()
+    }
+
+    pub fn is_using_custom_downloads_folder(&self) -> bool {
+        self.custom_downloads_dir
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false)
+    }
+
+    /// Configures or resets (`""`) the default download folder at runtime.
+    pub fn set_custom_downloads_dir(&self, raw_path: &str) -> Result<Option<PathBuf>, String> {
+        let trimmed = raw_path.trim().trim_matches('"');
+        if trimmed.is_empty() {
+            if let Ok(mut guard) = self.custom_downloads_dir.lock() {
+                *guard = None;
+            }
+            return Ok(None);
+        }
+        let Some(candidate) = normalize_custom_download_path(trimmed) else {
+            return Err("Invalid download directory path.".to_string());
+        };
+        if let Err(e) = fs::create_dir_all(&candidate) {
+            return Err(format!(
+                "Cannot create or write to folder '{}': {e}",
+                candidate.display()
+            ));
+        }
+        if !candidate.is_dir() {
+            return Err(format!("Path '{}' is not a directory.", candidate.display()));
+        }
+        // Verify write permission with a zero-byte probe file
+        let probe = candidate.join(".banana_write_probe.tmp");
+        match File::create(&probe) {
+            Ok(_) => {
+                let _ = fs::remove_file(&probe);
+            }
+            Err(e) => {
+                return Err(format!(
+                    "No write permission in folder '{}': {e}",
+                    candidate.display()
+                ));
+            }
+        }
+        if let Ok(mut guard) = self.custom_downloads_dir.lock() {
+            *guard = Some(candidate.clone());
+        }
+        Ok(Some(candidate))
+    }
+
+    pub fn remove_history_item(&self, job_id: u64) -> bool {
+        let mut removed = false;
+        if let Ok(mut list) = self.jobs.lock() {
+            let before = list.len();
+            list.retain(|j| !(j.id == job_id && j.status != "downloading"));
+            removed = list.len() < before;
+        }
+        if removed {
+            persist_download_jobs(&self.data_dir, &self.jobs);
+        }
+        removed
+    }
+
+    pub fn clear_completed_history(&self) -> usize {
+        let mut cleared = 0usize;
+        if let Ok(mut list) = self.jobs.lock() {
+            let before = list.len();
+            list.retain(|j| j.status == "downloading");
+            cleared = before.saturating_sub(list.len());
+        }
+        if cleared > 0 {
+            persist_download_jobs(&self.data_dir, &self.jobs);
+        }
+        cleared
     }
 
     pub fn tools_ytdlp_path(&self) -> PathBuf {
@@ -265,7 +460,7 @@ impl MediaDownloadManager {
         true
     }
 
-    /// Records a completed browser-session native download (e.g. authenticated TikTok Blob save) into the Download Queue.
+    /// Records a completed browser-session native download (e.g. authenticated TikTok Blob save) into the Download Queue & persistent history.
     pub fn record_completed_browser_download(&self, save_path: PathBuf, filename: String) {
         let size_bytes = fs::metadata(&save_path).map(|m| m.len()).unwrap_or(0);
         let job_id = self.next_job_id.fetch_add(1, Ordering::Relaxed);
@@ -274,15 +469,17 @@ impl MediaDownloadManager {
                 id: job_id,
                 filename,
                 save_path,
-                mode_label: "Session Direct".to_string(),
+                mode_label: "Browser Direct".to_string(),
                 status: "completed".to_string(),
                 downloaded_bytes: Arc::new(AtomicU64::new(size_bytes)),
                 total_bytes: Arc::new(AtomicU64::new(size_bytes)),
                 progress_override: Some(100),
                 threads: 1,
+                finished_at: now_unix_secs(),
                 error: None,
             });
         }
+        persist_download_jobs(&self.data_dir, &self.jobs);
     }
 
     pub fn snapshot(&self, active_tab_id: u64) -> MediaDownloaderSnapshot {
@@ -296,17 +493,21 @@ impl MediaDownloadManager {
         active_tab_media.reverse();
 
         let mut active_downloads_count = 0usize;
+        let mut total_history_count = 0usize;
         let jobs_snap: Vec<DownloadJobSnapshot> = self
             .jobs
             .lock()
             .map(|list| {
+                total_history_count = list.len();
+                for item in list.iter() {
+                    if item.status == "downloading" {
+                        active_downloads_count += 1;
+                    }
+                }
                 list.iter()
                     .rev()
-                    .take(20)
+                    .take(80)
                     .map(|j| {
-                        if j.status == "downloading" {
-                            active_downloads_count += 1;
-                        }
                         let dl = j.downloaded_bytes.load(Ordering::Relaxed);
                         let tot = j.total_bytes.load(Ordering::Relaxed);
                         let pct = if let Some(ov) = j.progress_override {
@@ -320,6 +521,7 @@ impl MediaDownloadManager {
                         } else {
                             0
                         };
+                        let file_exists = j.status == "downloading" || j.save_path.exists();
                         DownloadJobSnapshot {
                             id: j.id,
                             filename: j.filename.clone(),
@@ -330,6 +532,8 @@ impl MediaDownloadManager {
                             total_mb: round2(tot as f64 / (1024.0 * 1024.0)),
                             progress_pct: pct,
                             threads: j.threads,
+                            finished_at: j.finished_at,
+                            file_exists,
                             error: j.error.clone(),
                         }
                     })
@@ -341,8 +545,10 @@ impl MediaDownloadManager {
             active_tab_media,
             jobs: jobs_snap,
             active_downloads_count,
+            total_history_count,
             ytdlp_available: self.locate_ytdlp().is_some(),
-            downloads_dir: Self::downloads_folder().to_string_lossy().into_owned(),
+            downloads_dir: self.active_downloads_folder().to_string_lossy().into_owned(),
+            is_custom_downloads_dir: self.is_using_custom_downloads_folder(),
         }
     }
 
@@ -365,7 +571,7 @@ impl MediaDownloadManager {
             default_ext,
         );
 
-        let dl_dir = Self::downloads_folder();
+        let dl_dir = self.active_downloads_folder();
         let _ = fs::create_dir_all(&dl_dir);
         let save_path = unique_destination_path(&dl_dir, &filename);
         let final_name = save_path
@@ -393,12 +599,14 @@ impl MediaDownloadManager {
                 total_bytes: tot_counter.clone(),
                 progress_override: None,
                 threads: 1,
+                finished_at: now_unix_secs(),
                 error: None,
             });
         }
         on_notify();
 
         let jobs_ref = self.jobs.clone();
+        let data_dir_ref = self.data_dir.clone();
         std::thread::spawn(move || {
             let outcome = if is_hls {
                 download_open_hls_playlist(&raw_url, &save_path, &dl_counter, &jobs_ref, job_id)
@@ -415,6 +623,7 @@ impl MediaDownloadManager {
 
             if let Ok(mut list) = jobs_ref.lock() {
                 if let Some(j) = list.iter_mut().find(|x| x.id == job_id) {
+                    j.finished_at = now_unix_secs();
                     match outcome {
                         Ok(()) => {
                             let final_len = fs::metadata(&j.save_path).map(|m| m.len()).unwrap_or(0);
@@ -432,6 +641,7 @@ impl MediaDownloadManager {
                     }
                 }
             }
+            persist_download_jobs(&data_dir_ref, &jobs_ref);
             on_notify();
         });
 
@@ -525,7 +735,7 @@ impl MediaDownloadManager {
             .ok_or_else(|| "External yt-dlp.exe is not installed yet.".to_string())?;
 
         let clean_page_url = normalize_social_video_url(&page_url);
-        let dl_dir = Self::downloads_folder();
+        let dl_dir = self.active_downloads_folder();
         let _ = fs::create_dir_all(&dl_dir);
 
         let job_id = self.next_job_id.fetch_add(1, Ordering::Relaxed);
@@ -550,12 +760,14 @@ impl MediaDownloadManager {
                 total_bytes: Arc::new(AtomicU64::new(0)),
                 progress_override: Some(2),
                 threads: 4,
+                finished_at: now_unix_secs(),
                 error: None,
             });
         }
         on_notify();
 
         let jobs_ref = self.jobs.clone();
+        let data_dir_ref = self.data_dir.clone();
         std::thread::spawn(move || {
             let out_template = dl_dir.join("%(title).90s.%(ext)s");
             let out_str = out_template.to_string_lossy().into_owned();
@@ -733,6 +945,7 @@ impl MediaDownloadManager {
 
             if let Ok(mut list) = jobs_ref.lock() {
                 if let Some(j) = list.iter_mut().find(|x| x.id == job_id) {
+                    j.finished_at = now_unix_secs();
                     match result {
                         Ok(()) => {
                             if j.save_path.is_file() {
@@ -750,6 +963,7 @@ impl MediaDownloadManager {
                     }
                 }
             }
+            persist_download_jobs(&data_dir_ref, &jobs_ref);
             on_notify();
         });
 
@@ -1574,7 +1788,7 @@ pub fn build_safe_output_filename(title_hint: Option<&str>, raw_url: &str, defau
     }
 }
 
-fn unique_destination_path(dir: &Path, filename: &str) -> PathBuf {
+pub fn unique_destination_path(dir: &Path, filename: &str) -> PathBuf {
     let candidate = dir.join(filename);
     if !candidate.exists() {
         return candidate;
@@ -1599,6 +1813,177 @@ fn unique_destination_path(dir: &Path, filename: &str) -> PathBuf {
         }
     }
     candidate
+}
+
+fn normalize_custom_download_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)?;
+        return Some(home.join(rest));
+    }
+    if trimmed == "~" {
+        return std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from);
+    }
+    Some(PathBuf::from(trimmed))
+}
+
+/// Opens the native OS Folder Picker dialog on a background thread (`0 KB` third-party crate bloat):
+/// - Windows 10/11: Modern Win32 COM `IFileOpenDialog` (`FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM`)
+/// - macOS: Native Finder `choose folder` dialog via `/usr/bin/osascript`
+pub fn pick_download_folder_dialog(initial_dir: &Path, is_en: bool) -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+            COINIT_APARTMENTTHREADED,
+        };
+        use windows::Win32::UI::Shell::{
+            FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
+            FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+        };
+
+        unsafe {
+            let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let should_uninit = hr.is_ok();
+            let result = (|| -> Option<PathBuf> {
+                let dlg: IFileOpenDialog =
+                    CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+                let opts = dlg.GetOptions().ok()?;
+                dlg.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
+                    .ok()?;
+                let title = if is_en {
+                    "Select Default Download Folder — Banana Browser"
+                } else {
+                    "Chọn thư mục lưu file tải về mặc định — Banana Browser"
+                };
+                let _ = dlg.SetTitle(&HSTRING::from(title));
+                if initial_dir.is_dir() {
+                    let init_h = HSTRING::from(initial_dir.to_string_lossy().as_ref());
+                    if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&init_h, None)
+                    {
+                        let _ = dlg.SetFolder(&item);
+                    }
+                }
+                dlg.Show(HWND::default()).ok()?;
+                let item = dlg.GetResult().ok()?;
+                let pw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+                if pw.is_null() {
+                    return None;
+                }
+                let len = (0..32768usize).take_while(|&i| *pw.0.add(i) != 0).count();
+                let slice = std::slice::from_raw_parts(pw.0, len);
+                let chosen = String::from_utf16_lossy(slice);
+                CoTaskMemFree(Some(pw.0 as *const c_void));
+                if chosen.trim().is_empty() {
+                    None
+                } else {
+                    Some(PathBuf::from(chosen))
+                }
+            })();
+            if should_uninit {
+                CoUninitialize();
+            }
+            result
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let prompt = if is_en {
+            "Select Default Download Folder — Banana Browser"
+        } else {
+            "Chọn thư mục lưu file tải về mặc định — Banana Browser"
+        };
+        let escaped_dir = initial_dir
+            .to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        let script = if initial_dir.is_dir() {
+            format!(
+                r#"POSIX path of (choose folder with prompt "{prompt}" default location (POSIX file "{escaped_dir}"))"#
+            )
+        } else {
+            format!(r#"POSIX path of (choose folder with prompt "{prompt}")"#)
+        };
+        Command::new("/usr/bin/osascript")
+            .args(["-e", &script])
+            .stdin(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| {
+                let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                if s.is_empty() {
+                    None
+                } else {
+                    Some(PathBuf::from(s))
+                }
+            })
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = (initial_dir, is_en);
+        None
+    }
+}
+
+/// Deterministic self-test for Persistent Download History (`downloads_history.json`) and
+/// Runtime Custom Default Download Folder configuration.
+pub fn run_download_history_self_test() {
+    let base = std::env::temp_dir().join("BananaBrowser_DownloadHistory_SelfTest");
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    let custom_dl = base.join("CustomDownloads");
+
+    let mgr = MediaDownloadManager::new_with_custom_dir(data_dir.clone(), "");
+    assert!(!mgr.is_using_custom_downloads_folder());
+
+    // 1. Switch to custom download directory and verify write-probe + active folder resolution
+    let applied = mgr
+        .set_custom_downloads_dir(&custom_dl.to_string_lossy())
+        .expect("Custom download folder should be created and accepted");
+    assert_eq!(applied.as_deref(), Some(custom_dl.as_path()));
+    assert!(mgr.is_using_custom_downloads_folder());
+    assert_eq!(mgr.active_downloads_folder(), custom_dl);
+
+    // 2. Record two completed downloads and verify disk persistence across manager restart
+    let sample_file = custom_dl.join("Banana_Demo_1080p.mp4");
+    fs::write(&sample_file, vec![0x42u8; 4096]).expect("Sample file write");
+    mgr.record_completed_browser_download(sample_file.clone(), "Banana_Demo_1080p.mp4".to_string());
+    let missing_file = custom_dl.join("Deleted_Archive.zip");
+    mgr.record_completed_browser_download(missing_file, "Deleted_Archive.zip".to_string());
+    drop(mgr);
+
+    let reloaded = MediaDownloadManager::new_with_custom_dir(
+        data_dir,
+        &custom_dl.to_string_lossy(),
+    );
+    let snap = reloaded.snapshot(1);
+    assert_eq!(snap.total_history_count, 2);
+    assert!(snap.is_custom_downloads_dir);
+    assert_eq!(snap.jobs[0].filename, "Deleted_Archive.zip");
+    assert!(!snap.jobs[0].file_exists);
+    assert_eq!(snap.jobs[1].filename, "Banana_Demo_1080p.mp4");
+    assert!(snap.jobs[1].file_exists);
+
+    // 3. Single item removal + full clear + reset to OS default Downloads
+    assert!(reloaded.remove_history_item(snap.jobs[0].id));
+    assert_eq!(reloaded.snapshot(1).total_history_count, 1);
+    assert_eq!(reloaded.clear_completed_history(), 1);
+    assert_eq!(reloaded.snapshot(1).total_history_count, 0);
+    assert_eq!(reloaded.set_custom_downloads_dir(""), Ok(None));
+    assert!(!reloaded.is_using_custom_downloads_folder());
+
+    let _ = fs::remove_dir_all(&base);
 }
 
 fn short_url_host(raw_url: &str) -> String {

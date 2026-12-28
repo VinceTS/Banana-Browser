@@ -1,6 +1,6 @@
 [package]
 name = "banana-browser"
-version = "0.9.2"
+version = "0.9.3"
 edition = "2021"
 description = "Banana Browser - Ultra-lightweight Rust Multi-Container, Adblock & 4-Thread Media Downloader Browser (Windows & macOS)"
 authors = ["Duong Birken"]

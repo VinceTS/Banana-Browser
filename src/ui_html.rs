@@ -90,7 +90,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
   /* macOS Native Traffic Lights Left Inset */
   body.is-macos .tab-row { padding-left: 78px; }
-  body.is-macos .tabs-strip { max-width: calc(100vw - 165px); }
+  body.is-macos .tabs-strip { max-width: calc(100vw - 208px); }
 
   /* ================= ROW 1: FRAMELESS CHROME TAB STRIP (38px) ================= */
   .tab-row {
@@ -106,7 +106,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   .tab-search-btn {
     width: 28px;
     height: 28px;
-    margin: 0 4px 5px 2px;
+    margin: 0 3px 5px 2px;
     border-radius: 8px;
     border: none;
     background: rgba(255, 255, 255, 0.05);
@@ -116,16 +116,55 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     justify-content: center;
     cursor: pointer;
     flex-shrink: 0;
+    position: relative;
     transition: background 0.12s ease, color 0.12s ease;
   }
-  .tab-search-btn:hover {
+  .tab-search-btn:hover,
+  .tab-search-btn.active {
     background: var(--chrome-hover-strong);
     color: #FFFFFF;
+  }
+  .tab-search-btn.has-overflow::after {
+    content: '';
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--banana);
+  }
+
+  .tab-scroll-arrow {
+    width: 21px;
+    height: 28px;
+    margin: 0 1px 4px 1px;
+    border-radius: 6px;
+    border: none;
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--icon-fg);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    padding: 0;
+    transition: background 0.12s ease, color 0.12s ease, opacity 0.12s ease;
+  }
+  .tab-scroll-arrow.visible { display: inline-flex; }
+  .tab-scroll-arrow:hover:not(:disabled) {
+    background: var(--chrome-hover-strong);
+    color: #FFFFFF;
+  }
+  .tab-scroll-arrow:disabled {
+    opacity: 0.28;
+    cursor: default;
   }
 
   .tabs-strip {
     flex: 0 1 auto;
-    max-width: calc(100vw - 230px);
+    min-width: 0;
+    max-width: calc(100vw - 266px);
     height: 34px;
     display: flex;
     align-items: flex-end;
@@ -140,17 +179,71 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     position: relative;
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
     height: 32px;
-    min-width: 138px;
-    max-width: 224px;
-    padding: 0 8px 0 11px;
+    flex: 0 1 210px;
+    width: 210px;
+    min-width: 76px;
+    max-width: 218px;
+    padding: 0 7px 0 10px;
     border-radius: 10px 10px 0 0;
     background: transparent;
     color: var(--text-muted);
     cursor: pointer;
-    flex-shrink: 0;
     transition: color 0.12s ease;
+  }
+  .tab-item.active {
+    min-width: 120px;
+  }
+  .tab-item.tab-compact {
+    gap: 5px;
+    padding: 0 6px 0 8px;
+  }
+  .tab-item.tab-compact:not(.active):not(:hover) .tab-close {
+    display: none;
+  }
+  .tab-item.tab-compact:not(.active) .tab-sleep-pill {
+    display: none;
+  }
+
+  /* Open Tabs Search Popover Rows */
+  .open-tab-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 9px;
+    border-radius: 9px;
+    background: #1E2026;
+    border: 1px solid #2D3039;
+    cursor: pointer;
+    transition: background 0.12s ease, border-color 0.12s ease;
+  }
+  .open-tab-row:hover {
+    background: #262932;
+    border-color: #3E4350;
+  }
+  .open-tab-row.is-current {
+    background: rgba(138, 180, 248, 0.11);
+    border-color: rgba(138, 180, 248, 0.48);
+  }
+  .dl-loc-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .dl-path-chip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    background: #16181D;
+    border: 1px solid #2E313A;
+    border-radius: 8px;
+    padding: 5px 8px;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--text-muted);
   }
   .tab-item::after {
     content: '';
@@ -1383,13 +1476,25 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
   <!-- ================= ROW 1: FRAMELESS CHROME TAB STRIP ================= -->
   <div class="tab-row">
-    <button class="tab-search-btn" onclick="sendCmd({type:'toggle_deck', tab:'containers'})" title="Tabs & Isolated Profiles">
+    <button class="tab-search-btn" id="tab-search-btn" onclick="sendCmd({type:'toggle_deck', tab:'tabs'})" title="Search & Switch All Open Tabs (Ctrl+Shift+A)">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <polyline points="6 9 12 15 18 9"></polyline>
       </svg>
     </button>
 
+    <button class="tab-scroll-arrow" id="tab-scroll-left" type="button" onclick="scrollTabStripBy(-220)" title="Scroll Tabs Left">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="15 18 9 12 15 6"></polyline>
+      </svg>
+    </button>
+
     <div class="tabs-strip" id="tabs-strip"></div>
+
+    <button class="tab-scroll-arrow" id="tab-scroll-right" type="button" onclick="scrollTabStripBy(220)" title="Scroll Tabs Right">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="9 18 15 12 9 6"></polyline>
+      </svg>
+    </button>
 
     <button class="new-tab-btn" id="btn-new-tab" onclick="sendCmd({type:'new_tab'})" title="New Tab (Ctrl+T)">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
@@ -1596,6 +1701,14 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
           <div class="cmenu-sep"></div>
 
+          <button class="cmenu-item" onclick="openSubPane('tabs')">
+            <span class="cmenu-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><circle cx="15.5" cy="14.5" r="2.2"/><line x1="17.2" y1="16.2" x2="19" y2="18"/></svg>
+              <span data-i18n="deck_tabs">Search Open Tabs</span>
+            </span>
+            <span class="cmenu-badge" id="menu-badge-tabs">1</span>
+          </button>
+
           <button class="cmenu-item" onclick="openSubPane('containers')">
             <span class="cmenu-left">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
@@ -1699,6 +1812,23 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         </div>
       </div>
 
+      <!-- PANE 0B: CHROME TAB SEARCH & ALL OPEN TABS SWITCHER (Ctrl+Shift+A) -->
+      <div id="pane-tabs" style="display:none">
+        <div class="deck-stack">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+            <span style="font-size:11.5px;color:var(--text-muted)" id="open-tabs-summary-lbl">1 Open Tab</span>
+            <div style="display:flex;gap:5px">
+              <button class="pill-btn" style="height:24px;padding:0 9px;font-size:11px" onclick="sendCmd({type:'hibernate_background_tabs'})">
+                <span data-i18n="btn_hib_bg">Sleep BG Tabs</span>
+              </button>
+              <button class="pill-btn cta-gold" style="height:24px;padding:0 10px;font-size:11px" onclick="sendCmd({type:'new_tab'}); sendCmd({type:'close_deck'})">+ Tab</button>
+            </div>
+          </div>
+          <input id="open-tabs-search" type="text" class="editor-field" style="height:30px;font-size:12px" placeholder="Search open tabs by title, URL, or profile..." oninput="renderOpenTabsList()" />
+          <div id="open-tabs-list" style="display:flex;flex-direction:column;gap:6px;max-height:calc(100vh - 210px);overflow-y:auto;padding-right:2px"></div>
+        </div>
+      </div>
+
       <!-- PANE 1: MULTI-ACCOUNT CONTAINERS & PER-PROFILE PROXY -->
       <div id="pane-containers" style="display:none">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;gap:8px">
@@ -1730,7 +1860,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         <div class="container-cards" id="container-cards-grid"></div>
       </div>
 
-      <!-- PANE 2: DOWNLOADS & MEDIA GRABBER -->
+      <!-- PANE 2: DOWNLOADS, PERSISTENT HISTORY & CUSTOM DEFAULT FOLDER -->
       <div id="pane-media" style="display:none">
         <div class="deck-stack">
           <div class="deck-card">
@@ -1738,19 +1868,48 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
               <span style="font-weight:600;font-size:12px" data-i18n="media_detected_hdr">Detected Video / Audio</span>
               <div style="display:flex;gap:5px" id="ytdlp-controls"></div>
             </div>
-            <div class="log-list" id="detected-media-list" style="max-height:110px;margin-bottom:8px"></div>
+            <div class="log-list" id="detected-media-list" style="max-height:100px;margin-bottom:8px"></div>
             <div style="display:flex;gap:6px">
               <input id="direct-dl-input" type="text" class="editor-field" style="flex:1;height:28px;border-radius:999px;padding:0 11px;font-size:11.5px" placeholder="Paste direct MP4 / MP3 / ZIP URL..." />
               <button class="pill-btn cta-gold" style="height:28px;padding:0 11px;font-size:11.5px" onclick="submitDirectTurboDownload()">4x</button>
             </div>
           </div>
 
+          <!-- Default Download Folder Configurator -->
           <div class="deck-card">
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:7px">
-              <span style="font-weight:600;font-size:12px" data-i18n="dl_queue_hdr">Download Queue (4-Thread)</span>
-              <button class="pill-btn" style="height:24px;padding:0 9px;font-size:11px" onclick="sendCmd({type:'open_downloads_folder'})"><span data-i18n="btn_open_dl">Folder</span></button>
+            <div class="dl-loc-bar">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+                <div style="display:flex;align-items:center;gap:6px">
+                  <span style="font-weight:600;font-size:12px" data-i18n="dl_folder_hdr">Download Location</span>
+                  <span id="dl-custom-badge" style="display:none;font-size:9.5px;font-weight:700;color:var(--banana);background:var(--banana-soft);padding:1px 6px;border-radius:999px">Custom</span>
+                </div>
+                <div style="display:flex;gap:4px">
+                  <button class="pill-btn cta-gold" style="height:23px;padding:0 9px;font-size:10.5px" onclick="sendCmd({type:'pick_downloads_folder'})"><span data-i18n="btn_browse_dl">Browse...</span></button>
+                  <button class="pill-btn" style="height:23px;padding:0 8px;font-size:10.5px" onclick="toggleEditDownloadPath()" id="btn-edit-dl-path">✎</button>
+                  <button class="pill-btn" style="height:23px;padding:0 8px;font-size:10.5px;display:none" id="btn-reset-dl-dir" onclick="sendCmd({type:'set_downloads_folder', path:''})"><span data-i18n="btn_reset_dl">Default</span></button>
+                </div>
+              </div>
+              <div class="dl-path-chip" title="Click Folder to open in Explorer / Finder">
+                <span id="dl-current-dir-lbl" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">Downloads</span>
+                <button class="pill-btn" style="height:20px;padding:0 7px;font-size:10px;flex-shrink:0" onclick="sendCmd({type:'open_downloads_folder'})"><span data-i18n="btn_open_dl">Folder</span></button>
+              </div>
+              <div id="dl-manual-path-row" style="display:none;gap:5px">
+                <input id="dl-manual-path-input" type="text" class="editor-field" style="flex:1;height:26px;font-size:11px;font-family:var(--mono)" placeholder="C:\Downloads or ~/Downloads/Videos" />
+                <button class="pill-btn active-green" style="height:26px;padding:0 10px;font-size:11px" onclick="saveManualDownloadPath()">Save</button>
+              </div>
             </div>
-            <div class="log-list" id="download-jobs-list" style="max-height:165px"></div>
+          </div>
+
+          <!-- Persistent Download Queue & History -->
+          <div class="deck-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:7px;gap:6px">
+              <span style="font-weight:600;font-size:12px" id="dl-history-hdr" data-i18n="dl_queue_hdr">Download History</span>
+              <div style="display:flex;gap:5px">
+                <button class="pill-btn" style="height:22px;padding:0 8px;font-size:10.5px;display:none" id="btn-clear-dl-history" onclick="sendCmd({type:'clear_download_history'})"><span data-i18n="btn_clear_dl">Clear</span></button>
+              </div>
+            </div>
+            <input id="dl-history-filter" type="text" class="editor-field" style="display:none;height:26px;font-size:11px;margin-bottom:7px" placeholder="Filter download history..." oninput="renderDownloadHistoryRows()" />
+            <div class="log-list" id="download-jobs-list" style="max-height:215px;font-family:var(--sans)"></div>
           </div>
         </div>
       </div>
@@ -2100,9 +2259,10 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       menu_translate: 'Translate Page (EN ↔ VI)',
       menu_home: 'Speed Dial Home',
       menu_lang: 'UI Language',
+      deck_tabs: 'Open Tabs Search',
       deck_containers: 'Profiles & Proxy',
       deck_bookmarks: 'Bookmarks & Import',
-      deck_media: 'Downloads & Media',
+      deck_media: 'Downloads & History',
       deck_ram: 'Memory Saver',
       deck_shield: 'Privacy Shield & DNS',
       deck_digest: 'Instant Page Digest',
@@ -2144,7 +2304,11 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       btn_view_gh: 'GitHub',
       btn_pin_desktop: 'Desktop Icon',
       media_detected_hdr: 'Detected Video / Audio',
-      dl_queue_hdr: 'Download Queue (4-Thread)',
+      dl_folder_hdr: 'Download Location',
+      btn_browse_dl: 'Browse...',
+      btn_reset_dl: 'Default',
+      dl_queue_hdr: 'Download History',
+      btn_clear_dl: 'Clear History',
       btn_open_dl: 'Folder',
       sleep_desc: "100% of this tab's V8/Blink memory has been returned to Windows while keeping your Container login session intact.",
       sleep_wake: 'Wake Tab',
@@ -2160,9 +2324,10 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       menu_translate: 'Dịch song ngữ trang (EN ↔ VI)',
       menu_home: 'Trang chủ Speed Dial',
       menu_lang: 'Ngôn ngữ giao diện',
+      deck_tabs: 'Tất Cả Tab Đang Mở',
       deck_containers: 'Hồ Sơ & Proxy',
       deck_bookmarks: 'Dấu Trang & Nhập Brave',
-      deck_media: 'Tải Video & File',
+      deck_media: 'Tải Về & Lịch Sử',
       deck_ram: 'Tiết Kiệm Bộ Nhớ',
       deck_shield: 'Khiên Bảo Mật & DNS',
       deck_digest: 'Tóm Tắt Ý Chính Trang',
@@ -2204,7 +2369,11 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       btn_view_gh: 'GitHub',
       btn_pin_desktop: 'Tạo Icon Desktop',
       media_detected_hdr: 'Video / Nhạc Phát Hiện',
-      dl_queue_hdr: 'Tiến Trình Tải (4 Luồng)',
+      dl_folder_hdr: 'Thư Mục Lưu Mặc Định',
+      btn_browse_dl: 'Chọn...',
+      btn_reset_dl: 'Mặc định',
+      dl_queue_hdr: 'Lịch Sử Tải Về',
+      btn_clear_dl: 'Xóa lịch sử',
       btn_open_dl: 'Thư mục',
       sleep_desc: 'Toàn bộ bộ nhớ V8/Blink của tab này đã được trả lại 100% cho Windows nhưng phiên đăng nhập Hồ sơ vẫn giữ nguyên.',
       sleep_wake: 'Đánh Thức Tab',
@@ -2216,6 +2385,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   function getPaneTitle(tab) {
     const dict = I18N[currentLang] || I18N.en;
     switch (tab) {
+      case 'tabs': return dict.deck_tabs;
       case 'containers': return dict.deck_containers;
       case 'bookmarks': return dict.deck_bookmarks;
       case 'media': return dict.deck_media;
@@ -2302,21 +2472,34 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     if (e.key === 'Escape' && lastState && lastState.deck_open) {
       e.preventDefault();
       sendCmd({ type: 'close_deck' });
+    } else if (e.ctrlKey && e.key === 'Tab') {
+      e.preventDefault();
+      sendCmd({ type: e.shiftKey ? 'switch_prev_tab' : 'switch_next_tab' });
+    } else if (primaryMod && e.shiftKey && !e.altKey && (e.code === 'KeyA' || e.key === 'a' || e.key === 'A')) {
+      e.preventDefault();
+      sendCmd({ type: 'toggle_deck', tab: 'tabs' });
+    } else if ((isMacPlatform ? (e.metaKey && e.shiftKey) : (e.ctrlKey && !e.shiftKey)) && !e.altKey && (e.code === 'KeyJ' || e.key === 'j' || e.key === 'J')) {
+      e.preventDefault();
+      sendCmd({ type: 'toggle_deck', tab: 'media' });
+    } else if (primaryMod && !e.shiftKey && !e.altKey && /^Digit[1-9]$/.test(e.code || '')) {
+      e.preventDefault();
+      const idx = Number((e.code || 'Digit1').slice(5));
+      sendCmd({ type: 'switch_tab_index', index: idx });
     } else if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyA' || e.key === 'a' || e.key === 'A')) {
       e.preventDefault();
       sendCmd({ type: 'trigger_translate' });
-    } else if (primaryMod && (e.code === 'KeyT' || e.key === 't' || e.key === 'T')) {
+    } else if (primaryMod && !e.shiftKey && (e.code === 'KeyT' || e.key === 't' || e.key === 'T')) {
       e.preventDefault();
       sendCmd({ type: 'new_tab' });
-    } else if (primaryMod && (e.code === 'KeyW' || e.key === 'w' || e.key === 'W')) {
+    } else if (primaryMod && !e.shiftKey && (e.code === 'KeyW' || e.key === 'w' || e.key === 'W')) {
       e.preventDefault();
       if (lastState) sendCmd({ type: 'close_tab', id: lastState.active_tab_id });
-    } else if (primaryMod && (e.code === 'KeyL' || e.key === 'l' || e.key === 'L')) {
+    } else if (primaryMod && !e.shiftKey && (e.code === 'KeyL' || e.key === 'l' || e.key === 'L')) {
       e.preventDefault();
       const inp = document.getElementById('url-input');
       inp.focus();
       inp.select();
-    } else if (primaryMod && (e.code === 'KeyD' || e.key === 'd' || e.key === 'D')) {
+    } else if (primaryMod && !e.shiftKey && (e.code === 'KeyD' || e.key === 'd' || e.key === 'D')) {
       e.preventDefault();
       sendCmd({ type: 'toggle_bookmark_current' });
     }
@@ -2418,7 +2601,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   });
 
   function switchDeckTab(tab) {
-    const valid = ['menu', 'containers', 'bookmarks', 'media', 'ram', 'shield', 'digest', 'updates'];
+    const valid = ['menu', 'tabs', 'containers', 'bookmarks', 'media', 'ram', 'shield', 'digest', 'updates'];
     const target = valid.includes(tab) ? tab : 'menu';
     if (target === 'menu') fromMenu = false;
     currentDeckTab = target;
@@ -2431,6 +2614,444 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     document.getElementById('popover-title').textContent = getPaneTitle(target);
     const backBtn = document.getElementById('popover-back-btn');
     if (backBtn) backBtn.style.display = (target !== 'menu' && fromMenu) ? 'inline-flex' : 'none';
+  }
+
+  // ================= TAB STRIP WHEEL SCROLL, OVERFLOW ARROWS & TAB SEARCH =================
+  let prevRenderedActiveTabId = null;
+  let prevRenderedTabCount = 0;
+
+  function updateTabScrollArrows() {
+    const strip = document.getElementById('tabs-strip');
+    const btnL = document.getElementById('tab-scroll-left');
+    const btnR = document.getElementById('tab-scroll-right');
+    const searchBtn = document.getElementById('tab-search-btn');
+    if (!strip || !btnL || !btnR) return;
+    const maxScroll = Math.max(0, strip.scrollWidth - strip.clientWidth);
+    const hasOverflow = maxScroll > 3;
+    btnL.classList.toggle('visible', hasOverflow);
+    btnR.classList.toggle('visible', hasOverflow);
+    if (searchBtn) searchBtn.classList.toggle('has-overflow', hasOverflow);
+    if (hasOverflow) {
+      btnL.disabled = strip.scrollLeft <= 2;
+      btnR.disabled = strip.scrollLeft >= maxScroll - 2;
+    }
+  }
+
+  function scrollTabStripBy(px) {
+    const strip = document.getElementById('tabs-strip');
+    if (!strip) return;
+    strip.scrollBy({ left: px, behavior: 'smooth' });
+    setTimeout(updateTabScrollArrows, 180);
+  }
+
+  (function initTabStripScrolling() {
+    const strip = document.getElementById('tabs-strip');
+    if (!strip) return;
+    strip.addEventListener('wheel', (e) => {
+      if (strip.scrollWidth <= strip.clientWidth + 1) return;
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (delta !== 0) {
+        e.preventDefault();
+        strip.scrollLeft += delta;
+        updateTabScrollArrows();
+      }
+    }, { passive: false });
+    strip.addEventListener('scroll', updateTabScrollArrows, { passive: true });
+    window.addEventListener('resize', () => {
+      requestAnimationFrame(updateTabScrollArrows);
+    });
+  })();
+
+  window.__bananaFocusTabSearch = function() {
+    const inp = document.getElementById('open-tabs-search');
+    if (inp) {
+      inp.focus();
+      inp.select();
+    }
+  };
+
+  document.getElementById('open-tabs-search').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && lastState) {
+      const q = (e.target.value || '').trim().toLowerCase();
+      const defC = lastState.containers[0];
+      const match = lastState.tabs.find(t => {
+        if (!q) return true;
+        const c = lastState.containers.find(x => x.id === t.container_id) || defC;
+        const hay = `${t.title || ''} ${t.url || ''} ${c.name_en || ''} ${c.name_vi || ''}`.toLowerCase();
+        return hay.includes(q);
+      });
+      if (match) {
+        e.target.value = '';
+        sendCmd({ type: 'switch_tab', id: match.id });
+        sendCmd({ type: 'close_deck' });
+      }
+    }
+  });
+
+  function renderOpenTabsList() {
+    const listBox = document.getElementById('open-tabs-list');
+    const sumLbl = document.getElementById('open-tabs-summary-lbl');
+    const searchInp = document.getElementById('open-tabs-search');
+    if (!listBox || !lastState) return;
+    const isEn = currentLang === 'en';
+    const tabs = lastState.tabs || [];
+    const sleepCnt = tabs.filter(t => t.hibernated).length;
+    if (sumLbl) {
+      sumLbl.textContent = isEn
+        ? `${tabs.length} Open Tab${tabs.length > 1 ? 's' : ''}${sleepCnt > 0 ? ' · ' + sleepCnt + ' Sleeping (0 MB)' : ''}`
+        : `${tabs.length} Tab đang mở${sleepCnt > 0 ? ' · ' + sleepCnt + ' đang ngủ đông (0 MB)' : ''}`;
+    }
+    if (searchInp) {
+      searchInp.placeholder = isEn
+        ? 'Search open tabs by title, URL, or profile...'
+        : 'Tìm nhanh tab theo tên web, URL hoặc Hồ sơ...';
+    }
+
+    const q = ((searchInp && searchInp.value) || '').trim().toLowerCase();
+    const defC = lastState.containers.find(c => c.id === lastState.default_container_id) || lastState.containers[0];
+    listBox.innerHTML = '';
+
+    const filtered = tabs.filter(t => {
+      if (!q) return true;
+      const c = lastState.containers.find(x => x.id === t.container_id) || defC;
+      const hay = `${t.title || ''} ${t.url || ''} ${c.name_en || ''} ${c.name_vi || ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+
+    if (filtered.length === 0) {
+      listBox.innerHTML = `<div style="color:var(--text-dim);font-size:12px;padding:12px 4px;text-align:center">${
+        isEn ? 'No open tabs match your search.' : 'Không tìm thấy tab nào khớp từ khóa.'
+      }</div>`;
+      return;
+    }
+
+    filtered.forEach((t) => {
+      const c = lastState.containers.find(x => x.id === t.container_id) || defC;
+      const isAct = t.id === lastState.active_tab_id;
+      const row = document.createElement('div');
+      row.className = 'open-tab-row' + (isAct ? ' is-current' : '');
+      row.onclick = () => {
+        sendCmd({ type: 'switch_tab', id: t.id });
+        sendCmd({ type: 'close_deck' });
+      };
+      row.onmousedown = (ev) => { if (ev.button === 1) ev.preventDefault(); };
+      row.onauxclick = (ev) => {
+        if (ev.button === 1) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          sendCmd({ type: 'close_tab', id: t.id });
+        }
+      };
+
+      const left = document.createElement('div');
+      left.style.display = 'flex';
+      left.style.alignItems = 'center';
+      left.style.gap = '9px';
+      left.style.minWidth = '0';
+      left.style.flex = '1';
+
+      const favBox = document.createElement('div');
+      favBox.className = 'tab-fav-wrap';
+      const fbSvg = fallbackSvgForUrl(t.url, t.container_id);
+      if (t.favicon_url && (t.favicon_url.startsWith('http://') || t.favicon_url.startsWith('https://') || t.favicon_url.startsWith('data:image/'))) {
+        const img = document.createElement('img');
+        img.className = 'tab-fav-img';
+        img.src = t.favicon_url;
+        img.alt = '';
+        img.onerror = () => { favBox.innerHTML = fbSvg; };
+        favBox.appendChild(img);
+      } else {
+        favBox.innerHTML = fbSvg;
+      }
+      left.appendChild(favBox);
+
+      const textCol = document.createElement('div');
+      textCol.style.minWidth = '0';
+      textCol.style.flex = '1';
+
+      const tLine = document.createElement('div');
+      tLine.style.fontSize = '12px';
+      tLine.style.fontWeight = isAct ? '600' : '500';
+      tLine.style.color = isAct ? '#FFFFFF' : '#E5E7EB';
+      tLine.style.overflow = 'hidden';
+      tLine.style.textOverflow = 'ellipsis';
+      tLine.style.whiteSpace = 'nowrap';
+      tLine.textContent = t.title || (isEn ? 'New Tab' : 'Tab mới');
+      textCol.appendChild(tLine);
+
+      const subLine = document.createElement('div');
+      subLine.style.display = 'flex';
+      subLine.style.alignItems = 'center';
+      subLine.style.gap = '6px';
+      subLine.style.fontSize = '10.5px';
+      subLine.style.color = 'var(--text-muted)';
+      subLine.style.marginTop = '2px';
+
+      const pBadge = document.createElement('span');
+      pBadge.style.display = 'inline-flex';
+      pBadge.style.alignItems = 'center';
+      pBadge.style.gap = '4px';
+      pBadge.style.color = c.color || '#8AB4F8';
+      pBadge.style.fontWeight = '600';
+      pBadge.style.flexShrink = '0';
+      pBadge.textContent = `● ${isEn ? c.name_en : c.name_vi}${c.proxy_badge ? ' · IP' : ''}`;
+      subLine.appendChild(pBadge);
+
+      const hostSpan = document.createElement('span');
+      hostSpan.style.overflow = 'hidden';
+      hostSpan.style.textOverflow = 'ellipsis';
+      hostSpan.style.whiteSpace = 'nowrap';
+      let hostTxt = t.url === 'banana://newtab' ? 'banana://newtab' : (t.url || '');
+      try {
+        if (hostTxt.startsWith('http')) hostTxt = new URL(hostTxt).hostname.replace(/^www\./, '');
+      } catch (_) {}
+      hostSpan.textContent = `· ${hostTxt}`;
+      subLine.appendChild(hostSpan);
+      textCol.appendChild(subLine);
+
+      left.appendChild(textCol);
+      row.appendChild(left);
+
+      const right = document.createElement('div');
+      right.style.display = 'flex';
+      right.style.alignItems = 'center';
+      right.style.gap = '5px';
+      right.style.flexShrink = '0';
+
+      if (isAct) {
+        const actPill = document.createElement('span');
+        actPill.style.fontSize = '9.5px';
+        actPill.style.fontWeight = '700';
+        actPill.style.color = '#8AB4F8';
+        actPill.style.background = 'rgba(138,180,248,0.14)';
+        actPill.style.padding = '1px 6px';
+        actPill.style.borderRadius = '999px';
+        actPill.textContent = isEn ? 'Active' : 'Đang xem';
+        right.appendChild(actPill);
+      } else if (t.hibernated) {
+        const sPill = document.createElement('span');
+        sPill.className = 'tab-sleep-pill';
+        sPill.textContent = '0MB';
+        right.appendChild(sPill);
+      } else if (t.audio_only) {
+        const aPill = document.createElement('span');
+        aPill.className = 'tab-sleep-pill';
+        aPill.style.color = 'var(--banana)';
+        aPill.textContent = '0% GPU';
+        right.appendChild(aPill);
+      }
+
+      const cls = document.createElement('button');
+      cls.className = 'tab-close';
+      cls.style.opacity = '0.88';
+      cls.title = isEn ? 'Close Tab' : 'Đóng Tab';
+      cls.innerHTML = '<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5"/></svg>';
+      cls.onclick = (ev) => {
+        ev.stopPropagation();
+        sendCmd({ type: 'close_tab', id: t.id });
+      };
+      right.appendChild(cls);
+      row.appendChild(right);
+      listBox.appendChild(row);
+    });
+  }
+
+  function toggleEditDownloadPath() {
+    const row = document.getElementById('dl-manual-path-row');
+    const inp = document.getElementById('dl-manual-path-input');
+    if (!row || !inp) return;
+    const nextOpen = row.style.display === 'none';
+    row.style.display = nextOpen ? 'flex' : 'none';
+    if (nextOpen && lastState && lastState.media) {
+      inp.value = lastState.media.downloads_dir || '';
+      inp.focus();
+      inp.select();
+    }
+  }
+
+  function saveManualDownloadPath() {
+    const inp = document.getElementById('dl-manual-path-input');
+    const row = document.getElementById('dl-manual-path-row');
+    if (!inp) return;
+    const val = (inp.value || '').trim();
+    sendCmd({ type: 'set_downloads_folder', path: val });
+    if (row) row.style.display = 'none';
+  }
+
+  document.getElementById('dl-manual-path-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') saveManualDownloadPath();
+    else if (e.key === 'Escape') document.getElementById('dl-manual-path-row').style.display = 'none';
+  });
+
+  function formatDownloadTimestamp(epochSecs, isEn) {
+    if (!epochSecs || epochSecs <= 0) return '';
+    const diff = Math.max(0, Math.floor(Date.now() / 1000) - Number(epochSecs));
+    if (diff < 60) return isEn ? 'Just now' : 'Vừa xong';
+    if (diff < 3600) return `${Math.floor(diff / 60)}m`;
+    const d = new Date(Number(epochSecs) * 1000);
+    const now = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    if (d.toDateString() === now.toDateString()) {
+      return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
+    return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}`;
+  }
+
+  function renderDownloadHistoryRows() {
+    const jobsBox = document.getElementById('download-jobs-list');
+    const filterInp = document.getElementById('dl-history-filter');
+    if (!jobsBox || !lastState || !lastState.media) return;
+    const isEn = currentLang === 'en';
+    const m = lastState.media;
+    const jobs = m.jobs || [];
+    const q = ((filterInp && filterInp.value) || '').trim().toLowerCase();
+
+    if (jobs.length === 0) {
+      jobsBox.innerHTML = `<div style="color:var(--text-dim);padding:6px 0;white-space:normal;line-height:1.45;font-size:11.5px">${
+        isEn
+          ? `No download history yet. Files save directly to: ${m.downloads_dir}`
+          : `Chưa có lịch sử tải về. Các tệp tải xuống sẽ lưu tại: ${m.downloads_dir}`
+      }</div>`;
+      return;
+    }
+
+    const filtered = q
+      ? jobs.filter(j => `${j.filename || ''} ${j.save_path || ''} ${j.mode_label || ''}`.toLowerCase().includes(q))
+      : jobs;
+
+    if (filtered.length === 0) {
+      jobsBox.innerHTML = `<div style="color:var(--text-dim);padding:6px 0;font-size:11.5px">${
+        isEn ? 'No matching downloaded files.' : 'Không có tệp nào khớp từ khóa.'
+      }</div>`;
+      return;
+    }
+
+    jobsBox.innerHTML = '';
+    filtered.forEach(j => {
+      const wrap = document.createElement('div');
+      wrap.style.padding = '6px 0';
+      wrap.style.borderBottom = '1px solid #282B32';
+
+      const top = document.createElement('div');
+      top.style.display = 'flex';
+      top.style.justifyContent = 'space-between';
+      top.style.alignItems = 'center';
+      top.style.gap = '6px';
+
+      const nameSpan = document.createElement('span');
+      nameSpan.style.color = (j.status === 'completed' && j.file_exists === false) ? '#9AA0A6' : '#E3E3E3';
+      if (j.status === 'completed' && j.file_exists === false) {
+        nameSpan.style.textDecoration = 'line-through';
+      }
+      nameSpan.style.fontWeight = '500';
+      nameSpan.style.fontSize = '11.5px';
+      nameSpan.style.overflow = 'hidden';
+      nameSpan.style.textOverflow = 'ellipsis';
+      nameSpan.style.whiteSpace = 'nowrap';
+      nameSpan.style.cursor = (j.status === 'completed' && j.file_exists !== false) ? 'pointer' : 'default';
+      nameSpan.title = j.save_path || j.filename;
+      nameSpan.textContent = j.filename;
+      if (j.status === 'completed' && j.file_exists !== false && j.save_path) {
+        nameSpan.onclick = () => sendCmd({ type: 'open_downloaded_file', path: j.save_path });
+      }
+      top.appendChild(nameSpan);
+
+      const right = document.createElement('div');
+      right.style.display = 'flex';
+      right.style.alignItems = 'center';
+      right.style.gap = '4px';
+      right.style.flexShrink = '0';
+
+      if (j.status === 'completed') {
+        if (j.file_exists !== false && j.save_path) {
+          const playBtn = document.createElement('button');
+          playBtn.className = 'pill-btn active-green';
+          playBtn.style.height = '20px';
+          playBtn.style.fontSize = '10px';
+          playBtn.style.padding = '0 7px';
+          playBtn.textContent = isEn ? 'Open' : 'Mở';
+          playBtn.onclick = () => sendCmd({ type: 'open_downloaded_file', path: j.save_path });
+          right.appendChild(playBtn);
+
+          const revBtn = document.createElement('button');
+          revBtn.className = 'pill-btn';
+          revBtn.style.height = '20px';
+          revBtn.style.fontSize = '10px';
+          revBtn.style.padding = '0 6px';
+          revBtn.title = j.save_path;
+          revBtn.textContent = isEn ? 'Folder' : 'Vị trí';
+          revBtn.onclick = () => sendCmd({ type: 'reveal_downloaded_file', path: j.save_path });
+          right.appendChild(revBtn);
+        } else {
+          const miss = document.createElement('span');
+          miss.style.fontSize = '10px';
+          miss.style.color = '#9AA0A6';
+          miss.textContent = isEn ? 'Removed' : 'Đã xóa file';
+          right.appendChild(miss);
+        }
+      }
+
+      if (j.status !== 'downloading') {
+        const rmBtn = document.createElement('button');
+        rmBtn.className = 'tab-close';
+        rmBtn.style.width = '18px';
+        rmBtn.style.height = '18px';
+        rmBtn.title = isEn ? 'Remove from history' : 'Xóa khỏi lịch sử';
+        rmBtn.innerHTML = '<svg width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5"/></svg>';
+        rmBtn.onclick = () => sendCmd({ type: 'remove_download_history', id: j.id });
+        right.appendChild(rmBtn);
+      }
+
+      top.appendChild(right);
+      wrap.appendChild(top);
+
+      const sub = document.createElement('div');
+      sub.style.display = 'flex';
+      sub.style.alignItems = 'center';
+      sub.style.justifyContent = 'space-between';
+      sub.style.fontSize = '10px';
+      sub.style.fontFamily = 'var(--mono)';
+      sub.style.color = 'var(--text-muted)';
+      sub.style.marginTop = '3px';
+
+      const statusCol = j.status === 'completed' ? '#34D399' : (j.status === 'error' ? '#F87171' : '#8AB4F8');
+      const sizeStr = j.status === 'completed'
+        ? `${j.downloaded_mb} MB`
+        : (j.status === 'error' ? (j.error || 'Failed') : `${j.progress_pct}% · ${j.downloaded_mb} MB`);
+      const timeStr = formatDownloadTimestamp(j.finished_at, isEn);
+
+      const leftMeta = document.createElement('span');
+      leftMeta.style.color = statusCol;
+      leftMeta.style.overflow = 'hidden';
+      leftMeta.style.textOverflow = 'ellipsis';
+      leftMeta.style.whiteSpace = 'nowrap';
+      leftMeta.textContent = sizeStr;
+      sub.appendChild(leftMeta);
+
+      const rightMeta = document.createElement('span');
+      rightMeta.style.flexShrink = '0';
+      rightMeta.textContent = `${j.mode_label || ''}${timeStr ? ' · ' + timeStr : ''}`;
+      sub.appendChild(rightMeta);
+
+      wrap.appendChild(sub);
+
+      if (j.status === 'downloading') {
+        const barBg = document.createElement('div');
+        barBg.style.height = '3px';
+        barBg.style.background = '#2A2D35';
+        barBg.style.borderRadius = '99px';
+        barBg.style.marginTop = '4px';
+        barBg.style.overflow = 'hidden';
+        const barFill = document.createElement('div');
+        barFill.style.height = '100%';
+        barFill.style.width = `${Math.max(4, j.progress_pct || 4)}%`;
+        barFill.style.background = 'linear-gradient(90deg, #F5C518, #34D399)';
+        barBg.appendChild(barFill);
+        wrap.appendChild(barBg);
+      }
+
+      jobsBox.appendChild(wrap);
+    });
   }
 
   function selectSecureDns(mode) {
@@ -2984,6 +3605,15 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     switchDeckTab(activePane);
 
     document.getElementById('menu-btn').classList.toggle('active', !!state.deck_open && activePane === 'menu');
+    const tabSearchBtn = document.getElementById('tab-search-btn');
+    if (tabSearchBtn) {
+      tabSearchBtn.classList.toggle('active', !!state.deck_open && activePane === 'tabs');
+      tabSearchBtn.title = isMacPlatform
+        ? (isEn ? `All Open Tabs (${state.tabs.length}) · ⌘⇧A` : `Danh sách ${state.tabs.length} Tab đang mở · ⌘⇧A`)
+        : (isEn ? `All Open Tabs (${state.tabs.length}) · Ctrl+Shift+A` : `Danh sách ${state.tabs.length} Tab đang mở · Ctrl+Shift+A`);
+    }
+    const menuTabsBadge = document.getElementById('menu-badge-tabs');
+    if (menuTabsBadge) menuTabsBadge.textContent = `${state.tabs.length}`;
     document.getElementById('container-picker-btn').classList.toggle('active', !!state.deck_open && activePane === 'containers');
     document.getElementById('dl-toolbar-btn').classList.toggle('active', !!state.deck_open && activePane === 'media');
     document.getElementById('ram-pill').classList.toggle('active', !!state.deck_open && activePane === 'ram');
@@ -2991,10 +3621,18 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
     const defC = state.containers.find(c => c.id === state.default_container_id) || state.containers[0];
 
-    // Connected Chrome Folder Tabs
+    // Connected Chrome Folder Tabs (Fluid Shrink + Persistent ScrollLeft + Wheel Scroll + Middle-Click Close)
     const strip = document.getElementById('tabs-strip');
+    const savedScrollLeft = strip.scrollLeft;
+    const activeTabChanged = state.active_tab_id !== prevRenderedActiveTabId;
+    const tabAdded = state.tabs.length > prevRenderedTabCount;
+    prevRenderedActiveTabId = state.active_tab_id;
+    prevRenderedTabCount = state.tabs.length;
+
     strip.innerHTML = '';
     const activeIdx = state.tabs.findIndex(t => t.id === state.active_tab_id);
+    const useCompactTabs = state.tabs.length >= 9;
+    let activeTabDomEl = null;
 
     state.tabs.forEach((t, idx) => {
       const c = state.containers.find(x => x.id === t.container_id) || defC;
@@ -3002,9 +3640,21 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       const div = document.createElement('div');
       div.className = 'tab-item'
         + (isActive ? ' active' : '')
+        + (useCompactTabs ? ' tab-compact' : '')
         + (idx === activeIdx - 1 ? ' before-active' : '')
         + (t.hibernated ? ' hibernated' : '');
       div.onclick = () => sendCmd({ type: 'switch_tab', id: t.id });
+      div.onmousedown = (ev) => {
+        if (ev.button === 1) ev.preventDefault();
+      };
+      div.onauxclick = (ev) => {
+        if (ev.button === 1) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          sendCmd({ type: 'close_tab', id: t.id });
+        }
+      };
+      if (isActive) activeTabDomEl = div;
 
       const hoverBg = document.createElement('div');
       hoverBg.className = 'tab-hover-bg';
@@ -3049,8 +3699,9 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
       const title = document.createElement('span');
       title.className = 'tab-title';
-      title.textContent = t.title || (isEn ? 'New Tab' : 'Tab mới');
-      div.title = `${isEn ? c.name_en : c.name_vi}${c.proxy_badge ? ' · Proxy: ' + c.proxy_badge : ''}`;
+      const tabTitleStr = t.title || (isEn ? 'New Tab' : 'Tab mới');
+      title.textContent = tabTitleStr;
+      div.title = `${tabTitleStr}\n${isEn ? c.name_en : c.name_vi}${c.proxy_badge ? ' · Proxy: ' + c.proxy_badge : ''}`;
       div.appendChild(title);
 
       if (c.proxy_badge && !t.hibernated) {
@@ -3077,6 +3728,14 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       div.appendChild(closeBtn);
       strip.appendChild(div);
     });
+
+    // Preserve horizontal scroll position across 4s memory telemetry ticks & smoothly reveal newly activated tabs!
+    strip.scrollLeft = savedScrollLeft;
+    if ((activeTabChanged || tabAdded) && activeTabDomEl) {
+      activeTabDomEl.scrollIntoView({ behavior: tabAdded ? 'smooth' : 'nearest', block: 'nearest', inline: 'nearest' });
+    }
+    requestAnimationFrame(updateTabScrollArrows);
+    renderOpenTabsList();
 
     if (activeTab) {
       const actC = state.containers.find(x => x.id === activeTab.container_id) || defC;
@@ -3300,88 +3959,36 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         });
       }
 
-      const jobsBox = document.getElementById('download-jobs-list');
-      if (!m.jobs || m.jobs.length === 0) {
-        jobsBox.innerHTML = `<div style="color:var(--text-dim);padding:4px 0;white-space:normal;line-height:1.4">${
-          isEn
-            ? `No downloads yet. Files save directly to your ${isMacPlatform ? 'macOS' : 'Windows'} Downloads folder.`
-            : `Chưa có file tải nào. File lưu thẳng vào thư mục Downloads của ${isMacPlatform ? 'macOS' : 'Windows'}.`
-        }</div>`;
-      } else {
-        jobsBox.innerHTML = '';
-        m.jobs.forEach(j => {
-          const wrap = document.createElement('div');
-          wrap.style.padding = '5px 0';
-          wrap.style.borderBottom = '1px solid #282B32';
-
-          const top = document.createElement('div');
-          top.style.display = 'flex';
-          top.style.justifyContent = 'space-between';
-          top.style.alignItems = 'center';
-          top.style.gap = '6px';
-
-          const nameSpan = document.createElement('span');
-          nameSpan.style.color = '#E3E3E3';
-          nameSpan.style.fontWeight = '500';
-          nameSpan.style.overflow = 'hidden';
-          nameSpan.style.textOverflow = 'ellipsis';
-          nameSpan.style.whiteSpace = 'nowrap';
-          nameSpan.textContent = j.filename;
-          top.appendChild(nameSpan);
-
-          const right = document.createElement('div');
-          right.style.display = 'flex';
-          right.style.alignItems = 'center';
-          right.style.gap = '5px';
-          right.style.flexShrink = '0';
-
-          const statusCol = j.status === 'completed' ? '#34D399' : (j.status === 'error' ? '#F87171' : '#8AB4F8');
-          const meta = document.createElement('span');
-          meta.style.color = statusCol;
-          meta.textContent = j.status === 'completed'
-            ? `${j.downloaded_mb} MB`
-            : (j.status === 'error' ? 'Failed' : `${j.progress_pct}%`);
-          right.appendChild(meta);
-
-          if (j.status === 'completed') {
-            const openBtn = document.createElement('button');
-            openBtn.className = 'pill-btn';
-            openBtn.style.height = '20px';
-            openBtn.style.fontSize = '10px';
-            openBtn.style.padding = '0 7px';
-            openBtn.textContent = isEn ? 'Show' : 'Mở';
-            openBtn.onclick = () => sendCmd({ type: 'reveal_downloaded_file', path: j.save_path });
-            right.appendChild(openBtn);
-          }
-
-          top.appendChild(right);
-          wrap.appendChild(top);
-
-          if (j.status === 'downloading') {
-            const barBg = document.createElement('div');
-            barBg.style.height = '3px';
-            barBg.style.background = '#2A2D35';
-            barBg.style.borderRadius = '2px';
-            barBg.style.marginTop = '4px';
-            const barFill = document.createElement('div');
-            barFill.style.height = '100%';
-            barFill.style.width = `${j.progress_pct}%`;
-            barFill.style.background = '#8AB4F8';
-            barFill.style.borderRadius = '2px';
-            barBg.appendChild(barFill);
-            wrap.appendChild(barBg);
-          } else if (j.error) {
-            const errDiv = document.createElement('div');
-            errDiv.style.color = '#FCA5A5';
-            errDiv.style.fontSize = '10px';
-            errDiv.style.whiteSpace = 'normal';
-            errDiv.textContent = j.error;
-            wrap.appendChild(errDiv);
-          }
-
-          jobsBox.appendChild(wrap);
-        });
+      const totalHist = Number(m.total_history_count || (m.jobs || []).length);
+      const isCustomDir = !!m.is_custom_downloads_dir;
+      const dirLbl = document.getElementById('dl-current-dir-lbl');
+      if (dirLbl) {
+        dirLbl.textContent = m.downloads_dir || 'Downloads';
+        dirLbl.title = m.downloads_dir || 'Downloads';
       }
+      const custBadge = document.getElementById('dl-custom-badge');
+      if (custBadge) {
+        custBadge.style.display = isCustomDir ? 'inline-flex' : 'none';
+        custBadge.textContent = isEn ? 'Custom' : 'Tùy chỉnh';
+      }
+      const rstDirBtn = document.getElementById('btn-reset-dl-dir');
+      if (rstDirBtn) rstDirBtn.style.display = isCustomDir ? 'inline-flex' : 'none';
+
+      const histHdr = document.getElementById('dl-history-hdr');
+      if (histHdr) {
+        histHdr.textContent = isEn
+          ? `Download History (${totalHist})`
+          : `Lịch Sử Tải Về (${totalHist})`;
+      }
+      const hasFinishedHistory = (m.jobs || []).some(j => j.status !== 'downloading');
+      const clrHistBtn = document.getElementById('btn-clear-dl-history');
+      if (clrHistBtn) clrHistBtn.style.display = hasFinishedHistory ? 'inline-flex' : 'none';
+      const histFilter = document.getElementById('dl-history-filter');
+      if (histFilter) {
+        histFilter.style.display = (m.jobs || []).length >= 4 ? 'block' : 'none';
+        histFilter.placeholder = isEn ? 'Filter downloaded files...' : 'Lọc tìm nhanh tệp đã tải...';
+      }
+      renderDownloadHistoryRows();
     }
 
     // Software Update Badge & Pane
