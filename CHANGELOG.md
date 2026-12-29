@@ -2,6 +2,17 @@
 
 All notable changes to **Banana Browser** are documented in this file.
 
+## [0.9.4] - 2026-12-29
+
+### Added
+- **Per-Profile Customizable Homepage (`Speed Dial`) & Custom Home URL (`src/homepage.rs` + `src/settings.rs` + `src/ui_html.rs`)**: Every isolated Multi-Account Profile now owns an independent customizable Speed Dial grid (`speed_dial.json`, up to 16 tiles at `0 MB` extra RAM) with real website favicons, zero-clutter hover controls (`✎` Edit, `‹` / `›` Move, `✕` Remove), 1-click quick-pick from the active profile's Bookmarks, `↺ Reset Defaults`, and a toolbar `🏠` Home button (`Alt+Home`) supporting either Banana Speed Dial or a custom Home / Startup URL.
+- **Persistent `42px` Pinned Tabs, Native Engine Tab Audio Mute (`Ctrl+M`) & Right-Click Dark Tab Context Menu (`src/main.rs` + `src/shield.rs` + `src/homepage.rs`)**: Added Chrome-style `42px` left-anchored Pinned Tabs persisted across restarts in `pinned_tabs.json` (restored at `0 MB` hibernated startup RAM until clicked and protected against accidental `Ctrl+W`/Middle-Click closing), 1-click speaker `🔊/🔇` Tab Audio Muting (`Ctrl+M`, powered by `ICoreWebView2_8::SetIsMuted` + `IsDocumentPlayingAudioChanged` on Windows and HTML5 media hooks on macOS `WKWebView`), audio-aware Memory Watchdog protection, and a zero-clipping native dark OS Right-Click Tab Context Menu (`18/18` deterministic self-tests).
+
+## [0.9.3] - 2026-12-28
+
+### Added
+- **Elastic Chrome Tab Strip, Mouse-Wheel Horizontal Scroll, All-Tabs Search (`Ctrl+Shift+A`), Persistent Download History & Custom Default Download Folder (`17/17` self-tests)**.
+
 ## [0.9.2] - 2026-12-27
 
 ### Added

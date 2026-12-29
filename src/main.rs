@@ -4,6 +4,7 @@ mod bookmarks;
 mod containers;
 mod dns;
 mod downloader;
+mod homepage;
 mod installer;
 mod memory;
 mod proxy;
@@ -29,6 +30,11 @@ use downloader::{
     normalize_social_video_url, pick_download_folder_dialog, run_download_history_self_test,
     unique_destination_path, MediaDownloadManager, MediaDownloaderSnapshot,
 };
+use homepage::{
+    build_tab_context_menu_model, load_pinned_tabs, normalize_shortcut_url,
+    run_homepage_and_pinned_tabs_self_test, save_pinned_tabs, HomepageManager, PinnedTabRecord,
+    SpeedDialItem, TabContextMenuAction,
+};
 use installer::{
     create_desktop_shortcut_for_current_exe, installed_exe_path, is_registered_default_browser,
     prompt_set_default_browser, register_uninstall_entry, run_one_click_install, run_uninstall,
@@ -45,7 +51,9 @@ use proxy::{
 use serde::{Deserialize, Serialize};
 use settings::AppSettings;
 #[cfg(target_os = "windows")]
-use shield::attach_webview2_network_shield;
+use shield::{
+    attach_webview2_audio_monitor, attach_webview2_network_shield, set_webview2_tab_muted,
+};
 #[cfg(target_os = "macos")]
 use shield::{query_macos_wkwebview_pid, sync_macos_webkit_shield};
 use shield::{
@@ -105,6 +113,7 @@ enum AppEvent {
     TabIpc { tab_id: u64, payload: String },
     TabTitleChanged { tab_id: u64, title: String },
     TabUrlChanged { tab_id: u64, url: String },
+    TabAudioStateChanged { tab_id: u64, audible: bool },
     #[allow(dead_code)]
     TabNewWindowReq { container_id: String, url: String },
     ExternalUrlRequested(String),
@@ -165,10 +174,48 @@ enum ShellCommand {
     SwitchTabIndex { index: usize },
     #[serde(rename = "close_tab")]
     CloseTab { id: u64 },
+    #[serde(rename = "toggle_pin_tab")]
+    TogglePinTab { id: Option<u64> },
+    #[serde(rename = "toggle_mute_tab")]
+    ToggleMuteTab { id: Option<u64> },
+    #[serde(rename = "duplicate_tab")]
+    DuplicateTab { id: u64 },
+    #[serde(rename = "hibernate_single_tab")]
+    HibernateSingleTab { id: u64 },
+    #[serde(rename = "open_tab_context_menu")]
+    OpenTabContextMenu {
+        id: u64,
+        #[serde(default)]
+        x: f64,
+        #[serde(default)]
+        y: f64,
+    },
     #[serde(rename = "undo_close_tab")]
     UndoCloseTab,
     #[serde(rename = "navigate")]
     Navigate { url: String },
+    #[serde(rename = "nav_home")]
+    NavHome,
+    #[serde(rename = "upsert_speed_dial")]
+    UpsertSpeedDial {
+        id: Option<u64>,
+        title: String,
+        url: String,
+        #[serde(default)]
+        tag: String,
+    },
+    #[serde(rename = "remove_speed_dial")]
+    RemoveSpeedDial { id: u64 },
+    #[serde(rename = "move_speed_dial")]
+    MoveSpeedDial { id: u64, delta: isize },
+    #[serde(rename = "reset_speed_dial")]
+    ResetSpeedDial,
+    #[serde(rename = "set_home_config")]
+    SetHomeConfig {
+        custom_home_url: String,
+        #[serde(default)]
+        open_home_on_startup: bool,
+    },
     #[serde(rename = "nav_back")]
     NavBack,
     #[serde(rename = "nav_forward")]
@@ -305,6 +352,9 @@ struct TabSnapshot {
     url: String,
     favicon_url: String,
     container_id: String,
+    pinned: bool,
+    muted: bool,
+    audible: bool,
     hibernated: bool,
     audio_only: bool,
     has_video: bool,
@@ -319,6 +369,10 @@ struct UiStateSnapshot {
     is_msix_store: bool,
     is_default_browser: bool,
     search_engine: String,
+    custom_home_url: String,
+    open_home_on_startup: bool,
+    speed_dial_customized: bool,
+    speed_dial_items: Vec<SpeedDialItem>,
     show_bookmarks_bar: bool,
     compact_bookmarks_bar: bool,
     active_tab_bookmarked: bool,
@@ -348,6 +402,9 @@ struct TabEntry {
     url: String,
     favicon_url: String,
     container_id: String,
+    pinned: bool,
+    muted: bool,
+    audible: bool,
     hibernated: bool,
     audio_only: bool,
     has_video: bool,
@@ -368,6 +425,7 @@ struct BrowserApp {
     shell_webview: WebView,
     data_dir: PathBuf,
     settings: AppSettings,
+    homepage: HomepageManager,
     bookmarks: BookmarkManager,
     detected_browsers: Vec<DetectedBrowserSource>,
     is_default_browser: bool,
@@ -414,6 +472,7 @@ impl BrowserApp {
             data_dir.clone(),
             &settings.custom_downloads_dir,
         );
+        let homepage = HomepageManager::load(&data_dir);
         let mut bookmarks = BookmarkManager::load(&data_dir);
         let custom_profile_pairs: Vec<(String, String)> = containers
             .profiles
@@ -434,12 +493,19 @@ impl BrowserApp {
             settings.save(&data_dir);
         }
         let init_container = settings.default_container_id.clone();
+        let startup_url = if settings.open_home_on_startup {
+            settings.effective_home_url()
+        } else {
+            "banana://newtab".to_string()
+        };
+        let saved_pins = load_pinned_tabs(&data_dir);
         let mut app = Self {
             window,
             proxy,
             shell_webview,
             data_dir,
             settings,
+            homepage,
             bookmarks,
             detected_browsers,
             is_default_browser,
@@ -460,7 +526,44 @@ impl BrowserApp {
             last_popup_spawn: None,
         };
 
-        app.create_tab(&init_container, "banana://newtab", true);
+        // Restore saved pinned tabs on the far left at 0 MB hibernated startup RAM until clicked!
+        for pin in saved_pins {
+            let valid_cid = if app
+                .containers
+                .profiles
+                .iter()
+                .any(|p| p.id == pin.container_id && !p.incognito)
+            {
+                pin.container_id
+            } else {
+                "personal".to_string()
+            };
+            let id = app.next_tab_id;
+            app.next_tab_id += 1;
+            let fav = Self::default_favicon_for_url(&pin.url);
+            let title = if pin.title.trim().is_empty() {
+                Self::short_host_label(&pin.url)
+            } else {
+                pin.title
+            };
+            app.tabs.push(TabEntry {
+                id,
+                title,
+                url: pin.url,
+                favicon_url: fav,
+                container_id: valid_cid,
+                pinned: true,
+                muted: pin.muted,
+                audible: false,
+                hibernated: true,
+                audio_only: false,
+                has_video: false,
+                last_active: Instant::now(),
+                webview: None,
+            });
+        }
+
+        app.create_tab(&init_container, &startup_url, true);
         app
     }
 
@@ -671,6 +774,7 @@ impl BrowserApp {
         tab_id: u64,
         container_id: &str,
         target_url: &str,
+        initial_muted: bool,
     ) -> Option<WebView> {
         let profile = self.containers.get_profile(container_id);
         let relay_port = if !profile.proxy_url.is_empty() {
@@ -693,8 +797,10 @@ impl BrowserApp {
 
         let bounds = self.content_bounds();
         let lang_init = format!(
-            "window.__bananaLang = {:?};\n{}",
-            self.settings.language, CONTENT_ENHANCER_JS
+            "window.__bananaLang = {:?};\nwindow.__bananaInitialMuted = {};\n{}",
+            self.settings.language,
+            if initial_muted { "true" } else { "false" },
+            CONTENT_ENHANCER_JS
         );
 
         let proxy_title = self.proxy.clone();
@@ -706,6 +812,8 @@ impl BrowserApp {
         let proxy_dl = self.proxy.clone();
         #[cfg(target_os = "windows")]
         let proxy_media_net = self.proxy.clone();
+        #[cfg(target_os = "windows")]
+        let proxy_audio = self.proxy.clone();
         let shield_nav = self.shield.clone();
         #[cfg(not(target_os = "macos"))]
         let shield_popup = self.shield.clone();
@@ -852,19 +960,30 @@ impl BrowserApp {
         match built {
             Ok(wv) => {
                 #[cfg(target_os = "windows")]
-                attach_webview2_network_shield(
-                    &wv.controller(),
-                    self.shield.clone(),
-                    move |media_url, is_media_ctx| {
-                        if classify_open_media_url(media_url, is_media_ctx).is_some() {
-                            let _ = proxy_media_net.send_event(AppEvent::MediaSniffedFromNetwork {
-                                tab_id,
-                                url: media_url.to_string(),
-                                is_media_ctx,
-                            });
-                        }
-                    },
-                );
+                {
+                    attach_webview2_network_shield(
+                        &wv.controller(),
+                        self.shield.clone(),
+                        move |media_url, is_media_ctx| {
+                            if classify_open_media_url(media_url, is_media_ctx).is_some() {
+                                let _ =
+                                    proxy_media_net.send_event(AppEvent::MediaSniffedFromNetwork {
+                                        tab_id,
+                                        url: media_url.to_string(),
+                                        is_media_ctx,
+                                    });
+                            }
+                        },
+                    );
+                    attach_webview2_audio_monitor(
+                        &wv.controller(),
+                        initial_muted,
+                        move |audible| {
+                            let _ = proxy_audio
+                                .send_event(AppEvent::TabAudioStateChanged { tab_id, audible });
+                        },
+                    );
+                }
                 #[cfg(target_os = "macos")]
                 {
                     if let Some(port) = relay_port {
@@ -926,13 +1045,13 @@ impl BrowserApp {
             None
         } else if self.shield.is_phishing_url(&cleaned) {
             title = self.phishing_tab_label();
-            let wv = self.spawn_tab_webview(id, container_id, "about:blank");
+            let wv = self.spawn_tab_webview(id, container_id, "about:blank", false);
             if let Some(ref w) = wv {
                 let _ = w.load_html(&render_phishing_warning_html(&cleaned, is_en));
             }
             wv
         } else {
-            self.spawn_tab_webview(id, container_id, &cleaned)
+            self.spawn_tab_webview(id, container_id, &cleaned, false)
         };
 
         let favicon_url = Self::default_favicon_for_url(&cleaned);
@@ -942,6 +1061,9 @@ impl BrowserApp {
             url: cleaned,
             favicon_url,
             container_id: container_id.to_string(),
+            pinned: false,
+            muted: false,
+            audible: false,
             hibernated: false,
             audio_only: false,
             has_video: false,
@@ -972,10 +1094,13 @@ impl BrowserApp {
 
         let tab_id = self.tabs[idx].id;
         let container_id = self.tabs[idx].container_id.clone();
+        let tab_muted = self.tabs[idx].muted;
+        let tab_pinned = self.tabs[idx].pinned;
         let is_en = self.is_en();
         self.downloader.clear_tab_media(tab_id);
         self.tabs[idx].hibernated = false;
         self.tabs[idx].has_video = false;
+        self.tabs[idx].audible = false;
         self.tabs[idx].last_active = Instant::now();
         self.tabs[idx].url = target.clone();
         self.tabs[idx].favicon_url = Self::default_favicon_for_url(&target);
@@ -984,6 +1109,9 @@ impl BrowserApp {
             self.tabs[idx].webview = None;
             self.tabs[idx].title = self.new_tab_label();
             self.tabs[idx].audio_only = false;
+            if tab_pinned {
+                self.persist_pinned_tabs();
+            }
             self.relayout();
             self.push_state_to_shell();
             return;
@@ -992,12 +1120,15 @@ impl BrowserApp {
         if self.shield.is_phishing_url(&target) {
             if self.tabs[idx].webview.is_none() {
                 self.tabs[idx].webview =
-                    self.spawn_tab_webview(tab_id, &container_id, "about:blank");
+                    self.spawn_tab_webview(tab_id, &container_id, "about:blank", tab_muted);
             }
             if let Some(ref wv) = self.tabs[idx].webview {
                 let _ = wv.load_html(&render_phishing_warning_html(&target, is_en));
             }
             self.tabs[idx].title = self.phishing_tab_label();
+            if tab_pinned {
+                self.persist_pinned_tabs();
+            }
             self.relayout();
             self.push_state_to_shell();
             return;
@@ -1006,11 +1137,17 @@ impl BrowserApp {
         self.tabs[idx].title = Self::short_host_label(&target);
         if let Some(ref wv) = self.tabs[idx].webview {
             let _ = wv.load_url(&target);
+            if tab_muted {
+                Self::apply_tab_mute_to_webview(wv, true);
+            }
         } else {
-            let wv = self.spawn_tab_webview(tab_id, &container_id, &target);
+            let wv = self.spawn_tab_webview(tab_id, &container_id, &target, tab_muted);
             self.tabs[idx].webview = wv;
         }
 
+        if tab_pinned {
+            self.persist_pinned_tabs();
+        }
         self.relayout();
         self.push_state_to_shell();
     }
@@ -1091,6 +1228,123 @@ impl BrowserApp {
         }
     }
 
+    fn persist_pinned_tabs(&self) {
+        let records: Vec<PinnedTabRecord> = self
+            .tabs
+            .iter()
+            .filter(|t| t.pinned && t.url != "banana://newtab")
+            .map(|t| PinnedTabRecord {
+                url: t.url.clone(),
+                title: t.title.clone(),
+                container_id: t.container_id.clone(),
+                muted: t.muted,
+            })
+            .collect();
+        save_pinned_tabs(&self.data_dir, &records);
+    }
+
+    fn apply_tab_mute_to_webview(wv: &WebView, muted: bool) {
+        #[cfg(target_os = "windows")]
+        set_webview2_tab_muted(&wv.controller(), muted);
+
+        let js = format!(
+            "window.__bananaSetTabMuted && window.__bananaSetTabMuted({});",
+            if muted { "true" } else { "false" }
+        );
+        let _ = wv.evaluate_script(&js);
+    }
+
+    fn toggle_pin_tab(&mut self, target_id: Option<u64>) {
+        let id = target_id.unwrap_or(self.active_tab_id);
+        let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        if self.tabs[idx].container_id.eq_ignore_ascii_case("private") && !self.tabs[idx].pinned {
+            self.show_toast(if self.is_en() {
+                "Private incognito tabs cannot be pinned across sessions."
+            } else {
+                "Tab Ẩn danh không thể ghim lưu qua các phiên."
+            });
+            return;
+        }
+
+        let now_pinned = !self.tabs[idx].pinned;
+        let mut entry = self.tabs.remove(idx);
+        entry.pinned = now_pinned;
+        let first_unpinned = self
+            .tabs
+            .iter()
+            .position(|t| !t.pinned)
+            .unwrap_or(self.tabs.len());
+        self.tabs.insert(first_unpinned, entry);
+
+        self.persist_pinned_tabs();
+        self.push_state_to_shell();
+        let msg = if now_pinned {
+            if self.is_en() {
+                "📌 Tab pinned to left of tab bar (persists across restarts)"
+            } else {
+                "📌 Đã ghim cố định tab sang bên trái (tự giữ lại khi mở lại trình duyệt)"
+            }
+        } else if self.is_en() {
+            "📌 Unpinned tab"
+        } else {
+            "📌 Đã bỏ ghim tab"
+        };
+        self.show_toast(msg);
+    }
+
+    fn toggle_mute_tab(&mut self, target_id: Option<u64>) {
+        let id = target_id.unwrap_or(self.active_tab_id);
+        let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        let next_muted = !self.tabs[idx].muted;
+        self.tabs[idx].muted = next_muted;
+        if let Some(ref wv) = self.tabs[idx].webview {
+            Self::apply_tab_mute_to_webview(wv, next_muted);
+        }
+        if self.tabs[idx].pinned {
+            self.persist_pinned_tabs();
+        }
+        self.push_state_to_shell();
+        let msg = if next_muted {
+            if self.is_en() {
+                "🔇 Tab audio muted (Ctrl+M)"
+            } else {
+                "🔇 Đã tắt âm thanh tab này (Ctrl+M)"
+            }
+        } else if self.is_en() {
+            "🔊 Tab audio unmuted (Ctrl+M)"
+        } else {
+            "🔊 Đã bật lại âm thanh tab (Ctrl+M)"
+        };
+        self.show_toast(msg);
+    }
+
+    fn hibernate_single_tab(&mut self, id: u64) {
+        let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        if self.tabs[idx].url == "banana://newtab" || self.tabs[idx].hibernated {
+            return;
+        }
+        self.tabs[idx].webview = None;
+        self.tabs[idx].hibernated = true;
+        self.tabs[idx].audio_only = false;
+        self.tabs[idx].has_video = false;
+        self.tabs[idx].audible = false;
+        let (_, after_mb, _) = trim_all_browser_memory(self.eco_qos_enabled);
+        self.relayout();
+        self.push_state_to_shell();
+        let msg = if self.is_en() {
+            format!("💤 Tab hibernated to 0 MB renderer RAM (Browser RAM: {after_mb} MB)")
+        } else {
+            format!("💤 Đã đóng băng tab về 0 MB RAM (RAM trình duyệt: {after_mb} MB)")
+        };
+        self.show_toast(&msg);
+    }
+
     fn wake_tab_by_index(&mut self, idx: usize) {
         if idx >= self.tabs.len() {
             return;
@@ -1098,18 +1352,35 @@ impl BrowserApp {
         let tab_id = self.tabs[idx].id;
         let cid = self.tabs[idx].container_id.clone();
         let url = self.tabs[idx].url.clone();
+        let muted = self.tabs[idx].muted;
         self.tabs[idx].hibernated = false;
         self.tabs[idx].last_active = Instant::now();
         if url != "banana://newtab" && self.tabs[idx].webview.is_none() {
-            self.tabs[idx].webview = self.spawn_tab_webview(tab_id, &cid, &url);
+            self.tabs[idx].webview = self.spawn_tab_webview(tab_id, &cid, &url, muted);
         }
     }
 
     fn close_tab(&mut self, id: u64) {
+        self.close_tab_internal(id, false);
+    }
+
+    fn close_tab_internal(&mut self, id: u64, force_close_pinned: bool) {
         let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
             return;
         };
+        if self.tabs[idx].pinned && !force_close_pinned {
+            self.show_toast(if self.is_en() {
+                "📌 Pinned tab is protected — right-click tab to Unpin or Close."
+            } else {
+                "📌 Tab đang ghim được khóa bảo vệ — bấm chuột phải vào tab để Bỏ ghim hoặc Đóng."
+            });
+            return;
+        }
+        let was_pinned = self.tabs[idx].pinned;
         let removed = self.tabs.remove(idx);
+        if was_pinned {
+            self.persist_pinned_tabs();
+        }
         self.downloader.clear_tab_media(removed.id);
         if removed.url != "banana://newtab" {
             self.last_closed_tab = Some(ClosedTabRecord {
@@ -1157,11 +1428,16 @@ impl BrowserApp {
     fn hibernate_background_tabs(&mut self) -> usize {
         let mut count = 0usize;
         for tab in &mut self.tabs {
-            if tab.id != self.active_tab_id && !tab.hibernated && tab.url != "banana://newtab" {
+            if tab.id != self.active_tab_id
+                && !tab.hibernated
+                && !(tab.audible && !tab.muted)
+                && tab.url != "banana://newtab"
+            {
                 tab.webview = None;
                 tab.hibernated = true;
                 tab.audio_only = false;
                 tab.has_video = false;
+                tab.audible = false;
                 count += 1;
             }
         }
@@ -1191,11 +1467,13 @@ impl BrowserApp {
             if tab.id != self.active_tab_id
                 && !tab.hibernated
                 && !tab.audio_only
+                && !(tab.audible && !tab.muted)
                 && tab.url != "banana://newtab"
                 && now.duration_since(tab.last_active).as_secs() >= AUTO_HIBERNATE_IDLE_SECS
             {
                 tab.webview = None;
                 tab.hibernated = true;
+                tab.audible = false;
                 changed = true;
             }
         }
@@ -1214,6 +1492,7 @@ impl BrowserApp {
                             t.id != self.active_tab_id
                                 && !t.hibernated
                                 && !t.audio_only
+                                && !(t.audible && !t.muted)
                                 && t.url != "banana://newtab"
                         })
                         .min_by_key(|(_, t)| t.last_active)
@@ -1221,6 +1500,7 @@ impl BrowserApp {
                     {
                         self.tabs[oldest_idx].webview = None;
                         self.tabs[oldest_idx].hibernated = true;
+                        self.tabs[oldest_idx].audible = false;
                         let _ = trim_all_browser_memory(self.eco_qos_enabled);
                         changed = true;
                     }
@@ -1294,6 +1574,12 @@ impl BrowserApp {
         let active_profile_bookmarks_count = self.bookmarks.count_for(&active_bm_cid);
         let (bar_nodes, other_bookmarks_count) =
             self.bookmarks.compute_bar_layout_for(&active_bm_cid);
+        let speed_dial_customized = self.homepage.is_customized_for(&active_bm_cid);
+        let speed_dial_items = self.homepage.items_for(
+            &active_bm_cid,
+            &self.settings.language,
+            self.is_msix_store,
+        );
 
         let snapshot = UiStateSnapshot {
             platform: std::env::consts::OS.to_string(),
@@ -1303,6 +1589,10 @@ impl BrowserApp {
             is_msix_store: self.is_msix_store,
             is_default_browser: self.is_default_browser,
             search_engine: self.settings.search_engine.clone(),
+            custom_home_url: self.settings.custom_home_url.clone(),
+            open_home_on_startup: self.settings.open_home_on_startup,
+            speed_dial_customized,
+            speed_dial_items,
             show_bookmarks_bar: self.settings.show_bookmarks_bar,
             compact_bookmarks_bar: self.settings.compact_bookmarks_bar,
             active_tab_bookmarked,
@@ -1321,6 +1611,9 @@ impl BrowserApp {
                     url: t.url.clone(),
                     favicon_url: t.favicon_url.clone(),
                     container_id: t.container_id.clone(),
+                    pinned: t.pinned,
+                    muted: t.muted,
+                    audible: t.audible,
                     hibernated: t.hibernated,
                     audio_only: t.audio_only,
                     has_video: t.has_video,
@@ -1585,6 +1878,8 @@ impl BrowserApp {
                 match self.containers.delete_profile(&id) {
                     Ok(removed_name) => {
                         let _ = self.bookmarks.delete_by_container(&id);
+                        self.homepage.delete_by_container(&id);
+                        self.persist_pinned_tabs();
                         self.proxy_relays.remove_profile(&id);
                         let _ = trim_all_browser_memory(self.eco_qos_enabled);
                         self.relayout();
@@ -1641,10 +1936,241 @@ impl BrowserApp {
             ShellCommand::SwitchPrevTab => self.cycle_tab(-1),
             ShellCommand::SwitchTabIndex { index } => self.switch_tab_one_based(index),
             ShellCommand::CloseTab { id } => self.close_tab(id),
+            ShellCommand::TogglePinTab { id } => self.toggle_pin_tab(id),
+            ShellCommand::ToggleMuteTab { id } => self.toggle_mute_tab(id),
+            ShellCommand::DuplicateTab { id } => {
+                if let Some((cid, url)) = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == id)
+                    .map(|t| (t.container_id.clone(), t.url.clone()))
+                {
+                    self.create_tab(&cid, &url, true);
+                }
+            }
+            ShellCommand::HibernateSingleTab { id } => self.hibernate_single_tab(id),
+            ShellCommand::OpenTabContextMenu { id, x, y } => {
+                let Some(tab_idx) = self.tabs.iter().position(|t| t.id == id) else {
+                    return;
+                };
+                let tab_pinned = self.tabs[tab_idx].pinned;
+                let tab_muted = self.tabs[tab_idx].muted;
+                let can_hibernate =
+                    !self.tabs[tab_idx].hibernated && self.tabs[tab_idx].url != "banana://newtab";
+                let can_reload = self.tabs[tab_idx].url != "banana://newtab";
+                let has_other_unpinned = self
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .any(|(i, t)| i != tab_idx && !t.pinned);
+                let has_right_unpinned = self
+                    .tabs
+                    .iter()
+                    .skip(tab_idx + 1)
+                    .any(|t| !t.pinned);
+
+                let (entries, actions) = build_tab_context_menu_model(
+                    tab_pinned,
+                    tab_muted,
+                    can_hibernate,
+                    can_reload,
+                    has_other_unpinned,
+                    has_right_unpinned,
+                    self.is_en(),
+                );
+                let scale = self.window.scale_factor();
+                let origin = self.window.inner_position().unwrap_or_default();
+                let screen_x = origin.x + (x * scale).round() as i32;
+                let screen_y = origin.y + (y * scale).round() as i32;
+
+                if let Some(cmd_id) = show_native_bookmark_popup_menu(
+                    &entries,
+                    &self.shell_webview,
+                    screen_x,
+                    screen_y,
+                    x,
+                    y,
+                ) {
+                    if let Some(act) = actions.get(cmd_id.saturating_sub(1)).cloned() {
+                        match act {
+                            TabContextMenuAction::TogglePin => self.toggle_pin_tab(Some(id)),
+                            TabContextMenuAction::ToggleMute => self.toggle_mute_tab(Some(id)),
+                            TabContextMenuAction::Duplicate => {
+                                if let Some((cid, url)) = self
+                                    .tabs
+                                    .iter()
+                                    .find(|t| t.id == id)
+                                    .map(|t| (t.container_id.clone(), t.url.clone()))
+                                {
+                                    self.create_tab(&cid, &url, true);
+                                }
+                            }
+                            TabContextMenuAction::Hibernate => self.hibernate_single_tab(id),
+                            TabContextMenuAction::Reload => {
+                                if let Some(idx) = self.tabs.iter().position(|t| t.id == id) {
+                                    if self.tabs[idx].hibernated {
+                                        self.wake_tab_by_index(idx);
+                                        self.relayout();
+                                        self.push_state_to_shell();
+                                    } else if let Some(ref wv) = self.tabs[idx].webview {
+                                        let _ = wv.evaluate_script("location.reload();");
+                                    }
+                                }
+                            }
+                            TabContextMenuAction::CloseTab => self.close_tab_internal(id, true),
+                            TabContextMenuAction::CloseOtherTabs => {
+                                let to_close: Vec<u64> = self
+                                    .tabs
+                                    .iter()
+                                    .filter(|t| t.id != id && !t.pinned)
+                                    .map(|t| t.id)
+                                    .collect();
+                                for tid in to_close {
+                                    self.downloader.clear_tab_media(tid);
+                                }
+                                self.tabs.retain(|t| t.id == id || t.pinned);
+                                self.switch_tab(id);
+                                let _ = trim_all_browser_memory(self.eco_qos_enabled);
+                            }
+                            TabContextMenuAction::CloseTabsToRight => {
+                                if let Some(cur_pos) = self.tabs.iter().position(|t| t.id == id) {
+                                    let to_close: Vec<u64> = self
+                                        .tabs
+                                        .iter()
+                                        .skip(cur_pos + 1)
+                                        .filter(|t| !t.pinned)
+                                        .map(|t| t.id)
+                                        .collect();
+                                    for tid in &to_close {
+                                        self.downloader.clear_tab_media(*tid);
+                                    }
+                                    let close_set: HashSet<u64> = to_close.into_iter().collect();
+                                    self.tabs.retain(|t| !close_set.contains(&t.id));
+                                    if !self.tabs.iter().any(|t| t.id == self.active_tab_id) {
+                                        self.switch_tab(id);
+                                    } else {
+                                        self.relayout();
+                                        self.push_state_to_shell();
+                                    }
+                                    let _ = trim_all_browser_memory(self.eco_qos_enabled);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             ShellCommand::UndoCloseTab => self.undo_close_tab(),
             ShellCommand::Navigate { url } => {
                 self.deck_open = false;
                 self.navigate_active_tab(&url);
+            }
+            ShellCommand::NavHome => {
+                self.deck_open = false;
+                let home = self.settings.effective_home_url();
+                self.navigate_active_tab(&home);
+            }
+            ShellCommand::UpsertSpeedDial {
+                id,
+                title,
+                url,
+                tag,
+            } => {
+                let cid = self.active_bookmark_container_id();
+                let is_edit = id.is_some();
+                match self.homepage.upsert_shortcut(
+                    &cid,
+                    id,
+                    &title,
+                    &url,
+                    &tag,
+                    &self.settings.language,
+                    self.is_msix_store,
+                ) {
+                    Ok(saved) => {
+                        self.push_state_to_shell();
+                        let prof = self.containers.get_profile(&cid);
+                        let p_lbl = if self.is_en() { prof.name_en } else { prof.name_vi };
+                        let msg = if is_edit {
+                            if self.is_en() {
+                                format!("✓ Updated '{}' on {} Homepage", saved.title, p_lbl)
+                            } else {
+                                format!("✓ Đã cập nhật lối tắt '{}' trên Trang chủ {}", saved.title, p_lbl)
+                            }
+                        } else if self.is_en() {
+                            format!("+ Added '{}' to {} Homepage", saved.title, p_lbl)
+                        } else {
+                            format!("+ Đã thêm '{}' vào Trang chủ Hồ sơ {}", saved.title, p_lbl)
+                        };
+                        self.show_toast(&msg);
+                    }
+                    Err(err) => self.show_toast(&err),
+                }
+            }
+            ShellCommand::RemoveSpeedDial { id } => {
+                let cid = self.active_bookmark_container_id();
+                if self.homepage.remove_shortcut(
+                    &cid,
+                    id,
+                    &self.settings.language,
+                    self.is_msix_store,
+                ) {
+                    self.push_state_to_shell();
+                }
+            }
+            ShellCommand::MoveSpeedDial { id, delta } => {
+                let cid = self.active_bookmark_container_id();
+                if self.homepage.move_shortcut(
+                    &cid,
+                    id,
+                    delta,
+                    &self.settings.language,
+                    self.is_msix_store,
+                ) {
+                    self.push_state_to_shell();
+                }
+            }
+            ShellCommand::ResetSpeedDial => {
+                let cid = self.active_bookmark_container_id();
+                let _ = self.homepage.reset_profile(&cid);
+                self.push_state_to_shell();
+                self.show_toast(if self.is_en() {
+                    "↺ Restored default Homepage shortcuts for this profile."
+                } else {
+                    "↺ Đã khôi phục các ô Trang chủ mặc định cho Hồ sơ này."
+                });
+            }
+            ShellCommand::SetHomeConfig {
+                custom_home_url,
+                open_home_on_startup,
+            } => {
+                let trimmed = custom_home_url.trim();
+                if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("banana://newtab") {
+                    self.settings.custom_home_url.clear();
+                    self.settings.open_home_on_startup = false;
+                    self.settings.save(&self.data_dir);
+                    self.push_state_to_shell();
+                    self.show_toast(if self.is_en() {
+                        "🏠 Home button set to Banana Speed Dial New Tab."
+                    } else {
+                        "🏠 Đã đặt nút Home về Trang chủ Banana Speed Dial."
+                    });
+                } else {
+                    match normalize_shortcut_url(trimmed) {
+                        Ok(clean_url) => {
+                            self.settings.custom_home_url = clean_url.clone();
+                            self.settings.open_home_on_startup = open_home_on_startup;
+                            self.settings.save(&self.data_dir);
+                            self.push_state_to_shell();
+                            let msg = if self.is_en() {
+                                format!("🏠 Custom Home URL saved: {clean_url}")
+                            } else {
+                                format!("🏠 Đã lưu trang chủ tùy chỉnh: {clean_url}")
+                            };
+                            self.show_toast(&msg);
+                        }
+                        Err(err) => self.show_toast(&err),
+                    }
+                }
             }
             ShellCommand::NavBack => {
                 self.eval_on_active_tab(
@@ -2624,6 +3150,9 @@ impl BrowserApp {
                             self.relayout();
                             self.push_state_to_shell();
                         }
+                        "toggle_mute" => {
+                            self.toggle_mute_tab(None);
+                        }
                         _ => {}
                     }
                 }
@@ -2658,6 +3187,18 @@ impl BrowserApp {
                     }
                 }
             }
+            "audio_playing" => {
+                let audible = val
+                    .get("audible")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    if t.audible != audible {
+                        t.audible = audible;
+                        self.push_state_to_shell();
+                    }
+                }
+            }
             "spa_url_changed" => {
                 let new_url = val.get("url").and_then(|v| v.as_str()).unwrap_or("");
                 let new_title = val.get("title").and_then(|v| v.as_str()).unwrap_or("");
@@ -2665,14 +3206,20 @@ impl BrowserApp {
                     && !new_url.starts_with("about:blank")
                     && !new_url.starts_with("data:")
                 {
+                    let mut pinned_dirty = false;
                     if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                         if t.url != new_url {
                             t.url = new_url.to_string();
                             self.downloader.prune_stale_spa_permalinks(tab_id, new_url);
+                            pinned_dirty = t.pinned;
                         }
-                        if !new_title.trim().is_empty() {
+                        if !new_title.trim().is_empty() && t.title != new_title.trim() {
                             t.title = new_title.trim().to_string();
+                            pinned_dirty = pinned_dirty || t.pinned;
                         }
+                    }
+                    if pinned_dirty {
+                        self.persist_pinned_tabs();
                     }
                     self.push_state_to_shell();
                 }
@@ -3241,9 +3788,12 @@ fn run_headless_self_test() -> i32 {
     println!("[16/17] Per-Profile Isolated Bookmarks, 1:1 Brave Multi-Profile Mapping & Legacy Split -> verified=true");
 
     run_download_history_self_test();
-    println!("[17/17] Persistent Download History (downloads_history.json) & Custom Download Folder -> verified=true");
+    println!("[17/18] Persistent Download History (downloads_history.json) & Custom Download Folder -> verified=true");
 
-    println!("=== ALL 17 SELF-TESTS PASSED ===");
+    run_homepage_and_pinned_tabs_self_test();
+    println!("[18/18] Per-Profile Customizable Homepage (speed_dial.json), Custom Home URL & Persistent Pinned Tabs -> verified=true");
+
+    println!("=== ALL 18 SELF-TESTS PASSED ===");
     0
 }
 
@@ -3510,23 +4060,43 @@ fn main() {
                 }
                 AppEvent::TabTitleChanged { tab_id, title } => {
                     if !title.trim().is_empty() {
+                        let mut pinned_dirty = false;
                         if let Some(t) = app.tabs.iter_mut().find(|t| t.id == tab_id) {
-                            t.title = title;
+                            if t.title != title {
+                                t.title = title;
+                                pinned_dirty = t.pinned;
+                            }
+                        }
+                        if pinned_dirty {
+                            app.persist_pinned_tabs();
                         }
                         app.push_state_to_shell();
                     }
                 }
                 AppEvent::TabUrlChanged { tab_id, url } => {
                     if !url.starts_with("about:blank") && !url.starts_with("data:") {
+                        let mut pinned_dirty = false;
                         if let Some(t) = app.tabs.iter_mut().find(|t| t.id == tab_id) {
                             if t.url != url {
                                 if t.favicon_url.is_empty() {
                                     t.favicon_url = BrowserApp::default_favicon_for_url(&url);
                                 }
                                 t.url = url;
+                                pinned_dirty = t.pinned;
                             }
                         }
+                        if pinned_dirty {
+                            app.persist_pinned_tabs();
+                        }
                         app.push_state_to_shell();
+                    }
+                }
+                AppEvent::TabAudioStateChanged { tab_id, audible } => {
+                    if let Some(t) = app.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        if t.audible != audible {
+                            t.audible = audible;
+                            app.push_state_to_shell();
+                        }
                     }
                 }
                 AppEvent::TabNewWindowReq { container_id, url } => {

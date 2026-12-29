@@ -205,6 +205,53 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   .tab-item.tab-compact:not(.active) .tab-sleep-pill {
     display: none;
   }
+  .tab-item.tab-pinned {
+    flex: 0 0 42px;
+    width: 42px;
+    min-width: 42px !important;
+    max-width: 42px;
+    justify-content: center;
+    padding: 0;
+    gap: 0;
+  }
+  .tab-audio-btn {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    border: none;
+    background: rgba(138, 180, 248, 0.14);
+    color: var(--blue-focus);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    z-index: 2;
+    flex-shrink: 0;
+    transition: background 0.12s ease, color 0.12s ease, transform 0.1s ease;
+  }
+  .tab-audio-btn:hover {
+    background: rgba(138, 180, 248, 0.28);
+    color: #FFFFFF;
+    transform: scale(1.06);
+  }
+  .tab-audio-btn.is-muted {
+    background: rgba(248, 113, 113, 0.16);
+    color: #F87171;
+  }
+  .tab-audio-btn.is-muted:hover {
+    background: rgba(248, 113, 113, 0.3);
+    color: #FFFFFF;
+  }
+  .tab-audio-btn.is-pinned-audio {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    width: 14px;
+    height: 14px;
+    background: #23252C;
+    border: 1px solid #3E424E;
+  }
 
   /* Open Tabs Search Popover Rows */
   .open-tab-row {
@@ -1388,6 +1435,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     gap: 10px;
   }
   .speed-card {
+    position: relative;
     background: #26282E;
     border: 1px solid #343740;
     border-radius: 12px;
@@ -1400,7 +1448,30 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     background: #2D3038;
     transform: translateY(-1px);
   }
-  .speed-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+  .speed-card.speed-add-card {
+    background: rgba(38, 40, 46, 0.52);
+    border: 1px dashed #3E424E;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 92px;
+    color: var(--text-muted);
+  }
+  .speed-card.speed-add-card:hover {
+    background: #2B2E36;
+    border-color: var(--banana);
+    color: #FFFFFF;
+  }
+  .speed-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+    min-height: 30px;
+    gap: 6px;
+  }
   .speed-icon {
     width: 30px;
     height: 30px;
@@ -1410,6 +1481,13 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    flex-shrink: 0;
+  }
+  .speed-icon img {
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    object-fit: contain;
   }
   .speed-tag {
     font-size: 10px;
@@ -1418,9 +1496,151 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     background: #1D1E22;
     color: var(--text-muted);
     font-family: var(--mono);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 106px;
   }
-  .speed-name { font-weight: 600; font-size: 13px; margin-bottom: 2px; color: #F1F3F5; }
-  .speed-url { font-size: 11px; color: var(--text-dim); font-family: var(--mono); }
+  .speed-card:hover .speed-tag {
+    display: none;
+  }
+  .speed-actions {
+    display: none;
+    align-items: center;
+    gap: 3px;
+    margin-left: auto;
+  }
+  .speed-card:hover .speed-actions {
+    display: inline-flex;
+  }
+  .speed-act-btn {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    border: 1px solid #3D414D;
+    background: #1C1E24;
+    color: var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    font-size: 11px;
+    transition: background 0.1s ease, color 0.1s ease, border-color 0.1s ease;
+  }
+  .speed-act-btn:hover {
+    background: #353945;
+    color: #FFFFFF;
+    border-color: #5A6072;
+  }
+  .speed-act-btn.del:hover {
+    background: rgba(232, 17, 35, 0.22);
+    color: #FCA5A5;
+    border-color: rgba(248, 113, 113, 0.55);
+  }
+  .speed-name {
+    font-weight: 600;
+    font-size: 13px;
+    margin-bottom: 2px;
+    color: #F1F3F5;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .speed-url {
+    font-size: 11px;
+    color: var(--text-dim);
+    font-family: var(--mono);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .nt-customize-bar {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 14px;
+  }
+  .nt-mini-btn {
+    height: 26px;
+    padding: 0 11px;
+    border-radius: 999px;
+    border: 1px solid #32353E;
+    background: rgba(38, 40, 46, 0.72);
+    color: var(--text-muted);
+    font-family: var(--sans);
+    font-size: 11px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  }
+  .nt-mini-btn:hover {
+    background: #2E3139;
+    border-color: #4D5260;
+    color: #FFFFFF;
+  }
+  .hp-modal-backdrop {
+    display: none;
+    position: fixed;
+    inset: 82px 0 0 0;
+    background: rgba(12, 13, 16, 0.68);
+    z-index: 820;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+  body.has-bm-bar .hp-modal-backdrop {
+    inset: 110px 0 0 0;
+  }
+  .hp-modal-backdrop.open {
+    display: flex;
+  }
+  .hp-modal-card {
+    width: 100%;
+    max-width: 430px;
+    background: #24262C;
+    border: 1px solid #3D414D;
+    border-radius: 14px;
+    padding: 16px;
+    box-shadow: 0 20px 48px rgba(0, 0, 0, 0.58);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .hp-bm-picks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    max-height: 86px;
+    overflow-y: auto;
+    padding: 2px 0;
+  }
+  .hp-bm-chip {
+    height: 23px;
+    max-width: 180px;
+    padding: 0 8px;
+    border-radius: 999px;
+    border: 1px solid #363A45;
+    background: #1B1D22;
+    color: var(--text-main);
+    font-size: 11px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .hp-bm-chip:hover {
+    border-color: var(--banana);
+    background: #2B2E37;
+  }
 
   .sleep-card {
     max-width: 480px;
@@ -1548,6 +1768,12 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
         <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
         <polyline points="21 3 21 9 15 9"></polyline>
+      </svg>
+    </button>
+    <button class="chrome-icon-btn" id="btn-toolbar-home" onclick="sendCmd({type:'nav_home'})" title="Home (Alt+Home)">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+        <path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+        <polyline points="9 22 9 12 15 12 15 22"></polyline>
       </svg>
     </button>
 
@@ -1774,7 +2000,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
             <span class="cmenu-badge">0 MB</span>
           </button>
 
-          <button class="cmenu-item" onclick="sendCmd({type:'navigate', url:'banana://newtab'})">
+          <button class="cmenu-item" onclick="sendCmd({type:'nav_home'})">
             <span class="cmenu-left">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
               <span data-i18n="menu_home">Speed Dial Home</span>
@@ -2172,6 +2398,75 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       </div>
 
       <div class="speed-grid" id="speed-grid"></div>
+
+      <div class="nt-customize-bar" id="nt-customize-bar">
+        <button type="button" class="nt-mini-btn" id="btn-nt-add-shortcut" onclick="openShortcutModal(null)">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#F5C518" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          <span id="lbl-nt-add-shortcut">Add Shortcut</span>
+        </button>
+        <button type="button" class="nt-mini-btn" id="btn-nt-home-settings" onclick="openHomeConfigModal()">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          <span id="lbl-nt-home-settings">Customize Home</span>
+        </button>
+        <button type="button" class="nt-mini-btn" id="btn-nt-reset-shortcuts" style="display:none" onclick="sendCmd({type:'reset_speed_dial'})">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+          <span id="lbl-nt-reset-shortcuts">Reset Defaults</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= HOMEPAGE SHORTCUT & CUSTOM HOME URL MODAL ================= -->
+  <div class="hp-modal-backdrop" id="hp-modal-backdrop" onclick="if(event.target===this) closeHomepageModal()">
+    <div class="hp-modal-card">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <div style="display:flex;align-items:center;gap:7px;min-width:0">
+          <span id="hp-modal-prof-dot" style="width:9px;height:9px;border-radius:50%;background:#3B82F6;flex-shrink:0"></span>
+          <strong style="font-size:13.5px;color:#FFFFFF;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" id="hp-modal-title">Add Homepage Shortcut</strong>
+        </div>
+        <button type="button" class="chrome-icon-btn" style="width:24px;height:24px" onclick="closeHomepageModal()">✕</button>
+      </div>
+
+      <!-- Mode A: Add / Edit Speed Dial Shortcut -->
+      <div id="hp-shortcut-form" style="display:flex;flex-direction:column;gap:8px">
+        <div style="font-size:11.5px;color:var(--text-muted);line-height:1.35" id="hp-shortcut-sub">Saved independently for this isolated profile (0 MB extra RAM).</div>
+        <input id="hp-inp-title" type="text" class="editor-field" maxlength="36" placeholder="Shortcut name (e.g. Shopee Seller, Facebook)..." />
+        <input id="hp-inp-url" type="text" class="editor-field" spellcheck="false" style="font-family:var(--mono);font-size:11.5px" placeholder="Website URL (e.g. banhang.shopee.vn or https://...)" />
+        <input id="hp-inp-tag" type="text" class="editor-field" maxlength="20" placeholder="Optional badge label (e.g. Main Shop, Daily)..." />
+
+        <div id="hp-bm-quick-wrap" style="display:none;flex-direction:column;gap:4px">
+          <span style="font-size:11px;color:var(--text-muted)" id="hp-bm-quick-lbl">Quick-pick from this profile's Bookmarks:</span>
+          <div class="hp-bm-picks" id="hp-bm-picks"></div>
+        </div>
+
+        <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:2px">
+          <button type="button" class="pill-btn" onclick="closeHomepageModal()" id="hp-btn-cancel-1">Cancel</button>
+          <button type="button" class="pill-btn cta-gold" onclick="submitShortcutModal()" id="hp-btn-save-1">Save Shortcut</button>
+        </div>
+      </div>
+
+      <!-- Mode B: Home Button & Startup URL Settings -->
+      <div id="hp-homeurl-form" style="display:none;flex-direction:column;gap:9px">
+        <div style="font-size:11.5px;color:var(--text-muted);line-height:1.4" id="hp-homeurl-sub">Choose what opens when you click the Home button on the toolbar:</div>
+        <div style="display:flex;gap:6px">
+          <button type="button" class="pill-btn" style="flex:1" id="hp-mode-speeddial" onclick="selectHomeUrlMode('speeddial')">Banana Speed Dial</button>
+          <button type="button" class="pill-btn" style="flex:1" id="hp-mode-custom" onclick="selectHomeUrlMode('custom')">Custom Website</button>
+        </div>
+        <div id="hp-custom-url-wrap" style="display:none;flex-direction:column;gap:7px">
+          <input id="hp-custom-home-inp" type="text" class="editor-field" spellcheck="false" style="font-family:var(--mono);font-size:11.5px" placeholder="https://www.google.com or https://banhang.shopee.vn" />
+          <label style="display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--text-main);cursor:pointer">
+            <input type="checkbox" id="hp-open-startup-chk" />
+            <span id="hp-open-startup-lbl">Also open this page automatically on browser startup</span>
+          </label>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:4px">
+          <button type="button" class="pill-btn" onclick="sendCmd({type:'reset_speed_dial'}); closeHomepageModal()" id="hp-btn-reset-cards">↺ Reset Tiles</button>
+          <div style="display:flex;gap:6px">
+            <button type="button" class="pill-btn" onclick="closeHomepageModal()" id="hp-btn-cancel-2">Cancel</button>
+            <button type="button" class="pill-btn cta-gold" onclick="submitHomeConfigModal()" id="hp-btn-save-2">Save</button>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -2402,26 +2697,370 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     sendCmd({ type: 'toggle_deck', tab });
   }
 
-  function renderSpeedCards() {
-    const grid = document.getElementById('speed-grid');
+  let lastSpeedGridSig = '';
+  let editingShortcutId = null;
+  let selectedHomeMode = 'speeddial';
+
+  function speakerSvgIcon(muted, size) {
+    const s = size || 11;
+    if (muted) {
+      return `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`;
+    }
+    return `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
+  }
+
+  function pinSvgIcon(size) {
+    const s = size || 11;
+    return `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="17" x2="12" y2="22"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/></svg>`;
+  }
+
+  function getActiveHomepageCards() {
+    if (lastState && Array.isArray(lastState.speed_dial_items) && lastState.speed_dial_items.length > 0) {
+      return lastState.speed_dial_items.map(it => ({
+        id: it.id,
+        url: it.url,
+        svg: it.svg || 'globe',
+        tag: it.tag || '',
+        name: it.title || it.host || it.url,
+        host: it.host || it.url
+      }));
+    }
+    if (lastState && lastState.speed_dial_customized && Array.isArray(lastState.speed_dial_items)) {
+      return [];
+    }
     const isMsix = !!(lastState && lastState.is_msix_store);
     const rawList = SPEED_CARDS[currentLang] || SPEED_CARDS.en;
-    const list = rawList.map((item, idx) => {
+    return rawList.map((item, idx) => {
       if (isMsix && idx === 1) {
         return currentLang === 'vi'
-          ? { url: 'https://learn.microsoft.com', svg: 'book', tag: 'Tài Liệu Kỹ Thuật', name: 'Microsoft Learn', host: 'learn.microsoft.com' }
-          : { url: 'https://learn.microsoft.com', svg: 'book', tag: 'Docs & Reference', name: 'Microsoft Learn', host: 'learn.microsoft.com' };
+          ? { id: idx + 1, url: 'https://learn.microsoft.com', svg: 'book', tag: 'Tài Liệu Kỹ Thuật', name: 'Microsoft Learn', host: 'learn.microsoft.com' }
+          : { id: idx + 1, url: 'https://learn.microsoft.com', svg: 'book', tag: 'Docs & Reference', name: 'Microsoft Learn', host: 'learn.microsoft.com' };
       }
-      return item;
+      return { id: idx + 1, ...item };
     });
-    grid.innerHTML = list.map(item => `
-      <div class="speed-card" onclick="openQuick('${item.url}')">
-        <div class="speed-top"><span class="speed-icon">${SVG_ICONS[item.svg] || SVG_ICONS.globe}</span><span class="speed-tag">${item.tag}</span></div>
-        <div class="speed-name">${item.name}</div>
-        <div class="speed-url">${item.host}</div>
-      </div>
-    `).join('');
   }
+
+  function renderSpeedCards(forceRebuild) {
+    const grid = document.getElementById('speed-grid');
+    if (!grid) return;
+    const isEn = currentLang === 'en';
+    const list = getActiveHomepageCards();
+    const activeBmCid = (lastState && lastState.active_bookmark_container_id) || 'personal';
+    const isCustomized = !!(lastState && lastState.speed_dial_customized);
+    const customHome = (lastState && lastState.custom_home_url) || '';
+
+    const addLbl = document.getElementById('lbl-nt-add-shortcut');
+    if (addLbl) addLbl.textContent = isEn ? 'Add Shortcut' : 'Thêm lối tắt';
+    const addBtn = document.getElementById('btn-nt-add-shortcut');
+    if (addBtn) addBtn.style.display = list.length < 16 ? 'inline-flex' : 'none';
+
+    const homeSetLbl = document.getElementById('lbl-nt-home-settings');
+    if (homeSetLbl) {
+      homeSetLbl.textContent = customHome
+        ? (isEn ? 'Home: Custom URL' : 'Home: Link riêng')
+        : (isEn ? 'Customize Home' : 'Cài đặt Trang chủ');
+    }
+    const resetBtn = document.getElementById('btn-nt-reset-shortcuts');
+    const resetLbl = document.getElementById('lbl-nt-reset-shortcuts');
+    if (resetBtn) resetBtn.style.display = isCustomized ? 'inline-flex' : 'none';
+    if (resetLbl) resetLbl.textContent = isEn ? 'Reset Defaults' : 'Khôi phục mặc định';
+
+    const sig = JSON.stringify([currentLang, activeBmCid, isCustomized, list]);
+    if (!forceRebuild && sig === lastSpeedGridSig) return;
+    lastSpeedGridSig = sig;
+
+    grid.innerHTML = '';
+    list.forEach((item, idx) => {
+      const card = document.createElement('div');
+      card.className = 'speed-card';
+      card.onclick = () => openQuick(item.url);
+
+      const top = document.createElement('div');
+      top.className = 'speed-top';
+
+      const iconWrap = document.createElement('span');
+      iconWrap.className = 'speed-icon';
+      const fbSvg = SVG_ICONS[item.svg] || fallbackSvgForUrl(item.url, activeBmCid);
+      let attachedFav = false;
+      try {
+        const u = new URL(item.url);
+        if ((u.protocol === 'http:' || u.protocol === 'https:') && u.hostname && u.hostname.includes('.') && !u.hostname.includes('vietcombank-verify')) {
+          const img = document.createElement('img');
+          img.src = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(u.hostname)}&sz=64`;
+          img.alt = '';
+          img.decoding = 'async';
+          img.onerror = () => { iconWrap.innerHTML = fbSvg; };
+          iconWrap.appendChild(img);
+          attachedFav = true;
+        }
+      } catch (_) {}
+      if (!attachedFav) iconWrap.innerHTML = fbSvg;
+      top.appendChild(iconWrap);
+
+      if (item.tag) {
+        const tagSpan = document.createElement('span');
+        tagSpan.className = 'speed-tag';
+        tagSpan.textContent = item.tag;
+        top.appendChild(tagSpan);
+      }
+
+      const actions = document.createElement('div');
+      actions.className = 'speed-actions';
+
+      if (idx > 0) {
+        const mvL = document.createElement('button');
+        mvL.type = 'button';
+        mvL.className = 'speed-act-btn';
+        mvL.title = isEn ? 'Move left' : 'Chuyển sang trái';
+        mvL.textContent = '‹';
+        mvL.onclick = (ev) => {
+          ev.stopPropagation();
+          sendCmd({ type: 'move_speed_dial', id: item.id, delta: -1 });
+        };
+        actions.appendChild(mvL);
+      }
+      if (idx < list.length - 1) {
+        const mvR = document.createElement('button');
+        mvR.type = 'button';
+        mvR.className = 'speed-act-btn';
+        mvR.title = isEn ? 'Move right' : 'Chuyển sang phải';
+        mvR.textContent = '›';
+        mvR.onclick = (ev) => {
+          ev.stopPropagation();
+          sendCmd({ type: 'move_speed_dial', id: item.id, delta: 1 });
+        };
+        actions.appendChild(mvR);
+      }
+
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'speed-act-btn';
+      editBtn.title = isEn ? 'Edit shortcut' : 'Sửa ô lối tắt';
+      editBtn.textContent = '✎';
+      editBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        openShortcutModal(item);
+      };
+      actions.appendChild(editBtn);
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'speed-act-btn del';
+      delBtn.title = isEn ? 'Remove from Homepage' : 'Xóa khỏi Trang chủ';
+      delBtn.textContent = '✕';
+      delBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        sendCmd({ type: 'remove_speed_dial', id: item.id });
+      };
+      actions.appendChild(delBtn);
+
+      top.appendChild(actions);
+      card.appendChild(top);
+
+      const nameDiv = document.createElement('div');
+      nameDiv.className = 'speed-name';
+      nameDiv.textContent = item.name;
+      card.appendChild(nameDiv);
+
+      const urlDiv = document.createElement('div');
+      urlDiv.className = 'speed-url';
+      urlDiv.textContent = item.host;
+      card.appendChild(urlDiv);
+
+      grid.appendChild(card);
+    });
+
+    if (list.length < 16 && (list.length === 0 || list.length % 4 !== 0)) {
+      const addCard = document.createElement('div');
+      addCard.className = 'speed-card speed-add-card';
+      addCard.onclick = () => openShortcutModal(null);
+      addCard.innerHTML = `
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        <span style="font-size:12px;font-weight:600">${isEn ? 'Add Shortcut' : 'Thêm lối tắt'}</span>
+      `;
+      grid.appendChild(addCard);
+    }
+  }
+
+  function currentHomepageProfileMeta() {
+    const isEn = currentLang === 'en';
+    if (!lastState || !lastState.containers) {
+      return { name: isEn ? 'Personal' : 'Cá nhân', color: '#3B82F6', cid: 'personal' };
+    }
+    const cid = lastState.active_bookmark_container_id || 'personal';
+    const c = lastState.containers.find(x => x.id === cid) || lastState.containers[0];
+    return {
+      name: isEn ? c.name_en : c.name_vi,
+      color: c.color || '#3B82F6',
+      cid
+    };
+  }
+
+  function openShortcutModal(item) {
+    const isEn = currentLang === 'en';
+    const prof = currentHomepageProfileMeta();
+    editingShortcutId = item ? item.id : null;
+
+    document.getElementById('hp-modal-prof-dot').style.background = prof.color;
+    document.getElementById('hp-modal-title').textContent = item
+      ? (isEn ? `Edit Shortcut · ${prof.name}` : `Sửa Lối Tắt · Hồ sơ ${prof.name}`)
+      : (isEn ? `Add Shortcut · ${prof.name}` : `Thêm Lối Tắt · Hồ sơ ${prof.name}`);
+    document.getElementById('hp-shortcut-sub').textContent = isEn
+      ? `Customized independently for profile "${prof.name}" (0 MB extra RAM).`
+      : `Lưu riêng biệt cho Hồ sơ "${prof.name}" (tốn 0 MB RAM phụ).`;
+
+    document.getElementById('hp-shortcut-form').style.display = 'flex';
+    document.getElementById('hp-homeurl-form').style.display = 'none';
+
+    const tInp = document.getElementById('hp-inp-title');
+    const uInp = document.getElementById('hp-inp-url');
+    const gInp = document.getElementById('hp-inp-tag');
+    tInp.placeholder = isEn ? 'Name (e.g. Shopee Seller, TikTok Shop)...' : 'Tên hiển thị (VD: Shopee Seller, KiotViet)...';
+    uInp.placeholder = isEn ? 'Website URL (e.g. banhang.shopee.vn)...' : 'Địa chỉ web (VD: banhang.shopee.vn)...';
+    gInp.placeholder = isEn ? 'Optional note badge (e.g. Main Shop)...' : 'Nhãn ghi chú tùy chọn (VD: Shop Chính)...';
+
+    tInp.value = item ? (item.name || '') : '';
+    uInp.value = item ? (item.url || '') : '';
+    gInp.value = item ? (item.tag || '') : '';
+
+    document.getElementById('hp-btn-cancel-1').textContent = isEn ? 'Cancel' : 'Hủy';
+    document.getElementById('hp-btn-save-1').textContent = item
+      ? (isEn ? 'Save Changes' : 'Lưu thay đổi')
+      : (isEn ? 'Add to Homepage' : 'Thêm vào Trang chủ');
+
+    // Populate 1-click quick-picks from this profile's Bookmarks!
+    const bmWrap = document.getElementById('hp-bm-quick-wrap');
+    const bmPicks = document.getElementById('hp-bm-picks');
+    const bmLbl = document.getElementById('hp-bm-quick-lbl');
+    if (bmLbl) {
+      bmLbl.textContent = isEn
+        ? `Or 1-click pick from ${prof.name} Bookmarks:`
+        : `Hoặc chọn nhanh 1-chạm từ Dấu trang ${prof.name}:`;
+    }
+    const existingUrls = new Set(getActiveHomepageCards().map(c => (c.url || '').replace(/\/$/, '').toLowerCase()));
+    const profBms = ((lastState && lastState.bookmarks) || []).filter(b => {
+      const bCid = b.container_id || 'personal';
+      const norm = (b.url || '').replace(/\/$/, '').toLowerCase();
+      return bCid === prof.cid && (!!item || !existingUrls.has(norm));
+    });
+
+    if (profBms.length > 0 && bmWrap && bmPicks) {
+      bmWrap.style.display = 'flex';
+      bmPicks.innerHTML = '';
+      profBms.slice(0, 16).forEach(b => {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'hp-bm-chip';
+        chip.title = `${b.title}\n${b.url}`;
+        chip.textContent = `★ ${b.title || b.url}`;
+        chip.onclick = () => {
+          tInp.value = (b.title || '').slice(0, 36);
+          uInp.value = b.url || '';
+          if (!gInp.value && b.folder) gInp.value = b.folder.split('/').pop().slice(0, 20);
+        };
+        bmPicks.appendChild(chip);
+      });
+    } else if (bmWrap) {
+      bmWrap.style.display = 'none';
+    }
+
+    document.getElementById('hp-modal-backdrop').classList.add('open');
+    setTimeout(() => { (item ? tInp : uInp).focus(); }, 25);
+  }
+
+  function submitShortcutModal() {
+    const title = (document.getElementById('hp-inp-title').value || '').trim();
+    const url = (document.getElementById('hp-inp-url').value || '').trim();
+    const tag = (document.getElementById('hp-inp-tag').value || '').trim();
+    if (!url) {
+      document.getElementById('hp-inp-url').focus();
+      return;
+    }
+    sendCmd({
+      type: 'upsert_speed_dial',
+      id: editingShortcutId,
+      title,
+      url,
+      tag
+    });
+    closeHomepageModal();
+  }
+
+  function selectHomeUrlMode(mode) {
+    selectedHomeMode = mode === 'custom' ? 'custom' : 'speeddial';
+    document.getElementById('hp-mode-speeddial').classList.toggle('active-gold', selectedHomeMode === 'speeddial');
+    document.getElementById('hp-mode-custom').classList.toggle('active-gold', selectedHomeMode === 'custom');
+    document.getElementById('hp-custom-url-wrap').style.display = selectedHomeMode === 'custom' ? 'flex' : 'none';
+    if (selectedHomeMode === 'custom') {
+      setTimeout(() => document.getElementById('hp-custom-home-inp').focus(), 20);
+    }
+  }
+
+  function openHomeConfigModal() {
+    const isEn = currentLang === 'en';
+    const prof = currentHomepageProfileMeta();
+    const curCustom = (lastState && lastState.custom_home_url) || '';
+    const openStartup = !!(lastState && lastState.open_home_on_startup);
+
+    document.getElementById('hp-modal-prof-dot').style.background = prof.color;
+    document.getElementById('hp-modal-title').textContent = isEn
+      ? 'Customize Home & Startup Page'
+      : 'Cài Đặt Nút Home & Trang Chủ';
+    document.getElementById('hp-shortcut-form').style.display = 'none';
+    document.getElementById('hp-homeurl-form').style.display = 'flex';
+
+    document.getElementById('hp-homeurl-sub').textContent = isEn
+      ? 'Choose what opens when clicking the Home button (🏠) on the toolbar:'
+      : 'Chọn trang sẽ mở khi anh bấm nút Home (🏠) trên thanh công cụ:';
+    document.getElementById('hp-mode-speeddial').textContent = isEn ? 'Banana Speed Dial (0 MB)' : 'Banana Speed Dial (0 MB)';
+    document.getElementById('hp-mode-custom').textContent = isEn ? 'Custom Website URL' : 'Đặt Link Trang Chủ Riêng';
+    document.getElementById('hp-custom-home-inp').value = curCustom;
+    document.getElementById('hp-open-startup-chk').checked = openStartup;
+    document.getElementById('hp-open-startup-lbl').textContent = isEn
+      ? 'Also open this custom URL automatically when launching browser'
+      : 'Tự động mở luôn trang này ngay khi khởi động trình duyệt';
+    document.getElementById('hp-btn-reset-cards').textContent = isEn
+      ? `↺ Reset ${prof.name} Tiles`
+      : `↺ Khôi phục ô ${prof.name}`;
+    document.getElementById('hp-btn-cancel-2').textContent = isEn ? 'Cancel' : 'Hủy';
+    document.getElementById('hp-btn-save-2').textContent = isEn ? 'Save' : 'Lưu cài đặt';
+
+    selectHomeUrlMode(curCustom ? 'custom' : 'speeddial');
+    document.getElementById('hp-modal-backdrop').classList.add('open');
+  }
+
+  function submitHomeConfigModal() {
+    const rawUrl = selectedHomeMode === 'custom'
+      ? (document.getElementById('hp-custom-home-inp').value || '').trim()
+      : '';
+    const openStartup = selectedHomeMode === 'custom' && !!document.getElementById('hp-open-startup-chk').checked;
+    sendCmd({
+      type: 'set_home_config',
+      custom_home_url: rawUrl,
+      open_home_on_startup: openStartup
+    });
+    closeHomepageModal();
+  }
+
+  function closeHomepageModal() {
+    editingShortcutId = null;
+    const modal = document.getElementById('hp-modal-backdrop');
+    if (modal) modal.classList.remove('open');
+  }
+
+  ['hp-inp-title', 'hp-inp-url', 'hp-inp-tag'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') submitShortcutModal();
+        else if (e.key === 'Escape') closeHomepageModal();
+      });
+    }
+  });
+  document.getElementById('hp-custom-home-inp').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') submitHomeConfigModal();
+    else if (e.key === 'Escape') closeHomepageModal();
+  });
 
   function sendCmd(payload) {
     if (window.ipc) {
@@ -2469,9 +3108,18 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
   window.addEventListener('keydown', (e) => {
     const primaryMod = isMacPlatform ? e.metaKey : e.ctrlKey;
-    if (e.key === 'Escape' && lastState && lastState.deck_open) {
+    if (e.key === 'Escape' && document.getElementById('hp-modal-backdrop').classList.contains('open')) {
+      e.preventDefault();
+      closeHomepageModal();
+    } else if (e.key === 'Escape' && lastState && lastState.deck_open) {
       e.preventDefault();
       sendCmd({ type: 'close_deck' });
+    } else if (e.altKey && e.key === 'Home') {
+      e.preventDefault();
+      sendCmd({ type: 'nav_home' });
+    } else if (e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && (e.code === 'KeyM' || e.key === 'm' || e.key === 'M')) {
+      e.preventDefault();
+      sendCmd({ type: 'toggle_mute_tab', id: null });
     } else if (e.ctrlKey && e.key === 'Tab') {
       e.preventDefault();
       sendCmd({ type: e.shiftKey ? 'switch_prev_tab' : 'switch_next_tab' });
@@ -2584,7 +3232,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     }
 
     document.getElementById('popover-title').textContent = getPaneTitle(currentDeckTab);
-    renderSpeedCards();
+    renderSpeedCards(true);
   }
 
   function submitDirectTurboDownload() {
@@ -2818,6 +3466,14 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       right.style.gap = '5px';
       right.style.flexShrink = '0';
 
+      if (t.pinned) {
+        const pBadge = document.createElement('span');
+        pBadge.className = 'tab-sleep-pill';
+        pBadge.style.color = '#F5C518';
+        pBadge.textContent = '📌';
+        right.appendChild(pBadge);
+      }
+
       if (isAct) {
         const actPill = document.createElement('span');
         actPill.style.fontSize = '9.5px';
@@ -2841,16 +3497,46 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         right.appendChild(aPill);
       }
 
-      const cls = document.createElement('button');
-      cls.className = 'tab-close';
-      cls.style.opacity = '0.88';
-      cls.title = isEn ? 'Close Tab' : 'Đóng Tab';
-      cls.innerHTML = '<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5"/></svg>';
-      cls.onclick = (ev) => {
+      const muteRowBtn = document.createElement('button');
+      muteRowBtn.className = 'tab-close';
+      muteRowBtn.style.opacity = (t.muted || t.audible) ? '1' : '0.62';
+      muteRowBtn.style.color = t.muted ? '#F87171' : (t.audible ? '#8AB4F8' : 'var(--text-muted)');
+      muteRowBtn.title = t.muted
+        ? (isEn ? 'Unmute Tab (Ctrl+M)' : 'Bật tiếng Tab (Ctrl+M)')
+        : (isEn ? 'Mute Tab (Ctrl+M)' : 'Tắt tiếng Tab (Ctrl+M)');
+      muteRowBtn.innerHTML = speakerSvgIcon(!!t.muted, 11);
+      muteRowBtn.onclick = (ev) => {
         ev.stopPropagation();
-        sendCmd({ type: 'close_tab', id: t.id });
+        sendCmd({ type: 'toggle_mute_tab', id: t.id });
       };
-      right.appendChild(cls);
+      right.appendChild(muteRowBtn);
+
+      const pinRowBtn = document.createElement('button');
+      pinRowBtn.className = 'tab-close';
+      pinRowBtn.style.opacity = t.pinned ? '1' : '0.62';
+      pinRowBtn.style.color = t.pinned ? '#F5C518' : 'var(--text-muted)';
+      pinRowBtn.title = t.pinned
+        ? (isEn ? 'Unpin Tab' : 'Bỏ ghim Tab')
+        : (isEn ? 'Pin Tab to left' : 'Ghim cố định Tab sang trái');
+      pinRowBtn.innerHTML = pinSvgIcon(11);
+      pinRowBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        sendCmd({ type: 'toggle_pin_tab', id: t.id });
+      };
+      right.appendChild(pinRowBtn);
+
+      if (!t.pinned) {
+        const cls = document.createElement('button');
+        cls.className = 'tab-close';
+        cls.style.opacity = '0.88';
+        cls.title = isEn ? 'Close Tab' : 'Đóng Tab';
+        cls.innerHTML = '<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5"/></svg>';
+        cls.onclick = (ev) => {
+          ev.stopPropagation();
+          sendCmd({ type: 'close_tab', id: t.id });
+        };
+        right.appendChild(cls);
+      }
       row.appendChild(right);
       listBox.appendChild(row);
     });
@@ -3637,13 +4323,25 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     state.tabs.forEach((t, idx) => {
       const c = state.containers.find(x => x.id === t.container_id) || defC;
       const isActive = t.id === state.active_tab_id;
+      const isPinned = !!t.pinned;
       const div = document.createElement('div');
       div.className = 'tab-item'
         + (isActive ? ' active' : '')
-        + (useCompactTabs ? ' tab-compact' : '')
+        + (isPinned ? ' tab-pinned' : '')
+        + (!isPinned && useCompactTabs ? ' tab-compact' : '')
         + (idx === activeIdx - 1 ? ' before-active' : '')
         + (t.hibernated ? ' hibernated' : '');
       div.onclick = () => sendCmd({ type: 'switch_tab', id: t.id });
+      div.oncontextmenu = (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        sendCmd({
+          type: 'open_tab_context_menu',
+          id: t.id,
+          x: Math.round(ev.clientX),
+          y: Math.round(ev.clientY)
+        });
+      };
       div.onmousedown = (ev) => {
         if (ev.button === 1) ev.preventDefault();
       };
@@ -3697,35 +4395,62 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       }
       div.appendChild(favWrap);
 
-      const title = document.createElement('span');
-      title.className = 'tab-title';
       const tabTitleStr = t.title || (isEn ? 'New Tab' : 'Tab mới');
-      title.textContent = tabTitleStr;
-      div.title = `${tabTitleStr}\n${isEn ? c.name_en : c.name_vi}${c.proxy_badge ? ' · Proxy: ' + c.proxy_badge : ''}`;
-      div.appendChild(title);
+      const pinNote = isPinned ? (isEn ? '📌 Pinned · ' : '📌 Đã ghim · ') : '';
+      const audioNote = t.muted
+        ? (isEn ? ' · 🔇 Muted' : ' · 🔇 Đã tắt tiếng')
+        : (t.audible ? (isEn ? ' · 🔊 Playing audio' : ' · 🔊 Đang phát âm thanh') : '');
+      const rightClickHint = isEn ? '\nRight-click: Pin / Mute / Sleep / Close' : '\nChuột phải: Ghim / Tắt tiếng / Ngủ đông / Đóng';
+      div.title = `${pinNote}${tabTitleStr}${audioNote}\n${isEn ? c.name_en : c.name_vi}${c.proxy_badge ? ' · Proxy: ' + c.proxy_badge : ''}${rightClickHint}`;
 
-      if (c.proxy_badge && !t.hibernated) {
-        const pb = document.createElement('span');
-        pb.className = 'tab-proxy-pill';
-        pb.textContent = 'IP';
-        pb.title = `Proxy: ${c.proxy_badge}`;
-        div.appendChild(pb);
-      }
-      if (t.hibernated) {
-        const b = document.createElement('span');
-        b.className = 'tab-sleep-pill';
-        b.textContent = '0MB';
-        div.appendChild(b);
+      if (!isPinned) {
+        const title = document.createElement('span');
+        title.className = 'tab-title';
+        title.textContent = tabTitleStr;
+        div.appendChild(title);
+
+        if (c.proxy_badge && !t.hibernated) {
+          const pb = document.createElement('span');
+          pb.className = 'tab-proxy-pill';
+          pb.textContent = 'IP';
+          pb.title = `Proxy: ${c.proxy_badge}`;
+          div.appendChild(pb);
+        }
+        if (t.hibernated) {
+          const b = document.createElement('span');
+          b.className = 'tab-sleep-pill';
+          b.textContent = '0MB';
+          div.appendChild(b);
+        }
       }
 
-      const closeBtn = document.createElement('button');
-      closeBtn.className = 'tab-close';
-      closeBtn.innerHTML = '<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5"/></svg>';
-      closeBtn.onclick = (ev) => {
-        ev.stopPropagation();
-        sendCmd({ type: 'close_tab', id: t.id });
-      };
-      div.appendChild(closeBtn);
+      if (t.muted || t.audible) {
+        const spkBtn = document.createElement('button');
+        spkBtn.type = 'button';
+        spkBtn.className = 'tab-audio-btn'
+          + (t.muted ? ' is-muted' : '')
+          + (isPinned ? ' is-pinned-audio' : '');
+        spkBtn.title = t.muted
+          ? (isEn ? 'Unmute Tab (Ctrl+M)' : 'Bật lại âm thanh Tab (Ctrl+M)')
+          : (isEn ? 'Mute Tab (Ctrl+M)' : 'Tắt tiếng Tab này (Ctrl+M)');
+        spkBtn.innerHTML = speakerSvgIcon(!!t.muted, isPinned ? 9 : 11);
+        spkBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          sendCmd({ type: 'toggle_mute_tab', id: t.id });
+        };
+        div.appendChild(spkBtn);
+      }
+
+      if (!isPinned) {
+        const closeBtn = document.createElement('button');
+        closeBtn.className = 'tab-close';
+        closeBtn.innerHTML = '<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5"/></svg>';
+        closeBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          sendCmd({ type: 'close_tab', id: t.id });
+        };
+        div.appendChild(closeBtn);
+      }
       strip.appendChild(div);
     });
 
@@ -3992,7 +4717,13 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     }
 
     // Software Update Badge & Pane
-    if (state.is_msix_store) renderSpeedCards();
+    renderSpeedCards(false);
+    const homeToolbarBtn = document.getElementById('btn-toolbar-home');
+    if (homeToolbarBtn) {
+      homeToolbarBtn.title = state.custom_home_url
+        ? (isEn ? `Home: ${state.custom_home_url} (Alt+Home)` : `Trang chủ: ${state.custom_home_url} (Alt+Home)`)
+        : (isEn ? 'Banana Speed Dial Home (Alt+Home)' : 'Trang chủ Banana Speed Dial (Alt+Home)');
+    }
     if (state.update) {
       const upd = state.update;
       const isMsix = !!state.is_msix_store;

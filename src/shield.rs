@@ -13,9 +13,13 @@ use url::Url;
 #[cfg(target_os = "windows")]
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 #[cfg(target_os = "windows")]
-use webview2_com::WebResourceRequestedEventHandler;
+use webview2_com::{
+    IsDocumentPlayingAudioChangedEventHandler, WebResourceRequestedEventHandler,
+};
 #[cfg(target_os = "windows")]
 use windows::core::{Interface, HSTRING, PWSTR};
+#[cfg(target_os = "windows")]
+use windows::Win32::Foundation::BOOL;
 
 /// Built-in high-impact EasyList + EasyPrivacy + YouTube + Vietnam ABPVN filter rules.
 const BUILTIN_FILTER_RULES: &[&str] = &[
@@ -556,6 +560,57 @@ pub fn attach_webview2_network_shield<F>(
     }
 }
 
+/// Applies native Chromium AudioService tab muting (`ICoreWebView2_8::SetIsMuted`) on Windows,
+/// silencing 100% of `<video>`, `<audio>`, WebAudio, WebRTC, and cross-origin `<iframe>` streams.
+#[cfg(target_os = "windows")]
+pub fn set_webview2_tab_muted(controller: &ICoreWebView2Controller, muted: bool) {
+    unsafe {
+        if let Ok(webview) = controller.CoreWebView2() {
+            if let Ok(webview8) = webview.cast::<ICoreWebView2_8>() {
+                let _ = webview8.SetIsMuted(BOOL::from(muted));
+            }
+        }
+    }
+}
+
+/// Subscribes to event-driven WebView2 audio playback changes (`IsDocumentPlayingAudioChanged`)
+/// and optionally sets initial mute state before byte 0 plays.
+#[cfg(target_os = "windows")]
+pub fn attach_webview2_audio_monitor<F>(
+    controller: &ICoreWebView2Controller,
+    initial_muted: bool,
+    on_audio_changed: F,
+) where
+    F: Fn(bool) + 'static,
+{
+    unsafe {
+        let Ok(webview) = controller.CoreWebView2() else {
+            return;
+        };
+        let Ok(webview8) = webview.cast::<ICoreWebView2_8>() else {
+            return;
+        };
+        if initial_muted {
+            let _ = webview8.SetIsMuted(BOOL::from(true));
+        }
+        let mut token = std::mem::zeroed();
+        let _ = webview8.add_IsDocumentPlayingAudioChanged(
+            &IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |sender, _| {
+                if let Some(wv) = sender {
+                    if let Ok(wv8) = wv.cast::<ICoreWebView2_8>() {
+                        let mut playing = BOOL::from(false);
+                        if wv8.IsDocumentPlayingAudio(&mut playing).is_ok() {
+                            on_audio_changed(playing.as_bool());
+                        }
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+    }
+}
+
 #[cfg(target_os = "windows")]
 unsafe fn pwstr_to_string_and_free(pw: PWSTR) -> String {
     if pw.is_null() {
@@ -800,6 +855,68 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
     }
   };
 
+  // 2B. Cross-Platform Tab Audio Mute & Event-Driven Audible State Detector (macOS WKWebView + WebView2)
+  let bananaTabMuted = !!window.__bananaInitialMuted;
+  let lastReportedAudible = false;
+
+  const syncMediaMuteOnElement = (el) => {
+    if (!el || typeof el.muted !== 'boolean') return;
+    if (bananaTabMuted) {
+      if (!el.hasAttribute('data-banana-prev-muted')) {
+        el.setAttribute('data-banana-prev-muted', el.muted ? '1' : '0');
+      }
+      if (!el.muted) el.muted = true;
+    } else if (el.hasAttribute('data-banana-prev-muted')) {
+      const wasMuted = el.getAttribute('data-banana-prev-muted') === '1';
+      el.removeAttribute('data-banana-prev-muted');
+      el.muted = wasMuted;
+    }
+  };
+
+  const reportAudibleState = () => {
+    if (!window.ipc || window !== window.top) return;
+    const mediaEls = Array.from(document.querySelectorAll('video, audio'));
+    const audible = mediaEls.some(el => {
+      const userMuted = el.hasAttribute('data-banana-prev-muted')
+        ? el.getAttribute('data-banana-prev-muted') === '1'
+        : el.muted;
+      return !el.paused && !el.ended && el.readyState >= 2 && el.volume > 0.001 && !userMuted;
+    });
+    if (audible !== lastReportedAudible) {
+      lastReportedAudible = audible;
+      window.ipc.postMessage(JSON.stringify({ type: 'audio_playing', audible }));
+    }
+  };
+
+  window.__bananaSetTabMuted = function(muted) {
+    bananaTabMuted = !!muted;
+    document.querySelectorAll('video, audio').forEach(syncMediaMuteOnElement);
+    reportAudibleState();
+  };
+
+  document.addEventListener('play', (e) => {
+    if (bananaTabMuted && e && e.target) syncMediaMuteOnElement(e.target);
+    reportAudibleState();
+  }, true);
+  document.addEventListener('playing', (e) => {
+    if (bananaTabMuted && e && e.target) syncMediaMuteOnElement(e.target);
+    reportAudibleState();
+  }, true);
+  document.addEventListener('pause', reportAudibleState, true);
+  document.addEventListener('ended', reportAudibleState, true);
+  document.addEventListener('volumechange', (e) => {
+    if (bananaTabMuted && e && e.target && e.target.muted === false) {
+      e.target.muted = true;
+    }
+    reportAudibleState();
+  }, true);
+
+  if (bananaTabMuted) {
+    document.addEventListener('DOMContentLoaded', () => {
+      document.querySelectorAll('video, audio').forEach(syncMediaMuteOnElement);
+    });
+  }
+
   // 3. Picture-in-Picture Always-on-Top Launcher
   window.__bananaTogglePiP = async function() {
     const isEn = (window.__bananaLang || 'en') !== 'vi';
@@ -991,6 +1108,9 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
     } else if (primaryMod && !e.shiftKey && (e.code === 'KeyL' || e.key === 'l' || e.key === 'L')) {
       e.preventDefault();
       if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'hotkey', action: 'focus_url' }));
+    } else if (e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && (e.code === 'KeyM' || e.key === 'm' || e.key === 'M')) {
+      e.preventDefault();
+      if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'hotkey', action: 'toggle_mute' }));
     } else if (primaryMod && !e.shiftKey && (e.code === 'KeyD' || e.key === 'd' || e.key === 'D')) {
       e.preventDefault();
       if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'hotkey', action: 'bookmark_tab' }));

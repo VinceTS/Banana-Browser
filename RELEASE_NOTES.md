@@ -1,4 +1,4 @@
-# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.9.3`)
+# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.9.4`)
 
 ![Banana Browser Open-Source Rust Engine](docs/media/banana_brand_banner.png)
 
@@ -6,7 +6,22 @@
 
 ---
 
-## `v0.9.3` *(Latest Release — Chrome Elastic Tab Strip, Mouse-Wheel Scroll, All-Tabs Search `Ctrl+Shift+A`, Persistent Download History & Custom Download Folder)*
+## `v0.9.4` *(Latest Release — Per-Profile Customizable Homepage, Custom Home URL, Persistent Pinned Tabs, Native Tab Audio Mute `Ctrl+M` & Right-Click Tab Menu)*
+
+- **Cross-Platform Editions**:
+  - **🍎 `BananaBrowser-macOS-Universal.dmg` *(Recommended for all Macs — Apple Silicon M1/M2/M3/M4 & Intel x86_64)***: Drag-and-drop Retina `Banana Browser.app` disk image powered by Apple's OS-shared `WKWebView` engine (`~3.9 MB` download).
+  - **🍎 `BananaBrowser-macOS-AppleSilicon-arm64.dmg` *(Ultra-Light M1/M2/M3/M4 Native Edition)***: Pure `arm64` native build (`~2.4 MB`) for Apple Silicon MacBooks, Mac mini, and Mac Studio.
+  - **🪟 `BananaBrowser-Setup-x64.exe` (`~3.3 MB` — Recommended for Windows 10/11)**: 1-Click Zero-UAC Windows installer (`< 0.25s`), automatically creates **Desktop** & **Start Menu** shortcuts, registers in *Windows Installed Apps*, and registers **Windows Default Browser** capabilities (`HTTP`, `HTTPS`, `.html`, `.pdf`).
+  - **🪟 `BananaBrowser-Portable-x64.exe` (`~3.3 MB`)**: Zero-install standalone Windows executable.
+- **What's New in `v0.9.4` (🇬🇧 English & 🇻🇳 Tiếng Việt)**:
+  1. **Per-Profile Customizable Homepage (`Speed Dial`) + Custom Home URL (`src/homepage.rs` · `src/ui_html.rs` · `src/settings.rs`)**: Each isolated Multi-Account Profile (`Personal`, `Shop 1`, `Banle`, `Work`, etc.) can now customize up to **16 Homepage shortcuts** (`speed_dial.json`) independently at **`0 MB` extra RAM**. Hover any tile to **Edit (`✎`)**, **Reorder (`‹` / `›`)**, or **Remove (`✕`)**; click **`+ Add Shortcut`** with 1-click quick-picks from that profile's Bookmarks; restore defaults anytime (`↺ Reset Defaults`); and configure the new toolbar **`🏠` Home button (`Alt+Home`)** to open either Banana Speed Dial or a custom Home/Startup URL.
+  2. **Persistent `42px` Chrome Pinned Tabs (`pinned_tabs.json`)**: Pin your essential daily workspaces (Shopee Seller, Zalo, Gmail, Dashboards) to compact `42px` favicon pills anchored on the far left of the tab strip. Pinned tabs are protected from accidental `Ctrl+W` / Middle-Click closing and automatically persist across browser restarts at **`0 MB` hibernated startup RAM** until clicked.
+  3. **1-Click Speaker `🔊/🔇` Tab Audio Mute (`Ctrl+M`) & Audio-Aware Memory Watchdog (`src/shield.rs` · `src/main.rs`)**: Event-driven live audio playback detection (`IsDocumentPlayingAudioChanged` on Windows WebView2 + HTML5 media listeners on macOS `WKWebView`) illuminates a clickable **`🔊` / `🔇` speaker badge** directly on audible/muted tabs. Clicking the speaker icon or pressing **`Ctrl+M`** silences the tab at the native Chromium `ICoreWebView2_8::SetIsMuted` / HTML5 media engine level, and background tabs actively playing audio are protected from idle auto-hibernation.
+  4. **Zero-Clipping Native Dark Right-Click Tab Context Menu & `18/18` Self-Tests**: Right-clicking any tab opens a native OS dark popup menu (**Win32 `TrackPopupMenuEx`** & **macOS `NSMenu`**) with `Pin / Unpin Tab`, `Mute / Unmute Tab (Ctrl+M)`, `Duplicate Tab`, `Sleep Tab (0 MB RAM)`, `Reload Tab`, `Close Tab`, `Close Other Tabs`, and `Close Tabs to the Right`.
+
+---
+
+## `v0.9.3` *(Chrome Elastic Tab Strip, Mouse-Wheel Scroll, All-Tabs Search `Ctrl+Shift+A`, Persistent Download History & Custom Download Folder)*
 
 - **Cross-Platform Editions**:
   - **🍎 `BananaBrowser-macOS-Universal.dmg` *(Recommended for all Macs — Apple Silicon M1/M2/M3/M4 & Intel x86_64)***: Drag-and-drop Retina `Banana Browser.app` disk image powered by Apple's OS-shared `WKWebView` engine (`~3.8 MB` download).

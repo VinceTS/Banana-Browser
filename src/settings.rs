@@ -31,6 +31,12 @@ pub struct AppSettings {
     /// Optional user-configured default download folder (empty string = OS default `Downloads`).
     #[serde(default)]
     pub custom_downloads_dir: String,
+    /// Optional custom Home URL when clicking the Home button (empty or `banana://newtab` = Speed Dial).
+    #[serde(default)]
+    pub custom_home_url: String,
+    /// Open `custom_home_url` automatically on startup when configured.
+    #[serde(default)]
+    pub open_home_on_startup: bool,
 }
 
 fn default_lang() -> String {
@@ -69,11 +75,22 @@ impl Default for AppSettings {
             show_bookmarks_bar: true,
             compact_bookmarks_bar: false,
             custom_downloads_dir: String::new(),
+            custom_home_url: String::new(),
+            open_home_on_startup: false,
         }
     }
 }
 
 impl AppSettings {
+    pub fn effective_home_url(&self) -> String {
+        let trimmed = self.custom_home_url.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("banana://newtab") {
+            "banana://newtab".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    }
+
     pub fn load(data_dir: &PathBuf) -> Self {
         let path = data_dir.join("settings.json");
         if let Ok(raw) = fs::read_to_string(&path) {
