@@ -2,6 +2,11 @@
 
 All notable changes to **Banana Browser** are documented in this file.
 
+## [0.9.5] - 2026-12-29
+
+### Added
+- **3-Layer Smart Popup, Click-Hijack & Invisible-Overlay Shield (`src/shield.rs` + `src/settings.rs` + `src/main.rs` + `src/ui_html.rs`)**: Neutralizes transparent full-viewport click-trap overlays before click dispatch, blocks synthetic `!e.isTrusted` `<a target="_blank">.click()` popunders, and stops unsolicited cross-domain `window.open` click-hijacks + 110+ popunder/redirect ad networks (`0 MB` extra RAM)—while preserving real user-clicked links and trusted OAuth/SSO/Payment flows (`Google`, `Apple`, `Microsoft`, `GitHub`, `Zalo`, `PayPal`, `Stripe`, `VNPAY`, `MoMo`). Includes `Smart` / `Strict` / `Off` modes, per-site Whitelist, `Recently Blocked Popups` with 1-click `↗ Open Once`, and `19/19` deterministic self-tests.
+
 ## [0.9.4] - 2026-12-29
 
 ### Added

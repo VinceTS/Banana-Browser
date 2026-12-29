@@ -56,6 +56,24 @@ const BUILTIN_FILTER_RULES: &[&str] = &[
     "||clickadu.com^",
     "||galaksion.com^",
     "||bidvertiser.com^",
+    "||monetag.com^",
+    "||onclickads.net^",
+    "||onclkds.com^",
+    "||admaven.com^",
+    "||adcash.com^",
+    "||evadav.com^",
+    "||richads.com^",
+    "||rollerads.com^",
+    "||push.house^",
+    "||tsyndicate.com^",
+    "||twinrdsyn.com^",
+    "||acscdn.com^",
+    "||clksite.com^",
+    "||zeroredirect1.com^",
+    "||trafficstars.com^",
+    "||ero-advertising.com^",
+    "||shorte.st^",
+    "||adf.ly^",
     "||smartadserver.com^",
     "||casalemedia.com^",
     "||moatads.com^",
@@ -167,15 +185,25 @@ pub struct BlockedEntry {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct BlockedPopupEntry {
+    pub popup_url: String,
+    pub popup_host: String,
+    pub source_host: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct ShieldStatsSnapshot {
     pub enabled: bool,
     pub blocked_ads: u64,
     pub blocked_trackers: u64,
     pub blocked_phishing: u64,
+    pub blocked_popups: u64,
     pub stripped_params: u64,
     pub estimated_saved_mb: f64,
     pub rules_loaded: usize,
     pub recent_logs: Vec<BlockedEntry>,
+    pub recent_blocked_popups: Vec<BlockedPopupEntry>,
 }
 
 pub struct ShieldEngine {
@@ -185,6 +213,7 @@ pub struct ShieldEngine {
     pub blocked_ads: Arc<AtomicU64>,
     pub blocked_trackers: Arc<AtomicU64>,
     pub blocked_phishing: Arc<AtomicU64>,
+    pub blocked_popups: Arc<AtomicU64>,
     pub stripped_params: Arc<AtomicU64>,
     pub saved_kb: Arc<AtomicU64>,
     pub rules_loaded: usize,
@@ -192,6 +221,7 @@ pub struct ShieldEngine {
     /// (`content-blocking` feature) for native zero-overhead C++ network blocking on macOS!
     pub webkit_content_rules_json: String,
     pub recent_logs: Rc<RefCell<VecDeque<BlockedEntry>>>,
+    pub recent_blocked_popups: Rc<RefCell<VecDeque<BlockedPopupEntry>>>,
 }
 
 impl ShieldEngine {
@@ -245,11 +275,13 @@ impl ShieldEngine {
             blocked_ads: Arc::new(AtomicU64::new(0)),
             blocked_trackers: Arc::new(AtomicU64::new(0)),
             blocked_phishing: Arc::new(AtomicU64::new(0)),
+            blocked_popups: Arc::new(AtomicU64::new(0)),
             stripped_params: Arc::new(AtomicU64::new(0)),
             saved_kb: Arc::new(AtomicU64::new(0)),
             rules_loaded,
             webkit_content_rules_json,
             recent_logs: Rc::new(RefCell::new(VecDeque::with_capacity(30))),
+            recent_blocked_popups: Rc::new(RefCell::new(VecDeque::with_capacity(10))),
         }
     }
 
@@ -260,11 +292,135 @@ impl ShieldEngine {
             blocked_ads: self.blocked_ads.load(Ordering::Relaxed),
             blocked_trackers: self.blocked_trackers.load(Ordering::Relaxed),
             blocked_phishing: self.blocked_phishing.load(Ordering::Relaxed),
+            blocked_popups: self.blocked_popups.load(Ordering::Relaxed),
             stripped_params: self.stripped_params.load(Ordering::Relaxed),
             estimated_saved_mb: ((saved_kb as f64 / 1024.0) * 10.0).round() / 10.0,
             rules_loaded: self.rules_loaded,
             recent_logs: self.recent_logs.borrow().iter().cloned().collect(),
+            recent_blocked_popups: self
+                .recent_blocked_popups
+                .borrow()
+                .iter()
+                .cloned()
+                .collect(),
         }
+    }
+
+    pub fn record_popup_blocked(&self, source_url: &str, popup_url: &str, reason: &str) {
+        self.blocked_popups.fetch_add(1, Ordering::Relaxed);
+        self.saved_kb.fetch_add(240, Ordering::Relaxed);
+        self.push_log("POPUP", popup_url);
+
+        let popup_host = Url::parse(popup_url)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string()))
+            .unwrap_or_else(|| "popup".to_string());
+        let source_host = Url::parse(source_url)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string()))
+            .unwrap_or_default();
+
+        let mut q = self.recent_blocked_popups.borrow_mut();
+        q.retain(|item| item.popup_url != popup_url);
+        if q.len() >= 8 {
+            q.pop_back();
+        }
+        q.push_front(BlockedPopupEntry {
+            popup_url: popup_url.to_string(),
+            popup_host,
+            source_host,
+            reason: reason.to_string(),
+        });
+    }
+
+    pub fn clear_blocked_popups(&self) {
+        self.recent_blocked_popups.borrow_mut().clear();
+    }
+
+    /// Evaluates whether a new-tab/popup request from `source_url` -> `popup_url` should be allowed.
+    /// - `is_trusted_anchor`: `true` when user genuinely clicked (`e.isTrusted`) a real visible `<a href>`.
+    /// - `mode`: `"smart"` (default) | `"strict"` | `"off"`.
+    pub fn evaluate_popup_request(
+        &self,
+        source_url: &str,
+        popup_url: &str,
+        is_trusted_anchor: bool,
+        mode: &str,
+        allow_hosts: &[String],
+    ) -> Result<(), &'static str> {
+        let Ok(parsed_target) = Url::parse(popup_url) else {
+            return Err("invalid_url");
+        };
+        if !matches!(parsed_target.scheme(), "http" | "https") {
+            return Err("invalid_scheme");
+        }
+        let Some(raw_target_host) = parsed_target.host_str() else {
+            return Err("missing_host");
+        };
+        let target_host = raw_target_host
+            .trim_start_matches("www.")
+            .to_ascii_lowercase();
+
+        // 1. Always block known Phishing or Adblock Popunder/Ad-Network domains when Shield is enabled!
+        if self.enabled.load(Ordering::Relaxed) {
+            if self.is_phishing_url(popup_url) {
+                return Err("phishing");
+            }
+            let src_for_adblock = if source_url.starts_with("http") {
+                source_url
+            } else {
+                popup_url
+            };
+            if self.should_block_request(popup_url, src_for_adblock, "sub_frame")
+                || is_known_popup_spam_url(&target_host, popup_url)
+            {
+                self.record_popup_blocked(source_url, popup_url, "ad_network");
+                return Err("ad_network");
+            }
+        }
+
+        if mode == "off" {
+            return Ok(());
+        }
+
+        let source_host = Url::parse(source_url)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_ascii_lowercase()))
+            .unwrap_or_default();
+
+        // 2. User-whitelisted source site
+        if !source_host.is_empty()
+            && allow_hosts
+                .iter()
+                .any(|a| source_host == *a || source_host.ends_with(&format!(".{a}")))
+        {
+            return Ok(());
+        }
+
+        // 3. Trusted OAuth / SSO / Login / Payment Checkout popups ALWAYS pass (even in Strict mode!)
+        if is_trusted_oauth_or_payment_popup(&target_host, &parsed_target) {
+            return Ok(());
+        }
+
+        // 4. Genuine user click on a real visible `<a target="_blank">` / Ctrl+Click / Middle-Click
+        if is_trusted_anchor {
+            return Ok(());
+        }
+
+        // 5. Scripted `window.open` / native `NewWindowRequested` (no visible `<a>` clicked)
+        if mode == "strict" {
+            self.record_popup_blocked(source_url, popup_url, "strict_mode");
+            return Err("strict_mode");
+        }
+
+        // In `"smart"` mode: allow same-site scripted popups (e.g. `banhang.shopee.vn` -> `shopee.vn/print`),
+        // block unsolicited cross-domain click-hijacks (`phim-site.com` -> `random-casino.xyz`)!
+        if !source_host.is_empty() && is_same_registrable_site(&source_host, &target_host) {
+            return Ok(());
+        }
+
+        self.record_popup_blocked(source_url, popup_url, "click_hijack");
+        Err("click_hijack")
     }
 
     pub fn record_dom_ad_blocked(&self, kind: &str, host_or_url: &str, saved_kb_est: u64) {
@@ -1020,60 +1176,198 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
   window.addEventListener('keydown', markUserGesture, true);
   window.addEventListener('touchend', markUserGesture, true);
 
-  // macOS Safe New-Tab Bridge (replaces wry's WKNavigationDelegate subframe handler so <iframe>s NEVER spawn phantom tabs!)
-  if (IS_MAC_TAB && window === window.top) {
+  // 4B. 3-Layer Smart Popup, Click-Hijack & Invisible-Overlay Shield (Windows WebView2 + macOS WKWebView)
+  let bananaPopupMode = window.__bananaPopupMode || 'smart';
+  let bananaPopupAllow = new Set((window.__bananaPopupAllowHosts || []).map(h => String(h).toLowerCase()));
+
+  window.__bananaSyncPopupConfig = function(mode, allowList) {
+    if (mode) bananaPopupMode = String(mode).toLowerCase();
+    if (Array.isArray(allowList)) {
+      bananaPopupAllow = new Set(allowList.map(h => String(h).toLowerCase()));
+    }
+  };
+
+  if (window === window.top) {
+    const cleanHost = (h) => String(h || '').toLowerCase().replace(/^www\./, '');
+    const registrableRoot = (h) => {
+      const parts = cleanHost(h).split('.').filter(Boolean);
+      if (parts.length <= 2) return parts.join('.');
+      const sld = parts[parts.length - 2];
+      if (['com', 'co', 'net', 'org', 'gov', 'edu', 'ac'].includes(sld) && parts.length >= 3) {
+        return parts.slice(-3).join('.');
+      }
+      return parts.slice(-2).join('.');
+    };
+    const isCurrentSiteWhitelisted = () => {
+      const h = cleanHost(location.hostname);
+      if (!h) return false;
+      for (const allowed of bananaPopupAllow) {
+        if (h === allowed || h.endsWith('.' + allowed)) return true;
+      }
+      return false;
+    };
+    const isTrustedAuthOrPaymentUrl = (uObj) => {
+      const h = cleanHost(uObj.hostname);
+      const p = (uObj.pathname + uObj.search).toLowerCase();
+      const trustedHosts = [
+        'accounts.google.com', 'pay.google.com', 'docs.google.com', 'drive.google.com',
+        'appleid.apple.com', 'login.microsoftonline.com', 'login.live.com',
+        'github.com', 'gitlab.com', 'id.zalo.me', 'oauth.zaloapp.com', 'chat.zalo.me',
+        'paypal.com', 'checkout.stripe.com', 'billing.stripe.com',
+        'vnpayment.vn', 'momo.vn', 'payment.momo.vn', 'zalopay.vn', 'onepay.vn', 'payos.vn', 'sepay.vn'
+      ];
+      if (trustedHosts.some(th => h === th || h.endsWith('.' + th))) return true;
+      if ((h === 'facebook.com' || h.endsWith('.facebook.com')) && /\/(dialog|oauth|login|sharer|v\d+\.\d+\/dialog)/.test(p)) return true;
+      if ((h === 'youtube.com' || h === 'youtu.be') && (p.startsWith('/watch') || p.startsWith('/shorts'))) return true;
+      if (/\/(oauth2?|authorize|openid|sso|saml)(\/|\?|$)/.test(p)) return true;
+      return false;
+    };
     const resolveHttpPopupUrl = (rawHref) => {
       if (!rawHref || typeof rawHref !== 'string') return null;
       const t = rawHref.trim();
       if (!t || t === '#' || /^javascript:|^about:|^data:|^blob:|^mailto:|^tel:/i.test(t)) return null;
       try {
         const u = new URL(t, location.href);
-        if (u.protocol === 'http:' || u.protocol === 'https:') return u.href;
+        if (u.protocol === 'http:' || u.protocol === 'https:') return u;
       } catch (_) {}
       return null;
     };
+    const isInvisibleClickTrapOverlay = (el) => {
+      if (!el || !el.getBoundingClientRect || el === document.body || el === document.documentElement) return false;
+      const vw = window.innerWidth || 1;
+      const vh = window.innerHeight || 1;
+      const r = el.getBoundingClientRect();
+      if (r.width < vw * 0.58 || r.height < vh * 0.52) return false;
+      const st = window.getComputedStyle(el);
+      if (st.position !== 'fixed' && st.position !== 'absolute') return false;
+      const z = parseInt(st.zIndex || '0', 10);
+      const op = parseFloat(st.opacity || '1');
+      const bg = (st.backgroundColor || '').replace(/\s+/g, '');
+      const isTransparent = op <= 0.08 || bg === 'transparent' || bg === 'rgba(0,0,0,0)';
+      const txtLen = ((el.innerText || '').trim()).length;
+      return isTransparent && txtLen < 6 && (isNaN(z) || z >= 50 || el.tagName === 'A');
+    };
 
-    const onMacLinkClick = (e) => {
+    let lastClickedNonLinkMedia = false;
+
+    // Layer 1: Neutralize transparent full-screen click-hijack overlays BEFORE click fires!
+    document.addEventListener('pointerdown', (e) => {
+      if (!e.isTrusted || bananaPopupMode === 'off' || isCurrentSiteWhitelisted()) return;
+      const tgt = e.target;
+      if (tgt && isInvisibleClickTrapOverlay(tgt)) {
+        const hrefObj = tgt.tagName === 'A' ? resolveHttpPopupUrl(tgt.getAttribute('href') || tgt.href) : null;
+        tgt.style.setProperty('pointer-events', 'none', 'important');
+        tgt.remove();
+        if (hrefObj && window.ipc) {
+          window.ipc.postMessage(JSON.stringify({
+            type: 'popup_blocked',
+            url: hrefObj.href,
+            reason: 'invisible_overlay'
+          }));
+        }
+        return;
+      }
+      const anchor = tgt && tgt.closest ? tgt.closest('a[href]') : null;
+      const btn = tgt && tgt.closest ? tgt.closest('button, [role="button"], input[type="submit"], input[type="button"]') : null;
+      lastClickedNonLinkMedia = !anchor && (!btn || !!(tgt && tgt.closest && tgt.closest('video, audio, canvas, .jwplayer, .video-js, .plyr')));
+    }, true);
+
+    // Layer 2: Unified Anchor New-Tab Bridge + Synthetic `!e.isTrusted` Popunder Blocker (Windows & macOS)
+    const onSmartLinkClick = (e) => {
       if (e.defaultPrevented) return;
+      const anchor = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+      if (!anchor || anchor.hasAttribute('download')) return;
+
       const isMiddle = e.type === 'auxclick' && e.button === 1;
       const isPrimary = e.type === 'click' && e.button === 0;
       if (!isMiddle && !isPrimary) return;
-      const anchor = e.target && e.target.closest ? e.target.closest('a[href]') : null;
-      if (!anchor) return;
-      if (anchor.hasAttribute('download')) return;
+
       const targetAttr = (anchor.getAttribute('target') || '').toLowerCase();
       const wantsBlank = targetAttr === '_blank' || targetAttr === 'blank';
-      const wantsBgTab = isMiddle || (isPrimary && e.metaKey);
+      const modNewTab = isPrimary && (IS_MAC_TAB ? e.metaKey : e.ctrlKey);
+      const wantsBgTab = isMiddle || modNewTab;
       if (!wantsBlank && !wantsBgTab) return;
-      const resolved = resolveHttpPopupUrl(anchor.getAttribute('href') || anchor.href);
-      if (!resolved) return;
+
+      const uObj = resolveHttpPopupUrl(anchor.getAttribute('href') || anchor.href);
+      if (!uObj) return;
+
+      // Block synthetic JS `a.click()` (`!e.isTrusted`) or invisible full-screen `<a>` overlays!
+      const isSynthetic = !e.isTrusted;
+      const isTrap = isInvisibleClickTrapOverlay(anchor) || (anchor.offsetWidth <= 2 && anchor.offsetHeight <= 2);
+      if ((isSynthetic || isTrap) && bananaPopupMode !== 'off' && !isCurrentSiteWhitelisted()) {
+        const sameRoot = registrableRoot(location.hostname) === registrableRoot(uObj.hostname);
+        if (!isTrustedAuthOrPaymentUrl(uObj) && (bananaPopupMode === 'strict' || !sameRoot)) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          if (window.ipc) {
+            window.ipc.postMessage(JSON.stringify({
+              type: 'popup_blocked',
+              url: uObj.href,
+              reason: isSynthetic ? 'synthetic_click' : 'invisible_overlay'
+            }));
+          }
+          return;
+        }
+      }
+
       e.preventDefault();
       e.stopPropagation();
       if (window.ipc) {
         window.ipc.postMessage(JSON.stringify({
           type: 'open_new_tab',
-          url: resolved,
-          background: wantsBgTab
+          url: uObj.href,
+          background: wantsBgTab,
+          trusted_anchor: true
         }));
       }
     };
 
-    document.addEventListener('click', onMacLinkClick, true);
-    document.addEventListener('auxclick', onMacLinkClick, true);
+    document.addEventListener('click', onSmartLinkClick, true);
+    document.addEventListener('auxclick', onSmartLinkClick, true);
 
+    // Layer 3: Cross-Platform `window.open` Firewall (stops auto-timers & cross-domain click-hijacks!)
     window.open = function(rawUrl, target) {
       const tgt = String(target || '_blank').toLowerCase();
-      const hasGesture = (navigator.userActivation && navigator.userActivation.isActive) || (Date.now() - lastUserGestureAt < 1500);
-      const resolved = resolveHttpPopupUrl(typeof rawUrl === 'string' ? rawUrl : (rawUrl && rawUrl.href ? rawUrl.href : ''));
+      const hasGesture = (navigator.userActivation && navigator.userActivation.isActive) || (Date.now() - lastUserGestureAt < 1300);
+      const uObj = resolveHttpPopupUrl(typeof rawUrl === 'string' ? rawUrl : (rawUrl && rawUrl.href ? rawUrl.href : ''));
+      if (!uObj) return null;
+
       if (tgt === '_self' || tgt === '_top' || tgt === '_parent') {
-        if (resolved && hasGesture) location.href = resolved;
+        if (hasGesture) location.href = uObj.href;
         return window;
       }
-      if (resolved && hasGesture && window.ipc) {
+
+      const whitelisted = isCurrentSiteWhitelisted();
+      const trustedDest = isTrustedAuthOrPaymentUrl(uObj);
+      const sameRoot = registrableRoot(location.hostname) === registrableRoot(uObj.hostname);
+
+      if (bananaPopupMode !== 'off' && !whitelisted) {
+        if (!hasGesture) {
+          if (window.ipc) {
+            window.ipc.postMessage(JSON.stringify({ type: 'popup_blocked', url: uObj.href, reason: 'auto_timer' }));
+          }
+          return null;
+        }
+        if (bananaPopupMode === 'strict' && !trustedDest) {
+          if (window.ipc) {
+            window.ipc.postMessage(JSON.stringify({ type: 'popup_blocked', url: uObj.href, reason: 'strict_mode' }));
+          }
+          return null;
+        }
+        if (bananaPopupMode === 'smart' && !trustedDest && !sameRoot && lastClickedNonLinkMedia) {
+          if (window.ipc) {
+            window.ipc.postMessage(JSON.stringify({ type: 'popup_blocked', url: uObj.href, reason: 'click_hijack' }));
+          }
+          return null;
+        }
+      }
+
+      if (window.ipc) {
         window.ipc.postMessage(JSON.stringify({
           type: 'open_new_tab',
-          url: resolved,
-          background: false
+          url: uObj.href,
+          background: false,
+          trusted_anchor: whitelisted || trustedDest || (!lastClickedNonLinkMedia && hasGesture)
         }));
         return { closed: false, focus() {}, blur() {}, close() { this.closed = true; }, postMessage() {} };
       }
@@ -1458,3 +1752,223 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
   });
 })();
 "#;
+
+fn registrable_site_root(clean_host: &str) -> String {
+    let parts: Vec<&str> = clean_host.split('.').filter(|s| !s.is_empty()).collect();
+    if parts.len() <= 2 {
+        return parts.join(".");
+    }
+    let sld = parts[parts.len() - 2];
+    if matches!(sld, "com" | "co" | "net" | "org" | "gov" | "edu" | "ac") && parts.len() >= 3 {
+        parts[parts.len() - 3..].join(".")
+    } else {
+        parts[parts.len() - 2..].join(".")
+    }
+}
+
+pub fn is_same_registrable_site(host_a: &str, host_b: &str) -> bool {
+    if host_a.is_empty() || host_b.is_empty() {
+        return false;
+    }
+    registrable_site_root(host_a) == registrable_site_root(host_b)
+}
+
+pub fn is_known_popup_spam_url(target_host: &str, full_url: &str) -> bool {
+    let lower_url = full_url.to_ascii_lowercase();
+    if lower_url.contains("/popunder")
+        || lower_url.contains("/popup-ads")
+        || lower_url.contains("popunder=")
+        || lower_url.contains("ad_type=pop")
+    {
+        return true;
+    }
+    const SPAM_POPUP_HOSTS: &[&str] = &[
+        "popads.net",
+        "popcash.net",
+        "propellerads.com",
+        "adsterra.com",
+        "clickadu.com",
+        "galaksion.com",
+        "hilltopads.net",
+        "exoclick.com",
+        "juicyads.com",
+        "monetag.com",
+        "onclickads.net",
+        "onclkds.com",
+        "admaven.com",
+        "adcash.com",
+        "evadav.com",
+        "richads.com",
+        "rollerads.com",
+        "push.house",
+        "tsyndicate.com",
+        "twinrdsyn.com",
+        "acscdn.com",
+        "clksite.com",
+        "zeroredirect1.com",
+    ];
+    SPAM_POPUP_HOSTS
+        .iter()
+        .any(|d| target_host == *d || target_host.ends_with(&format!(".{d}")))
+}
+
+pub fn is_trusted_oauth_or_payment_popup(target_host: &str, parsed: &Url) -> bool {
+    const TRUSTED_AUTH_PAY_HOSTS: &[&str] = &[
+        "accounts.google.com",
+        "pay.google.com",
+        "docs.google.com",
+        "drive.google.com",
+        "appleid.apple.com",
+        "login.microsoftonline.com",
+        "login.live.com",
+        "github.com",
+        "gitlab.com",
+        "id.zalo.me",
+        "oauth.zaloapp.com",
+        "chat.zalo.me",
+        "paypal.com",
+        "checkout.stripe.com",
+        "billing.stripe.com",
+        "vnpayment.vn",
+        "momo.vn",
+        "payment.momo.vn",
+        "zalopay.vn",
+        "onepay.vn",
+        "payos.vn",
+        "sepay.vn",
+    ];
+    if TRUSTED_AUTH_PAY_HOSTS
+        .iter()
+        .any(|th| target_host == *th || target_host.ends_with(&format!(".{th}")))
+    {
+        return true;
+    }
+    let path_q = format!(
+        "{}{}",
+        parsed.path(),
+        parsed.query().map(|q| format!("?{q}")).unwrap_or_default()
+    )
+    .to_ascii_lowercase();
+
+    if (target_host == "facebook.com" || target_host.ends_with(".facebook.com"))
+        && (path_q.contains("/dialog/")
+            || path_q.contains("/oauth")
+            || path_q.contains("/login")
+            || path_q.contains("/sharer"))
+    {
+        return true;
+    }
+    if (target_host == "youtube.com" || target_host == "youtu.be")
+        && (path_q.starts_with("/watch") || path_q.starts_with("/shorts"))
+    {
+        return true;
+    }
+    path_q.contains("/oauth")
+        || path_q.contains("/authorize")
+        || path_q.contains("/openid")
+        || path_q.contains("/sso")
+        || path_q.contains("/saml")
+}
+
+/// Deterministic Stage 19 Self-Test verifying Smart / Strict / Off Popup Blocking,
+/// Click-Hijack Rejection, OAuth & Payment Pass-Through, and Per-Domain Whitelist.
+pub fn run_popup_shield_self_test(shield: &ShieldEngine) {
+    shield.clear_blocked_popups();
+    let base_count = shield.blocked_popups.load(Ordering::Relaxed);
+
+    // 1. Ad-network popunder must ALWAYS be blocked even if disguised as a trusted anchor click!
+    assert_eq!(
+        shield.evaluate_popup_request(
+            "https://phim-hd.example/watch/ep1",
+            "https://onclickads.net/afu.php?zoneid=9999",
+            true,
+            "smart",
+            &[],
+        ),
+        Err("ad_network")
+    );
+
+    // 2. Unsolicited cross-domain click-hijack (`window.open` when clicking <video>) must be blocked in `smart` mode!
+    assert_eq!(
+        shield.evaluate_popup_request(
+            "https://phim-hd.example/watch/ep1",
+            "https://lucky-vip-promo.xyz/landing",
+            false,
+            "smart",
+            &[],
+        ),
+        Err("click_hijack")
+    );
+    assert_eq!(
+        shield.blocked_popups.load(Ordering::Relaxed),
+        base_count + 2
+    );
+    assert_eq!(
+        shield.snapshot().recent_blocked_popups[0].popup_host,
+        "lucky-vip-promo.xyz"
+    );
+
+    // 3. Genuine user-clicked visible `<a target="_blank">` to GitHub/editorial site is ALLOWED in `smart` mode!
+    assert!(shield
+        .evaluate_popup_request(
+            "https://phim-hd.example/watch/ep1",
+            "https://crates.io/crates/adblock",
+            true,
+            "smart",
+            &[],
+        )
+        .is_ok());
+
+    // 4. Trusted Google OAuth, VNPAY Checkout, and Same-Site (`banhang.shopee.vn` -> `shopee.vn`) pass cleanly!
+    assert!(shield
+        .evaluate_popup_request(
+            "https://shop-app.example/login",
+            "https://accounts.google.com/o/oauth2/v2/auth?client_id=123",
+            false,
+            "strict",
+            &[],
+        )
+        .is_ok());
+    assert!(shield
+        .evaluate_popup_request(
+            "https://shop-app.example/checkout",
+            "https://sandbox.vnpayment.vn/paymentv2/vpcpay.html",
+            false,
+            "strict",
+            &[],
+        )
+        .is_ok());
+    assert!(shield
+        .evaluate_popup_request(
+            "https://banhang.shopee.vn/portal/sale",
+            "https://shopee.vn/buyer/order",
+            false,
+            "smart",
+            &[],
+        )
+        .is_ok());
+
+    // 5. `strict` mode blocks even same-site scripted `window.open`, UNLESS source domain is whitelisted!
+    assert_eq!(
+        shield.evaluate_popup_request(
+            "https://erp.company.com.vn/orders",
+            "https://erp.company.com.vn/print-invoice",
+            false,
+            "strict",
+            &[],
+        ),
+        Err("strict_mode")
+    );
+    let allow = vec!["company.com.vn".to_string()];
+    assert!(shield
+        .evaluate_popup_request(
+            "https://erp.company.com.vn/orders",
+            "https://erp.company.com.vn/print-invoice",
+            false,
+            "strict",
+            &allow,
+        )
+        .is_ok());
+
+    shield.clear_blocked_popups();
+}

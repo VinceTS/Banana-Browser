@@ -49,7 +49,7 @@ use proxy::{
     run_proxy_engine_self_test, test_proxy_connectivity, ProxyRelayManager, ProxyTestOutcome,
 };
 use serde::{Deserialize, Serialize};
-use settings::AppSettings;
+use settings::{normalize_host_key, AppSettings};
 #[cfg(target_os = "windows")]
 use shield::{
     attach_webview2_audio_monitor, attach_webview2_network_shield, set_webview2_tab_muted,
@@ -57,7 +57,8 @@ use shield::{
 #[cfg(target_os = "macos")]
 use shield::{query_macos_wkwebview_pid, sync_macos_webkit_shield};
 use shield::{
-    render_phishing_warning_html, ShieldEngine, ShieldStatsSnapshot, CONTENT_ENHANCER_JS,
+    render_phishing_warning_html, run_popup_shield_self_test, ShieldEngine, ShieldStatsSnapshot,
+    CONTENT_ENHANCER_JS,
 };
 use std::collections::HashSet;
 use std::env;
@@ -115,7 +116,11 @@ enum AppEvent {
     TabUrlChanged { tab_id: u64, url: String },
     TabAudioStateChanged { tab_id: u64, audible: bool },
     #[allow(dead_code)]
-    TabNewWindowReq { container_id: String, url: String },
+    TabNewWindowReq {
+        tab_id: u64,
+        container_id: String,
+        url: String,
+    },
     ExternalUrlRequested(String),
     PhishingBlocked { tab_id: u64, blocked_url: String },
     TrackerCleanedRedirect { tab_id: u64, clean_url: String },
@@ -228,6 +233,18 @@ enum ShellCommand {
     CloseDeck,
     #[serde(rename = "toggle_shield")]
     ToggleShield,
+    #[serde(rename = "set_popup_block_mode")]
+    SetPopupBlockMode { mode: String },
+    #[serde(rename = "toggle_popup_whitelist_current")]
+    TogglePopupWhitelistCurrent,
+    #[serde(rename = "allow_popup_host")]
+    AllowPopupHost { host: String },
+    #[serde(rename = "remove_popup_host")]
+    RemovePopupHost { host: String },
+    #[serde(rename = "open_blocked_popup_once")]
+    OpenBlockedPopupOnce { url: String },
+    #[serde(rename = "clear_blocked_popups")]
+    ClearBlockedPopups,
     #[serde(rename = "set_secure_dns")]
     SetSecureDns { mode: String },
     #[serde(rename = "test_secure_dns")]
@@ -389,6 +406,10 @@ struct UiStateSnapshot {
     deck_open: bool,
     deck_tab: String,
     active_url: String,
+    active_host: String,
+    active_host_popup_allowed: bool,
+    popup_block_mode: String,
+    popup_allow_hosts: Vec<String>,
     secure_dns_mode: String,
     shield: ShieldStatsSnapshot,
     memory: MemoryTelemetry,
@@ -444,6 +465,7 @@ struct BrowserApp {
     update_state: UpdateStateSnapshot,
     pending_ytdlp_request: Option<(String, bool)>,
     last_popup_spawn: Option<(String, Instant)>,
+    last_popup_toast_at: Option<Instant>,
 }
 
 impl BrowserApp {
@@ -524,6 +546,7 @@ impl BrowserApp {
             update_state: UpdateStateSnapshot::default(),
             pending_ytdlp_request: None,
             last_popup_spawn: None,
+            last_popup_toast_at: None,
         };
 
         // Restore saved pinned tabs on the far left at 0 MB hibernated startup RAM until clicked!
@@ -748,17 +771,71 @@ impl BrowserApp {
         parsed.host_str().map_or(false, |h| !h.is_empty())
     }
 
-    fn spawn_popup_tab_deduped(&mut self, container_id: &str, url: &str, make_active: bool) {
+    fn sync_popup_config_to_live_tabs(&self) {
+        let Ok(mode_json) = serde_json::to_string(&self.settings.popup_block_mode) else {
+            return;
+        };
+        let Ok(allow_json) = serde_json::to_string(&self.settings.popup_allow_hosts) else {
+            return;
+        };
+        let js = format!(
+            "window.__bananaSyncPopupConfig && window.__bananaSyncPopupConfig({mode_json}, {allow_json});"
+        );
+        for tab in &self.tabs {
+            if let Some(ref wv) = tab.webview {
+                let _ = wv.evaluate_script(&js);
+            }
+        }
+    }
+
+    fn notify_popup_blocked(&mut self, popup_url: &str) {
+        self.push_state_to_shell();
+        let now = Instant::now();
+        if let Some(prev) = self.last_popup_toast_at {
+            if now.duration_since(prev) < Duration::from_secs(4) {
+                return;
+            }
+        }
+        self.last_popup_toast_at = Some(now);
+        let host = Self::short_host_label(popup_url);
+        let msg = if self.is_en() {
+            format!("🚫 Blocked unsolicited popup → {host} (click 🛡️ Shield to allow)")
+        } else {
+            format!("🚫 Đã chặn Pop-up tự nhảy → {host} (bấm Khiên 🛡️ nếu muốn mở)")
+        };
+        self.show_toast(&msg);
+    }
+
+    fn spawn_popup_tab_evaluated(
+        &mut self,
+        source_tab_id: u64,
+        container_id: &str,
+        url: &str,
+        make_active: bool,
+        is_trusted_anchor: bool,
+    ) {
         let trimmed = url.trim();
         if !Self::is_valid_new_tab_popup_url(trimmed) {
             return;
         }
-        if self
-            .shield
-            .should_block_request(trimmed, trimmed, "sub_frame")
-        {
+        let source_url = self
+            .tabs
+            .iter()
+            .find(|t| t.id == source_tab_id)
+            .map(|t| t.url.clone())
+            .unwrap_or_default();
+
+        if let Err(_reason) = self.shield.evaluate_popup_request(
+            &source_url,
+            trimmed,
+            is_trusted_anchor,
+            &self.settings.popup_block_mode,
+            &self.settings.popup_allow_hosts,
+        ) {
+            self.notify_popup_blocked(trimmed);
             return;
         }
+
         let now = Instant::now();
         if let Some((ref prev_url, prev_at)) = self.last_popup_spawn {
             if prev_url == trimmed && now.duration_since(prev_at) < Duration::from_millis(550) {
@@ -796,10 +873,14 @@ impl BrowserApp {
         };
 
         let bounds = self.content_bounds();
+        let allow_hosts_json = serde_json::to_string(&self.settings.popup_allow_hosts)
+            .unwrap_or_else(|_| "[]".to_string());
         let lang_init = format!(
-            "window.__bananaLang = {:?};\nwindow.__bananaInitialMuted = {};\n{}",
+            "window.__bananaLang = {:?};\nwindow.__bananaInitialMuted = {};\nwindow.__bananaPopupMode = {:?};\nwindow.__bananaPopupAllowHosts = {};\n{}",
             self.settings.language,
             if initial_muted { "true" } else { "false" },
+            self.settings.popup_block_mode,
+            allow_hosts_json,
             CONTENT_ENHANCER_JS
         );
 
@@ -815,8 +896,6 @@ impl BrowserApp {
         #[cfg(target_os = "windows")]
         let proxy_audio = self.proxy.clone();
         let shield_nav = self.shield.clone();
-        #[cfg(not(target_os = "macos"))]
-        let shield_popup = self.shield.clone();
         #[cfg(not(target_os = "macos"))]
         let cid_owned = container_id.to_string();
 
@@ -944,10 +1023,9 @@ impl BrowserApp {
         // via `CONTENT_ENHANCER_JS` -> `"open_new_tab"` IPC while `<iframe>`s load undisturbed!
         #[cfg(not(target_os = "macos"))]
         let builder = builder.with_new_window_req_handler(move |popup_url| {
-            if BrowserApp::is_valid_new_tab_popup_url(&popup_url)
-                && !shield_popup.should_block_request(&popup_url, &popup_url, "sub_frame")
-            {
+            if BrowserApp::is_valid_new_tab_popup_url(&popup_url) {
                 let _ = proxy_newwin.send_event(AppEvent::TabNewWindowReq {
+                    tab_id,
                     container_id: cid_owned.clone(),
                     url: popup_url,
                 });
@@ -1624,6 +1702,10 @@ impl BrowserApp {
             containers: self.containers.profiles.clone(),
             deck_open: self.deck_open,
             deck_tab: self.deck_tab.clone(),
+            active_host: normalize_host_key(&active_url),
+            active_host_popup_allowed: self.settings.is_popup_host_allowed(&active_url),
+            popup_block_mode: self.settings.popup_block_mode.clone(),
+            popup_allow_hosts: self.settings.popup_allow_hosts.clone(),
             active_url,
             secure_dns_mode: self.settings.secure_dns_mode.clone(),
             shield: self.shield.snapshot(),
@@ -2244,6 +2326,97 @@ impl BrowserApp {
                     "⚠️ Đã tạm TẮT Banana Shield"
                 };
                 self.show_toast(msg);
+            }
+            ShellCommand::SetPopupBlockMode { mode } => {
+                let next = match mode.trim().to_ascii_lowercase().as_str() {
+                    "strict" => "strict",
+                    "off" => "off",
+                    _ => "smart",
+                };
+                self.settings.popup_block_mode = next.to_string();
+                self.settings.save(&self.data_dir);
+                self.sync_popup_config_to_live_tabs();
+                self.push_state_to_shell();
+                let msg = match (next, self.is_en()) {
+                    ("strict", true) => "🚫 Popup Shield: STRICT (blocks all scripted popups; OAuth logins still work)",
+                    ("strict", false) => "🚫 Chặn Pop-up: NGHIÊM NGẶT (khóa mọi tab tự nhảy; vẫn giữ đăng nhập Google/OAuth)",
+                    ("off", true) => "⚠️ Popup Blocker paused (ad-network shield remains active)",
+                    ("off", false) => "⚠️ Đã tạm tắt chặn Pop-up (Khiên chặn tên miền quảng cáo vẫn hoạt động)",
+                    (_, true) => "🛡️ Popup Shield: SMART (blocks click-hijacks & auto-popups)",
+                    (_, false) => "🛡️ Chặn Pop-up: THÔNG MINH (chặn bẫy click & tab tự nhảy)",
+                };
+                self.show_toast(msg);
+            }
+            ShellCommand::TogglePopupWhitelistCurrent => {
+                let cur_url = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == self.active_tab_id)
+                    .map(|t| t.url.clone())
+                    .unwrap_or_default();
+                if let Some((host, added)) = self.settings.toggle_popup_allow_host(&cur_url) {
+                    self.settings.save(&self.data_dir);
+                    self.sync_popup_config_to_live_tabs();
+                    self.push_state_to_shell();
+                    let msg = if added {
+                        if self.is_en() {
+                            format!("✓ Allowed popups on {host}")
+                        } else {
+                            format!("✓ Đã cho phép mở cửa sổ phụ trên {host}")
+                        }
+                    } else if self.is_en() {
+                        format!("🛡️ Re-enabled Smart Popup Blocker on {host}")
+                    } else {
+                        format!("🛡️ Đã bật lại chặn Pop-up trên {host}")
+                    };
+                    self.show_toast(&msg);
+                } else {
+                    self.show_toast(if self.is_en() {
+                        "Open a website first to manage its popup permission."
+                    } else {
+                        "Hãy mở một trang web trước để cấp quyền Pop-up."
+                    });
+                }
+            }
+            ShellCommand::AllowPopupHost { host } => {
+                let key = normalize_host_key(&host);
+                if !key.is_empty() && !self.settings.is_popup_host_allowed(&key) {
+                    let _ = self.settings.toggle_popup_allow_host(&key);
+                    self.settings.save(&self.data_dir);
+                    self.sync_popup_config_to_live_tabs();
+                    self.push_state_to_shell();
+                    let msg = if self.is_en() {
+                        format!("✓ Whitelisted popups from {key}")
+                    } else {
+                        format!("✓ Đã cho phép luôn các Pop-up từ trang {key}")
+                    };
+                    self.show_toast(&msg);
+                }
+            }
+            ShellCommand::RemovePopupHost { host } => {
+                let key = normalize_host_key(&host);
+                if self.settings.is_popup_host_allowed(&key) {
+                    let _ = self.settings.toggle_popup_allow_host(&key);
+                    self.settings.save(&self.data_dir);
+                    self.sync_popup_config_to_live_tabs();
+                    self.push_state_to_shell();
+                }
+            }
+            ShellCommand::OpenBlockedPopupOnce { url } => {
+                if Self::is_valid_new_tab_popup_url(&url) {
+                    let cid = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.id == self.active_tab_id)
+                        .map(|t| t.container_id.clone())
+                        .unwrap_or_else(|| self.settings.default_container_id.clone());
+                    self.deck_open = false;
+                    self.create_tab(&cid, &url, true);
+                }
+            }
+            ShellCommand::ClearBlockedPopups => {
+                self.shield.clear_blocked_popups();
+                self.push_state_to_shell();
             }
             ShellCommand::SetSecureDns { mode } => {
                 let next_mode = SecureDnsMode::from_id(&mode);
@@ -3163,13 +3336,41 @@ impl BrowserApp {
                     .get("background")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
+                let trusted_anchor = val
+                    .get("trusted_anchor")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let container_id = self
                     .tabs
                     .iter()
                     .find(|t| t.id == tab_id)
                     .map(|t| t.container_id.clone())
                     .unwrap_or_else(|| self.settings.default_container_id.clone());
-                self.spawn_popup_tab_deduped(&container_id, target_url, !background);
+                self.spawn_popup_tab_evaluated(
+                    tab_id,
+                    &container_id,
+                    target_url,
+                    !background,
+                    trusted_anchor,
+                );
+            }
+            "popup_blocked" => {
+                let blocked_url = val.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                let reason = val
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("click_hijack");
+                if !blocked_url.is_empty() {
+                    let source_url = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.id == tab_id)
+                        .map(|t| t.url.clone())
+                        .unwrap_or_default();
+                    self.shield
+                        .record_popup_blocked(&source_url, blocked_url, reason);
+                    self.notify_popup_blocked(blocked_url);
+                }
             }
             "page_digest" => {
                 let script =
@@ -3791,9 +3992,12 @@ fn run_headless_self_test() -> i32 {
     println!("[17/18] Persistent Download History (downloads_history.json) & Custom Download Folder -> verified=true");
 
     run_homepage_and_pinned_tabs_self_test();
-    println!("[18/18] Per-Profile Customizable Homepage (speed_dial.json), Custom Home URL & Persistent Pinned Tabs -> verified=true");
+    println!("[18/19] Per-Profile Customizable Homepage (speed_dial.json), Custom Home URL & Persistent Pinned Tabs -> verified=true");
 
-    println!("=== ALL 18 SELF-TESTS PASSED ===");
+    run_popup_shield_self_test(&shield);
+    println!("[19/19] 3-Layer Smart Popup & Anti-Click-Hijack Shield (Smart/Strict/Off, OAuth Pass-Through & Whitelist) -> verified=true");
+
+    println!("=== ALL 19 SELF-TESTS PASSED ===");
     0
 }
 
@@ -4099,8 +4303,12 @@ fn main() {
                         }
                     }
                 }
-                AppEvent::TabNewWindowReq { container_id, url } => {
-                    app.spawn_popup_tab_deduped(&container_id, &url, true);
+                AppEvent::TabNewWindowReq {
+                    tab_id,
+                    container_id,
+                    url,
+                } => {
+                    app.spawn_popup_tab_evaluated(tab_id, &container_id, &url, true, false);
                 }
                 AppEvent::ExternalUrlRequested(ext_url) => {
                     app.window.set_minimized(false);

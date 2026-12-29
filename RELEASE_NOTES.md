@@ -1,4 +1,4 @@
-# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.9.4`)
+# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.9.5`)
 
 ![Banana Browser Open-Source Rust Engine](docs/media/banana_brand_banner.png)
 
@@ -6,7 +6,24 @@
 
 ---
 
-## `v0.9.4` *(Latest Release — Per-Profile Customizable Homepage, Custom Home URL, Persistent Pinned Tabs, Native Tab Audio Mute `Ctrl+M` & Right-Click Tab Menu)*
+## `v0.9.5` *(Latest Release — 3-Layer Smart Popup & Anti-Click-Hijack Shield, `Smart / Strict / Off` Modes, OAuth Pass-Through & 1-Click `Open Once`)*
+
+- **Cross-Platform Editions**:
+  - **🍎 `BananaBrowser-macOS-Universal.dmg` *(Recommended for all Macs — Apple Silicon M1/M2/M3/M4 & Intel x86_64)***: Drag-and-drop Retina `Banana Browser.app` disk image powered by Apple's OS-shared `WKWebView` engine (`~4.0 MB` download).
+  - **🍎 `BananaBrowser-macOS-AppleSilicon-arm64.dmg` *(Ultra-Light M1/M2/M3/M4 Native Edition)***: Pure `arm64` native build (`~2.45 MB`) for Apple Silicon MacBooks, Mac mini, and Mac Studio.
+  - **🪟 `BananaBrowser-Setup-x64.exe` (`~3.4 MB` — Recommended for Windows 10/11)**: 1-Click Zero-UAC Windows installer (`< 0.25s`), automatically creates **Desktop** & **Start Menu** shortcuts, registers in *Windows Installed Apps*, and registers **Windows Default Browser** capabilities (`HTTP`, `HTTPS`, `.html`, `.pdf`).
+  - **🪟 `BananaBrowser-Portable-x64.exe` (`~3.4 MB`)**: Zero-install standalone Windows executable.
+- **What's New in `v0.9.5` (🇬🇧 English & 🇻🇳 Tiếng Việt)**:
+  1. **3-Layer Anti-Click-Hijack & Popunder Engine (`0 MB` Extra RAM — `src/shield.rs` · `src/main.rs`)**: Eliminates the #1 annoyance on streaming, comic, free-proxy, and file-hosting websites—where clicking a video *Play* button or empty space opens unwanted third-party ad/betting tabs:
+     - **Layer 1 (Invisible Click-Trap Remover)**: Detects and strips transparent full-screen `fixed`/`absolute` click-hijack overlays before `click` events fire.
+     - **Layer 2 (Synthetic `!e.isTrusted` Anchor Guard)**: Blocks scripted `a.click()` popunders while allowing genuine human clicks (`Ctrl/⌘+Click`, `Middle-Click`, and visible `<a target="_blank">` links).
+     - **Layer 3 (`window.open` & Native Popup Firewall + 110+ Ad/Popunder Rules)**: Blocks timer/onload popups, cross-domain click-hijacked `window.open`, and global popunder networks (`Monetag`, `OnClickAds`, `AdMaven`, `AdCash`, `Evadav`, `RichAds`, `RollerAds`, `PopAds`, `Adsterra`...) while seamlessly passing **OAuth / SSO / Payment Checkout** windows (`Google`, `Facebook OAuth`, `Apple`, `Microsoft`, `GitHub`, `Zalo`, `PayPal`, `Stripe`, `VNPAY`, `MoMo`).
+  2. **`Smart / Strict / Off` Controls, Per-Site Whitelist & 1-Click `↗ Open Once` (`src/ui_html.rs` · `src/settings.rs`)**: Inside **`Privacy Shield & DNS 🛡️`**, switch live between **Smart** (default), **Strict** (locks all scripted popups), or **Off**; whitelist trusted internal web apps (`+ Allow Site`); or reopen any recently blocked popup in 1 click (`↗ Open`).
+  3. **Expanded Deterministic Self-Test Suite (`19/19` Checks)**: Added offline verification for ad-network popunder blocking, cross-domain click-hijack rejection, OAuth & VNPAY checkout pass-through, and per-domain popup whitelisting.
+
+---
+
+## `v0.9.4` *(Per-Profile Customizable Homepage, Custom Home URL, Persistent Pinned Tabs, Native Tab Audio Mute `Ctrl+M` & Right-Click Tab Menu)*
 
 - **Cross-Platform Editions**:
   - **🍎 `BananaBrowser-macOS-Universal.dmg` *(Recommended for all Macs — Apple Silicon M1/M2/M3/M4 & Intel x86_64)***: Drag-and-drop Retina `Banana Browser.app` disk image powered by Apple's OS-shared `WKWebView` engine (`~3.9 MB` download).

@@ -37,6 +37,12 @@ pub struct AppSettings {
     /// Open `custom_home_url` automatically on startup when configured.
     #[serde(default)]
     pub open_home_on_startup: bool,
+    /// Smart Popup & Click-Hijack Blocker mode: `"smart"` (default) | `"strict"` | `"off"`.
+    #[serde(default = "default_popup_mode")]
+    pub popup_block_mode: String,
+    /// User-whitelisted hostnames allowed to open popups freely (lowercase, without `www.`).
+    #[serde(default)]
+    pub popup_allow_hosts: Vec<String>,
 }
 
 fn default_lang() -> String {
@@ -63,6 +69,33 @@ fn default_search_engine() -> String {
     "google".to_string()
 }
 
+fn default_popup_mode() -> String {
+    "smart".to_string()
+}
+
+pub fn normalize_host_key(raw: &str) -> String {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let host_part = if trimmed.contains("://") {
+        url::Url::parse(&trimmed)
+            .ok()
+            .and_then(|u| u.host_str().map(|s| s.to_string()))
+            .unwrap_or_default()
+    } else {
+        trimmed
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .to_string()
+    };
+    host_part
+        .trim_start_matches("www.")
+        .trim_matches('.')
+        .to_string()
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -77,6 +110,8 @@ impl Default for AppSettings {
             custom_downloads_dir: String::new(),
             custom_home_url: String::new(),
             open_home_on_startup: false,
+            popup_block_mode: default_popup_mode(),
+            popup_allow_hosts: Vec::new(),
         }
     }
 }
@@ -104,6 +139,20 @@ impl AppSettings {
                 ) {
                     parsed.search_engine = "google".to_string();
                 }
+                if !matches!(
+                    parsed.popup_block_mode.as_str(),
+                    "smart" | "strict" | "off"
+                ) {
+                    parsed.popup_block_mode = "smart".to_string();
+                }
+                parsed.popup_allow_hosts = parsed
+                    .popup_allow_hosts
+                    .into_iter()
+                    .map(|h| normalize_host_key(&h))
+                    .filter(|h| !h.is_empty())
+                    .collect();
+                parsed.popup_allow_hosts.sort();
+                parsed.popup_allow_hosts.dedup();
                 return parsed;
             }
         }
@@ -122,5 +171,34 @@ impl AppSettings {
 
     pub fn is_en(&self) -> bool {
         self.language != "vi"
+    }
+
+    pub fn is_popup_host_allowed(&self, raw_url_or_host: &str) -> bool {
+        let key = normalize_host_key(raw_url_or_host);
+        if key.is_empty() {
+            return false;
+        }
+        self.popup_allow_hosts
+            .iter()
+            .any(|allowed| key == *allowed || key.ends_with(&format!(".{allowed}")))
+    }
+
+    /// Toggles a host in `popup_allow_hosts`. Returns `Some(true)` if added, `Some(false)` if removed.
+    pub fn toggle_popup_allow_host(&mut self, raw_url_or_host: &str) -> Option<(String, bool)> {
+        let key = normalize_host_key(raw_url_or_host);
+        if key.is_empty() {
+            return None;
+        }
+        if let Some(pos) = self.popup_allow_hosts.iter().position(|h| *h == key) {
+            self.popup_allow_hosts.remove(pos);
+            Some((key, false))
+        } else {
+            if self.popup_allow_hosts.len() < 200 {
+                self.popup_allow_hosts.push(key.clone());
+                self.popup_allow_hosts.sort();
+                self.popup_allow_hosts.dedup();
+            }
+            Some((key, true))
+        }
     }
 }

@@ -2203,6 +2203,34 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
             </div>
           </div>
 
+          <!-- 3-LAYER SMART POPUP & CLICK-HIJACK BLOCKER -->
+          <div class="deck-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+              <div style="display:flex;align-items:center;gap:6px">
+                <span style="font-weight:600;font-size:12.5px" id="popup-shield-hdr">Smart Popup Shield</span>
+                <span id="sh-stat-popups-badge" style="font-size:10px;font-family:var(--mono);font-weight:700;color:#F5C518;background:var(--banana-soft);padding:1px 7px;border-radius:999px">0</span>
+              </div>
+              <button type="button" class="pill-btn" style="height:22px;padding:0 8px;font-size:10.5px;display:none" id="btn-popup-site-toggle" onclick="sendCmd({type:'toggle_popup_whitelist_current'})">Allow Site</button>
+            </div>
+            <div class="sub-metric" id="popup-shield-desc">Blocks click-hijacks & auto-popups while keeping Google/OAuth logins working</div>
+
+            <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin-top:7px" id="popup-mode-grid">
+              <button type="button" class="pill-btn" style="padding:0;font-size:11px" data-pmode="smart" onclick="sendCmd({type:'set_popup_block_mode', mode:'smart'})" id="pmode-btn-smart">Smart</button>
+              <button type="button" class="pill-btn" style="padding:0;font-size:11px" data-pmode="strict" onclick="sendCmd({type:'set_popup_block_mode', mode:'strict'})" id="pmode-btn-strict">Strict</button>
+              <button type="button" class="pill-btn" style="padding:0;font-size:11px" data-pmode="off" onclick="sendCmd({type:'set_popup_block_mode', mode:'off'})" id="pmode-btn-off">Off</button>
+            </div>
+
+            <div id="blocked-popups-wrap" style="display:none;margin-top:8px;padding-top:7px;border-top:1px solid #2F333D">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">
+                <span style="font-size:11px;color:var(--text-muted)" id="blocked-popups-lbl">Recently Blocked Popups</span>
+                <button type="button" class="pill-btn" style="height:19px;padding:0 6px;font-size:9.5px" onclick="sendCmd({type:'clear_blocked_popups'})" id="btn-clear-popups">Clear</button>
+              </div>
+              <div class="log-list" id="blocked-popups-list" style="max-height:92px;font-family:var(--sans)"></div>
+            </div>
+
+            <div id="popup-allow-wrap" style="display:none;margin-top:7px;flex-wrap:wrap;gap:4px"></div>
+          </div>
+
           <!-- 1-CLICK SECURE DNS (DoH + TLS 1.3 ECH) -->
           <div class="deck-card">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
@@ -4510,11 +4538,11 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       btn.classList.toggle('selected', btn.getAttribute('data-dns') === dnsMode);
     });
 
-    const totalBlocked = state.shield.blocked_ads + state.shield.blocked_trackers + state.shield.blocked_phishing;
+    const totalBlocked = state.shield.blocked_ads + state.shield.blocked_trackers + state.shield.blocked_phishing + (state.shield.blocked_popups || 0);
     document.getElementById('shield-count').textContent = totalBlocked;
     document.getElementById('shield-pill').title = isEn
-      ? `Banana Shield (${state.shield.enabled ? 'ON' : 'Paused'}) · DNS: ${dnsLbl} · ${totalBlocked} blocked`
-      : `Banana Shield (${state.shield.enabled ? 'Đang bật' : 'Tạm tắt'}) · DNS: ${dnsLbl} · Đã chặn ${totalBlocked}`;
+      ? `Bab Shield (${state.shield.enabled ? 'ON' : 'Paused'}) · Popups: ${(state.popup_block_mode || 'smart').toUpperCase()} · DNS: ${dnsLbl} · ${totalBlocked} blocked`
+      : `Khiên Bab (${state.shield.enabled ? 'Đang bật' : 'Tạm tắt'}) · Pop-up: ${(state.popup_block_mode || 'smart').toUpperCase()} · DNS: ${dnsLbl} · Đã chặn ${totalBlocked}`;
     document.getElementById('tile-blocked').textContent = totalBlocked;
 
     const menuDnsBadge = document.getElementById('menu-badge-dns');
@@ -4528,6 +4556,140 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     document.getElementById('sh-stat-prm').textContent = state.shield.stripped_params;
     document.getElementById('sh-stat-phs').textContent = state.shield.blocked_phishing;
 
+    // Smart Popup Shield UI
+    const pMode = (state.popup_block_mode || 'smart').toLowerCase();
+    const popCount = Number(state.shield.blocked_popups || 0);
+    document.getElementById('popup-shield-hdr').textContent = isEn
+      ? 'Smart Popup Shield'
+      : 'Chặn Pop-up & Bẫy Click';
+    document.getElementById('sh-stat-popups-badge').textContent = isEn
+      ? `${popCount} blocked`
+      : `Đã chặn ${popCount}`;
+    document.getElementById('popup-shield-desc').textContent = pMode === 'strict'
+      ? (isEn
+          ? 'Strict: locks all scripted popups (Google/OAuth logins still pass)'
+          : 'Nghiêm ngặt: khóa mọi tab tự nhảy (vẫn giữ đăng nhập Google/OAuth)')
+      : (pMode === 'off'
+          ? (isEn ? 'Popup blocker paused (ad-domain filter still active)' : 'Đang tạm tắt chặn cửa sổ phụ')
+          : (isEn
+              ? 'Smart: blocks click-hijacks & auto-popups, allows real links & OAuth'
+              : 'Thông minh: chặn bẫy click & tab quảng cáo tự nhảy, giữ link thật & OAuth'));
+
+    document.getElementById('pmode-btn-smart').textContent = isEn ? 'Smart' : 'Thông minh';
+    document.getElementById('pmode-btn-strict').textContent = isEn ? 'Strict' : 'Nghiêm ngặt';
+    document.getElementById('pmode-btn-off').textContent = isEn ? 'Off' : 'Tắt';
+    document.querySelectorAll('#popup-mode-grid button').forEach(btn => {
+      const m = btn.getAttribute('data-pmode');
+      btn.classList.toggle('active-gold', m === pMode && m !== 'off');
+      btn.classList.toggle('active-green', false);
+      if (m === 'off' && pMode === 'off') btn.classList.add('active-gold');
+    });
+
+    const siteToggleBtn = document.getElementById('btn-popup-site-toggle');
+    const curHost = state.active_host || '';
+    if (siteToggleBtn) {
+      if (curHost) {
+        siteToggleBtn.style.display = 'inline-flex';
+        const allowed = !!state.active_host_popup_allowed;
+        siteToggleBtn.classList.toggle('active-green', allowed);
+        siteToggleBtn.textContent = allowed
+          ? (isEn ? `✓ Allowed` : `✓ Đã cho phép`)
+          : (isEn ? `+ Allow Site` : `+ Cho phép web này`);
+        siteToggleBtn.title = allowed
+          ? (isEn ? `Popups allowed on ${curHost} — click to block again` : `Đang cho phép Pop-up trên ${curHost} — bấm để chặn lại`)
+          : (isEn ? `Allow popups on ${curHost}` : `Cho phép mở Pop-up trên ${curHost}`);
+      } else {
+        siteToggleBtn.style.display = 'none';
+      }
+    }
+
+    const bpWrap = document.getElementById('blocked-popups-wrap');
+    const bpList = document.getElementById('blocked-popups-list');
+    const bpLbl = document.getElementById('blocked-popups-lbl');
+    const bpClr = document.getElementById('btn-clear-popups');
+    const recentPopups = state.shield.recent_blocked_popups || [];
+    if (bpLbl) bpLbl.textContent = isEn ? 'Recently Blocked Popups:' : 'Pop-up vừa chặn gần đây:';
+    if (bpClr) bpClr.textContent = isEn ? 'Clear' : 'Xóa';
+    if (bpWrap && bpList) {
+      if (recentPopups.length === 0) {
+        bpWrap.style.display = 'none';
+      } else {
+        bpWrap.style.display = 'block';
+        bpList.innerHTML = '';
+        recentPopups.forEach(p => {
+          const row = document.createElement('div');
+          row.className = 'log-row';
+          row.style.alignItems = 'center';
+          row.style.justifyContent = 'space-between';
+          row.style.gap = '6px';
+
+          const left = document.createElement('span');
+          left.style.overflow = 'hidden';
+          left.style.textOverflow = 'ellipsis';
+          left.style.whiteSpace = 'nowrap';
+          left.style.fontSize = '11px';
+          left.style.color = '#FCA5A5';
+          left.title = p.popup_url;
+          left.textContent = `🚫 ${p.popup_host}`;
+          row.appendChild(left);
+
+          const acts = document.createElement('div');
+          acts.style.display = 'flex';
+          acts.style.gap = '4px';
+          acts.style.flexShrink = '0';
+
+          const openBtn = document.createElement('button');
+          openBtn.type = 'button';
+          openBtn.className = 'pill-btn cta-gold';
+          openBtn.style.height = '19px';
+          openBtn.style.padding = '0 6px';
+          openBtn.style.fontSize = '9.5px';
+          openBtn.title = p.popup_url;
+          openBtn.textContent = isEn ? '↗ Open' : '↗ Mở 1 lần';
+          openBtn.onclick = () => sendCmd({ type: 'open_blocked_popup_once', url: p.popup_url });
+          acts.appendChild(openBtn);
+
+          if (p.source_host) {
+            const alwBtn = document.createElement('button');
+            alwBtn.type = 'button';
+            alwBtn.className = 'pill-btn';
+            alwBtn.style.height = '19px';
+            alwBtn.style.padding = '0 6px';
+            alwBtn.style.fontSize = '9.5px';
+            alwBtn.title = isEn ? `Always allow popups on ${p.source_host}` : `Luôn cho phép Pop-up trên ${p.source_host}`;
+            alwBtn.textContent = isEn ? 'Allow' : 'Cho phép';
+            alwBtn.onclick = () => sendCmd({ type: 'allow_popup_host', host: p.source_host });
+            acts.appendChild(alwBtn);
+          }
+
+          row.appendChild(acts);
+          bpList.appendChild(row);
+        });
+      }
+    }
+
+    const allowWrap = document.getElementById('popup-allow-wrap');
+    const allowList = state.popup_allow_hosts || [];
+    if (allowWrap) {
+      if (allowList.length === 0) {
+        allowWrap.style.display = 'none';
+      } else {
+        allowWrap.style.display = 'flex';
+        allowWrap.innerHTML = '';
+        allowList.forEach(h => {
+          const chip = document.createElement('button');
+          chip.type = 'button';
+          chip.className = 'hp-bm-chip';
+          chip.style.height = '20px';
+          chip.style.fontSize = '10px';
+          chip.title = isEn ? 'Click to remove from whitelist' : 'Bấm để xóa khỏi danh sách cho phép';
+          chip.textContent = `✓ ${h} ✕`;
+          chip.onclick = () => sendCmd({ type: 'remove_popup_host', host: h });
+          allowWrap.appendChild(chip);
+        });
+      }
+    }
+
     const shieldToggle = document.getElementById('btn-toggle-shield');
     shieldToggle.textContent = state.shield.enabled ? (isEn ? 'ENABLED' : 'ĐANG BẬT') : (isEn ? 'PAUSED' : 'TẠM TẮT');
     shieldToggle.classList.toggle('active-green', state.shield.enabled);
@@ -4535,7 +4697,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     const logBox = document.getElementById('shield-logs');
     if (state.shield.recent_logs && state.shield.recent_logs.length > 0) {
       logBox.innerHTML = state.shield.recent_logs.map(item => {
-        const col = item.kind === 'PHISHING' ? '#F87171' : (item.kind === 'AD' ? '#F5C518' : '#34D399');
+        const col = (item.kind === 'PHISHING' || item.kind === 'POPUP') ? '#F87171' : (item.kind === 'AD' ? '#F5C518' : '#34D399');
         return `<div class="log-row"><span style="color:${col};font-weight:700">[${item.kind}]</span><span style="color:#E5E7EB">${item.host}</span></div>`;
       }).join('');
     }
