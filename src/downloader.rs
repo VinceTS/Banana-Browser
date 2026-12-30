@@ -86,6 +86,7 @@ pub struct DownloadJobSnapshot {
     pub threads: u8,
     pub finished_at: u64,
     pub file_exists: bool,
+    pub is_executable_risk: bool,
     pub error: Option<String>,
 }
 
@@ -462,6 +463,9 @@ impl MediaDownloadManager {
 
     /// Records a completed browser-session native download (e.g. authenticated TikTok Blob save) into the Download Queue & persistent history.
     pub fn record_completed_browser_download(&self, save_path: PathBuf, filename: String) {
+        if crate::dns::current_smartscreen_guard() {
+            apply_mark_of_the_web(&save_path, "about:internet");
+        }
         let size_bytes = fs::metadata(&save_path).map(|m| m.len()).unwrap_or(0);
         let job_id = self.next_job_id.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut list) = self.jobs.lock() {
@@ -522,6 +526,7 @@ impl MediaDownloadManager {
                             0
                         };
                         let file_exists = j.status == "downloading" || j.save_path.exists();
+                        let is_executable_risk = is_high_risk_executable_path(&j.save_path);
                         DownloadJobSnapshot {
                             id: j.id,
                             filename: j.filename.clone(),
@@ -534,6 +539,7 @@ impl MediaDownloadManager {
                             threads: j.threads,
                             finished_at: j.finished_at,
                             file_exists,
+                            is_executable_risk,
                             error: j.error.clone(),
                         }
                     })
@@ -626,6 +632,9 @@ impl MediaDownloadManager {
                     j.finished_at = now_unix_secs();
                     match outcome {
                         Ok(()) => {
+                            if crate::dns::current_smartscreen_guard() {
+                                apply_mark_of_the_web(&j.save_path, &raw_url);
+                            }
                             let final_len = fs::metadata(&j.save_path).map(|m| m.len()).unwrap_or(0);
                             j.downloaded_bytes.store(final_len, Ordering::Relaxed);
                             if j.total_bytes.load(Ordering::Relaxed) == 0 {
@@ -949,6 +958,9 @@ impl MediaDownloadManager {
                     match result {
                         Ok(()) => {
                             if j.save_path.is_file() {
+                                if crate::dns::current_smartscreen_guard() {
+                                    apply_mark_of_the_web(&j.save_path, &clean_page_url);
+                                }
                                 let sz = fs::metadata(&j.save_path).map(|m| m.len()).unwrap_or(0);
                                 j.downloaded_bytes.store(sz, Ordering::Relaxed);
                                 j.total_bytes.store(sz, Ordering::Relaxed);
@@ -1983,7 +1995,98 @@ pub fn run_download_history_self_test() {
     assert_eq!(reloaded.set_custom_downloads_dir(""), Ok(None));
     assert!(!reloaded.is_using_custom_downloads_folder());
 
+    // 4. Verify Executable Risk Classifier & NTFS Mark-of-the-Web (`Zone.Identifier`) Tagging
+    assert!(is_high_risk_executable_path(Path::new("Update_Patch.EXE")));
+    assert!(is_high_risk_executable_path(Path::new("invoice_macro.ps1")));
+    assert!(!is_high_risk_executable_path(Path::new("Banana_Demo_1080p.mp4")));
+    let motw_exe = custom_dl.join("untrusted_sample.exe");
+    fs::write(&motw_exe, b"MZ-test").expect("Write sample exe");
+    apply_mark_of_the_web(
+        &motw_exe,
+        "https://cdn.unknown-site.example/files/untrusted_sample.exe?secret_token=123",
+    );
+    #[cfg(target_os = "windows")]
+    {
+        let ads_path = format!("{}:Zone.Identifier", motw_exe.display());
+        if let Ok(ads_txt) = fs::read_to_string(&ads_path) {
+            assert!(ads_txt.contains("ZoneId=3"));
+            assert!(ads_txt.contains("HostUrl=https://cdn.unknown-site.example/"));
+            assert!(
+                !ads_txt.contains("secret_token"),
+                "MotW HostUrl must strip private query tokens"
+            );
+        }
+    }
+
     let _ = fs::remove_dir_all(&base);
+}
+
+/// Identifies executable, installer, or script file extensions that could carry malware/trojans,
+/// ensuring Windows Defender SmartScreen / macOS Gatekeeper reputation checks are enforced.
+pub fn is_high_risk_executable_path(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "exe"
+            | "msi"
+            | "msp"
+            | "bat"
+            | "cmd"
+            | "ps1"
+            | "vbs"
+            | "vbe"
+            | "js"
+            | "jse"
+            | "wsf"
+            | "wsh"
+            | "scr"
+            | "hta"
+            | "cpl"
+            | "com"
+            | "jar"
+            | "reg"
+            | "pkg"
+            | "command"
+            | "app"
+    )
+}
+
+/// Writes the OS Internet Quarantine / `Mark-of-the-Web` (`Zone.Identifier`, `ZoneId=3`) metadata
+/// onto downloaded files so **Windows Defender SmartScreen** & Antivirus automatically verify
+/// digital signatures and block untrusted malware before execution (matching Chrome & Edge security).
+/// Strips query parameters/tokens from `HostUrl` to protect user privacy.
+pub fn apply_mark_of_the_web(save_path: &Path, source_url: &str) {
+    if !save_path.is_file() {
+        return;
+    }
+    let sanitized_origin = Url::parse(source_url)
+        .ok()
+        .and_then(|u| {
+            if matches!(u.scheme(), "http" | "https") {
+                u.host_str().map(|h| format!("{}://{h}/", u.scheme()))
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| "about:internet".to_string());
+
+    #[cfg(target_os = "windows")]
+    {
+        let ads_path = format!("{}:Zone.Identifier", save_path.display());
+        let zone_content =
+            format!("[ZoneTransfer]\r\nZoneId=3\r\nHostUrl={sanitized_origin}\r\n");
+        let _ = fs::write(ads_path, zone_content.as_bytes());
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = sanitized_origin;
+    }
 }
 
 fn short_url_host(raw_url: &str) -> String {

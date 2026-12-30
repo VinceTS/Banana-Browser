@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -102,7 +102,16 @@ impl SecureDnsMode {
 }
 
 static ACTIVE_DNS_MODE: AtomicU8 = AtomicU8::new(0);
+static SMARTSCREEN_GUARD_ENABLED: AtomicBool = AtomicBool::new(true);
 static DOH_CACHE: OnceLock<Mutex<HashMap<String, (IpAddr, Instant)>>> = OnceLock::new();
+
+pub fn current_smartscreen_guard() -> bool {
+    SMARTSCREEN_GUARD_ENABLED.load(Ordering::Relaxed)
+}
+
+pub fn set_global_smartscreen_guard(enabled: bool) {
+    SMARTSCREEN_GUARD_ENABLED.store(enabled, Ordering::Relaxed);
+}
 
 fn doh_cache() -> &'static Mutex<HashMap<String, (IpAddr, Instant)>> {
     DOH_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -149,8 +158,13 @@ pub fn encode_chromium_trial_param(raw: &str) -> String {
 /// - **Native C++ Built-in DoH (`DnsOverHttps<DoHTrial`)** when `mode` is enabled
 /// - Optional per-profile `127.0.0.1:<port>` authenticated HTTP/SOCKS5 proxy relay
 pub fn build_webview2_browser_args(mode: SecureDnsMode, relay_port: Option<u16>) -> String {
+    let smartscreen_on = current_smartscreen_guard();
     let mut args = String::with_capacity(512);
-    args.push_str("--disable-features=CalculateNativeWinOcclusion,msWebOOUI,msPdfOOUI,msSmartScreenProtection,TranslateUI ");
+    if smartscreen_on {
+        args.push_str("--disable-features=CalculateNativeWinOcclusion,msWebOOUI,msPdfOOUI,TranslateUI ");
+    } else {
+        args.push_str("--disable-features=CalculateNativeWinOcclusion,msWebOOUI,msPdfOOUI,msSmartScreenProtection,TranslateUI ");
+    }
     args.push_str("--autoplay-policy=no-user-gesture-required ");
 
     if mode.is_enabled() {
@@ -167,7 +181,9 @@ pub fn build_webview2_browser_args(mode: SecureDnsMode, relay_port: Option<u16>)
     args.push_str("--enable-gpu-rasterization --enable-zero-copy ");
     args.push_str("--renderer-process-limit=6 ");
     args.push_str("--disable-background-networking ");
-    args.push_str("--disable-client-side-phishing-detection ");
+    if !smartscreen_on {
+        args.push_str("--disable-client-side-phishing-detection ");
+    }
     args.push_str("--disable-component-update ");
     args.push_str("--disable-default-apps ");
     args.push_str("--disable-domain-reliability ");
@@ -532,6 +548,14 @@ pub fn run_dns_engine_self_test() {
     assert_eq!(args_off.matches("--enable-features=").count(), 1);
     assert!(args_off.contains("EncryptedClientHello,UseDnsHttpsSvcb"));
     assert!(!args_off.contains("DnsOverHttps<DoHTrial"));
+    assert!(
+        !args_off.contains("msSmartScreenProtection"),
+        "SmartScreen protection must stay ENABLED by default on browsing WebViews"
+    );
+    set_global_smartscreen_guard(false);
+    let args_ss_paused = build_webview2_browser_args(SecureDnsMode::Off, None);
+    assert!(args_ss_paused.contains("msSmartScreenProtection"));
+    set_global_smartscreen_guard(true);
 
     // 2. Verify non-destructive `Local State` JSON merging
     let sample_existing = r#"{"os_crypt":{"encrypted_key":"ABC123"},"browser":{"enabled_labs_experiments":[]}}"#;

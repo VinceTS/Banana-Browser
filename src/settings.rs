@@ -46,6 +46,12 @@ pub struct AppSettings {
     /// Browser UI & website color theme: `"dark"` (default) | `"light"` | `"system"`.
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// Local Bab AI MCP Loopback Bridge (`127.0.0.1` + 256-bit Token + Profile Firewall). Default: `false` (Opt-in).
+    #[serde(default)]
+    pub mcp_enabled: bool,
+    /// Windows Defender SmartScreen + Mark-of-the-Web (`Zone.Identifier`) Malware Guard. Default: `true`.
+    #[serde(default = "default_true")]
+    pub malware_smartscreen_guard: bool,
 }
 
 fn default_lang() -> String {
@@ -120,6 +126,8 @@ impl Default for AppSettings {
             popup_block_mode: default_popup_mode(),
             popup_allow_hosts: Vec::new(),
             theme: default_theme(),
+            mcp_enabled: false,
+            malware_smartscreen_guard: true,
         }
     }
 }

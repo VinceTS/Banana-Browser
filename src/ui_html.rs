@@ -2248,6 +2248,9 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     </button>
 
     <div class="titlebar-drag" id="titlebar-drag">
+      <button class="status-chip" id="mcp-active-pill" style="display:none;border-color:rgba(52,211,153,0.45);color:var(--emerald)" onclick="event.stopPropagation(); sendCmd({type:'toggle_deck', tab:'mcp'})" title="Bab AI MCP Bridge Active — Click to manage Profile AI Firewall">
+        🤖 MCP
+      </button>
       <button class="status-chip" id="undo-btn" style="display:none" onclick="event.stopPropagation(); sendCmd({type:'undo_close_tab'})"></button>
       <button class="status-chip gold" id="update-pill" style="display:none" onclick="event.stopPropagation(); sendCmd({type:'toggle_deck', tab:'updates'})" title="Update Ready">
         Update
@@ -2475,6 +2478,14 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
               <span data-i18n="deck_containers">Profiles & Proxy</span>
             </span>
             <span class="cmenu-badge" id="menu-badge-profiles">5</span>
+          </button>
+
+          <button class="cmenu-item" onclick="openSubPane('mcp')">
+            <span class="cmenu-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="12" rx="3"/><path d="M12 3v5"/><circle cx="12" cy="3" r="1"/><circle cx="9" cy="14" r="1.3"/><circle cx="15" cy="14" r="1.3"/></svg>
+              <span data-i18n="deck_mcp">Bab AI Agent (MCP)</span>
+            </span>
+            <span class="cmenu-badge" id="menu-badge-mcp">OFF</span>
           </button>
 
           <button class="cmenu-item" onclick="openSubPane('bookmarks')">
@@ -2788,6 +2799,17 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
             <div id="popup-allow-wrap" style="display:none;margin-top:7px;flex-wrap:wrap;gap:4px"></div>
           </div>
 
+          <!-- MALWARE & WINDOWS DEFENDER SMARTSCREEN + MARK-OF-THE-WEB GUARD -->
+          <div class="deck-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+              <span style="font-weight:600;font-size:12.5px" id="smartscreen-hdr">Malware &amp; SmartScreen Guard</span>
+              <button type="button" class="pill-btn active-green" style="height:23px;font-size:10.5px;padding:0 10px" id="btn-toggle-smartscreen" onclick="sendCmd({type:'toggle_smartscreen_guard'})">ENABLED</button>
+            </div>
+            <div class="sub-metric" id="smartscreen-desc" style="margin-top:4px;line-height:1.4">
+              OS Evergreen WebView2 zero-day security + Windows SmartScreen &amp; Mark-of-the-Web (Zone.Identifier) scan on every downloaded file.
+            </div>
+          </div>
+
           <!-- 1-CLICK SECURE DNS (DoH + TLS 1.3 ECH) -->
           <div class="deck-card">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
@@ -2993,6 +3015,53 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
               </div>
             </div>
             <div class="log-list" id="history-manager-list" style="max-height:calc(100vh - 295px);min-height:140px;font-family:var(--sans)"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- PANE 9: BAB AI AGENT (MCP) & PROFILE-SCOPED FIREWALL -->
+      <div id="pane-mcp" style="display:none">
+        <div class="deck-stack">
+          <div class="deck-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
+              <span style="font-weight:650;font-size:12.5px" id="mcp-status-hdr">🤖 Bab AI MCP Bridge</span>
+              <button type="button" class="pill-btn" style="height:25px;font-size:11px;padding:0 12px" id="btn-toggle-mcp" onclick="sendCmd({type:'toggle_mcp_bridge'})">OFF</button>
+            </div>
+            <div class="sub-metric" id="mcp-status-sub" style="line-height:1.42">
+              Native Rust stdio MCP server (~0 MB idle, 0 Node.js). Authenticated via 256-bit CSPRNG token &amp; HTTP 403 Anti-CSRF guard.
+            </div>
+            <div class="mini-stat-grid" style="margin-top:8px">
+              <div class="mini-stat">
+                <div class="mini-stat-lbl" id="mcp-lbl-port">Loopback Endpoint</div>
+                <div class="mini-stat-val" style="font-size:12.5px;font-family:var(--mono)" id="mcp-val-port">OFF</div>
+              </div>
+              <div class="mini-stat">
+                <div class="mini-stat-lbl" id="mcp-lbl-calls">AI Calls / Blocked</div>
+                <div class="mini-stat-val" style="font-size:12.5px;font-family:var(--mono);color:var(--emerald)" id="mcp-val-calls">0 / 0</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="deck-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:5px">
+              <span style="font-weight:650;font-size:12px" id="mcp-fw-hdr">🛡️ Profile AI Firewall</span>
+              <button type="button" class="pill-btn cta-gold" style="height:22px;padding:0 9px;font-size:10.5px" id="btn-create-ai-prof" onclick="sendCmd({type:'create_ai_worker_profile'})">+ 🤖 AI Worker</button>
+            </div>
+            <div class="sub-metric" id="mcp-fw-desc" style="margin-bottom:8px;line-height:1.38">
+              AI can ONLY view or control unlocked profiles below. Locked profiles (Personal, Banking, Private) are isolated in Rust.
+            </div>
+            <div id="mcp-profile-firewall-list" style="display:flex;flex-direction:column;gap:5px"></div>
+          </div>
+
+          <div class="deck-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px">
+              <span style="font-weight:650;font-size:12px" id="mcp-cfg-hdr">1-Click Connect (Claude / Cursor / Antigravity)</span>
+            </div>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:7px">
+              <button type="button" class="pill-btn cta-gold" style="height:25px;font-size:11px;flex:1" id="btn-copy-mcp-json" onclick="copyMcpConfigSnippet('json')">📋 Copy MCP JSON</button>
+              <button type="button" class="pill-btn active-green" style="height:25px;font-size:11px" id="btn-copy-mcp-cli" onclick="copyMcpConfigSnippet('cli')">📋 Claude CLI</button>
+            </div>
+            <pre id="mcp-json-preview" style="margin:0;padding:8px 9px;border-radius:8px;background:var(--chrome-omnibox);border:1px solid var(--chrome-border);font-family:var(--mono);font-size:10px;line-height:1.38;color:var(--text-muted);overflow-x:auto;user-select:text;white-space:pre"></pre>
           </div>
         </div>
       </div>
@@ -3248,6 +3317,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       menu_lang: 'UI Language',
       deck_tabs: 'Open Tabs Search',
       deck_containers: 'Profiles & Proxy',
+      deck_mcp: 'Bab AI Agent (MCP)',
       deck_bookmarks: 'Bookmarks & Folders',
       deck_history: 'Browsing History',
       deck_media: 'Downloads & History',
@@ -3315,6 +3385,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       menu_lang: 'Ngôn ngữ giao diện',
       deck_tabs: 'Tất Cả Tab Đang Mở',
       deck_containers: 'Hồ Sơ & Proxy',
+      deck_mcp: 'Cổng Bab AI (MCP)',
       deck_bookmarks: 'Dấu Trang & Thư Mục',
       deck_history: 'Lịch Sử Duyệt Web',
       deck_media: 'Tải Về & Lịch Sử',
@@ -3377,6 +3448,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     switch (tab) {
       case 'tabs': return dict.deck_tabs;
       case 'containers': return dict.deck_containers;
+      case 'mcp': return dict.deck_mcp;
       case 'bookmarks': return dict.deck_bookmarks;
       case 'history': return dict.deck_history;
       case 'media': return dict.deck_media;
@@ -4415,7 +4487,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   });
 
   function switchDeckTab(tab) {
-    const valid = ['menu', 'tabs', 'containers', 'bookmarks', 'history', 'media', 'ram', 'shield', 'digest', 'updates'];
+    const valid = ['menu', 'tabs', 'containers', 'mcp', 'bookmarks', 'history', 'media', 'ram', 'shield', 'digest', 'updates'];
     const target = valid.includes(tab) ? tab : 'menu';
     if (target === 'menu') fromMenu = false;
     currentDeckTab = target;
@@ -4807,6 +4879,22 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         nameSpan.onclick = () => sendCmd({ type: 'open_downloaded_file', path: j.save_path });
       }
       top.appendChild(nameSpan);
+
+      if (j.is_executable_risk && j.status === 'completed') {
+        const ssPill = document.createElement('span');
+        ssPill.style.fontSize = '9.5px';
+        ssPill.style.fontWeight = '700';
+        ssPill.style.color = 'var(--banana)';
+        ssPill.style.background = 'var(--banana-soft)';
+        ssPill.style.padding = '1px 6px';
+        ssPill.style.borderRadius = '999px';
+        ssPill.style.flexShrink = '0';
+        ssPill.title = isEn
+          ? 'Executable tagged with Mark-of-the-Web (Zone.Identifier) for Windows SmartScreen scan'
+          : 'Tệp thực thi đã gắn nhãn Mark-of-the-Web để Windows SmartScreen quét chữ ký số';
+        ssPill.textContent = '🛡️ SmartScreen';
+        top.appendChild(ssPill);
+      }
 
       const right = document.createElement('div');
       right.style.display = 'flex';
@@ -5889,6 +5977,39 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     });
   }
 
+  function copyMcpConfigSnippet(kind) {
+    const isEn = currentLang === 'en';
+    if (!lastState || !lastState.mcp) return;
+    const txt = kind === 'cli'
+      ? (lastState.mcp.claude_cli_command || '')
+      : (lastState.mcp.config_json_snippet || '');
+    if (!txt) return;
+    const onCopied = () => {
+      window.__bananaShowToast(kind === 'cli'
+        ? (isEn ? '📋 Copied `claude mcp add bab-browser` command!' : '📋 Đã copy lệnh `claude mcp add bab-browser`!')
+        : (isEn ? '📋 Copied Bab MCP JSON config for Claude / Cursor / Antigravity!' : '📋 Đã copy cấu hình JSON Bab MCP cho Claude / Cursor / Antigravity!'));
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(onCopied).catch(() => {
+        const ta = document.createElement('textarea');
+        ta.value = txt;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+        onCopied();
+      });
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = txt;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      onCopied();
+    }
+  }
+
   function dnsDisplayLabel(mode, isEn) {
     switch ((mode || 'off').toLowerCase()) {
       case 'cloudflare': return '1.1.1.1';
@@ -6337,6 +6458,149 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     shieldToggle.textContent = state.shield.enabled ? (isEn ? 'ENABLED' : 'ĐANG BẬT') : (isEn ? 'PAUSED' : 'TẠM TẮT');
     shieldToggle.classList.toggle('active-green', state.shield.enabled);
 
+    // Malware & Windows Defender SmartScreen + Mark-of-the-Web Guard UI
+    const ssOn = state.malware_smartscreen_guard !== false;
+    const ssHdr = document.getElementById('smartscreen-hdr');
+    const ssDesc = document.getElementById('smartscreen-desc');
+    const ssBtn = document.getElementById('btn-toggle-smartscreen');
+    if (ssHdr) {
+      ssHdr.textContent = isEn ? 'Malware & SmartScreen Guard' : 'Chống Mã Độc & SmartScreen';
+    }
+    if (ssDesc) {
+      ssDesc.textContent = isMacPlatform
+        ? (isEn
+            ? 'Apple WebKit Evergreen zero-day patches + Gatekeeper quarantine verification on downloaded executables.'
+            : ' Tự nhận bản vá bảo mật Apple WebKit hệ thống + kiểm tra chữ ký Gatekeeper cho tệp thực thi tải về.')
+        : (isEn
+            ? 'OS WebView2 Evergreen zero-day patches + Windows Defender SmartScreen & Mark-of-the-Web scan on downloaded files.'
+            : 'Tự nhận bản vá Zero-day từ Microsoft WebView2 + gắn nhãn Mark-of-the-Web cho Windows Defender SmartScreen quét tệp tải về.');
+    }
+    if (ssBtn) {
+      ssBtn.textContent = ssOn ? (isEn ? 'ENABLED' : 'ĐANG BẬT') : (isEn ? 'PAUSED' : 'TẠM TẮT');
+      ssBtn.classList.toggle('active-green', ssOn);
+    }
+
+    // Bab AI MCP Bridge & Profile-Scoped AI Firewall UI
+    if (state.mcp) {
+      const mcp = state.mcp;
+      const mcpOn = !!mcp.running;
+      const mcpBadge = document.getElementById('menu-badge-mcp');
+      if (mcpBadge) {
+        mcpBadge.textContent = mcpOn ? `ON · :${mcp.port}` : 'OFF';
+        mcpBadge.classList.toggle('green', mcpOn);
+      }
+      const mcpTopPill = document.getElementById('mcp-active-pill');
+      if (mcpTopPill) {
+        mcpTopPill.style.display = mcpOn ? 'inline-flex' : 'none';
+        const unlockedCnt = (state.containers || []).filter(c => !c.incognito && c.ai_allowed).length;
+        mcpTopPill.textContent = isEn ? `🤖 MCP (${unlockedCnt})` : `🤖 AI MCP (${unlockedCnt} Hồ sơ)`;
+      }
+      const mcpHdr = document.getElementById('mcp-status-hdr');
+      if (mcpHdr) mcpHdr.textContent = isEn ? '🤖 Bab AI MCP Bridge' : '🤖 Cổng Bab AI Agent (MCP)';
+      const mcpSub = document.getElementById('mcp-status-sub');
+      if (mcpSub) {
+        mcpSub.textContent = isEn
+          ? 'Zero-Node.js native Rust MCP server (~85% fewer tokens via Clean Markdown, 256-bit token auth & HTTP 403 Anti-CSRF).'
+          : 'Máy chủ MCP gốc bằng Rust (0 cần Node.js, tiết kiệm ~85% Token nhờ Markdown sạch, bảo mật Token 256-bit chống giả mạo).';
+      }
+      const mcpToggle = document.getElementById('btn-toggle-mcp');
+      if (mcpToggle) {
+        mcpToggle.textContent = mcpOn ? (isEn ? 'ENABLED' : 'ĐANG BẬT') : (isEn ? 'OFF (Click to Enable)' : 'ĐANG TẮT (Bấm để bật)');
+        mcpToggle.classList.toggle('active-green', mcpOn);
+      }
+      const lblPort = document.getElementById('mcp-lbl-port');
+      if (lblPort) lblPort.textContent = isEn ? 'Loopback Socket' : 'Cổng Nội Bộ';
+      const valPort = document.getElementById('mcp-val-port');
+      if (valPort) {
+        valPort.textContent = mcpOn ? `127.0.0.1:${mcp.port}` : (isEn ? 'Closed (0%)' : 'Đã đóng (0%)');
+        valPort.style.color = mcpOn ? 'var(--emerald)' : 'var(--text-muted)';
+      }
+      const lblCalls = document.getElementById('mcp-lbl-calls');
+      if (lblCalls) lblCalls.textContent = isEn ? 'AI Calls / Blocked' : 'Lệnh AI / Đã chặn';
+      const valCalls = document.getElementById('mcp-val-calls');
+      if (valCalls) valCalls.textContent = `${mcp.requests_served || 0} / ${mcp.blocked_unauthorized || 0}`;
+
+      const fwHdr = document.getElementById('mcp-fw-hdr');
+      if (fwHdr) fwHdr.textContent = isEn ? '🛡️ Profile AI Firewall' : '🛡️ Tường Lửa Hồ Sơ Cho AI';
+      const fwDesc = document.getElementById('mcp-fw-desc');
+      if (fwDesc) {
+        fwDesc.textContent = isEn
+          ? 'AI can ONLY see or control unlocked profiles. Personal & Private profiles stay isolated in Rust.'
+          : 'AI CHỈ nhìn thấy và thao tác trên Hồ sơ được mở khóa. Hồ sơ Cá nhân & Ẩn danh được cô lập cứng ở tầng Rust.';
+      }
+      const createAiBtn = document.getElementById('btn-create-ai-prof');
+      if (createAiBtn) createAiBtn.textContent = isEn ? '+ 🤖 AI Worker' : '+ Tạo Hồ sơ AI';
+      const cfgHdr = document.getElementById('mcp-cfg-hdr');
+      if (cfgHdr) cfgHdr.textContent = isEn ? '1-Click Connect (Claude / Cursor / Antigravity)' : 'Kết Nối 1-Chạm (Claude / Cursor / Antigravity)';
+      const copyJsonBtn = document.getElementById('btn-copy-mcp-json');
+      if (copyJsonBtn) copyJsonBtn.textContent = isEn ? '📋 Copy MCP JSON' : '📋 Copy cấu hình JSON';
+      const copyCliBtn = document.getElementById('btn-copy-mcp-cli');
+      if (copyCliBtn) copyCliBtn.textContent = isEn ? '📋 Claude CLI' : '📋 Lệnh Claude CLI';
+      const jsonPre = document.getElementById('mcp-json-preview');
+      if (jsonPre) jsonPre.textContent = mcp.config_json_snippet || '';
+
+      const fwList = document.getElementById('mcp-profile-firewall-list');
+      if (fwList) {
+        fwList.innerHTML = '';
+        (state.containers || []).forEach(c => {
+          const row = document.createElement('div');
+          row.style.display = 'flex';
+          row.style.alignItems = 'center';
+          row.style.justifyContent = 'space-between';
+          row.style.gap = '8px';
+          row.style.padding = '6px 9px';
+          row.style.borderRadius = '8px';
+          row.style.background = 'var(--chrome-elev)';
+          row.style.border = c.ai_allowed && !c.incognito
+            ? '1px solid rgba(52, 211, 153, 0.45)'
+            : '1px solid var(--chrome-border)';
+
+          const left = document.createElement('div');
+          left.style.display = 'flex';
+          left.style.alignItems = 'center';
+          left.style.gap = '7px';
+          left.style.minWidth = '0';
+
+          const dot = document.createElement('span');
+          dot.className = 'c-dot';
+          dot.style.background = c.color || '#3B82F6';
+          left.appendChild(dot);
+
+          const pName = document.createElement('span');
+          pName.style.fontSize = '12px';
+          pName.style.fontWeight = '600';
+          pName.style.overflow = 'hidden';
+          pName.style.textOverflow = 'ellipsis';
+          pName.style.whiteSpace = 'nowrap';
+          pName.textContent = (isEn ? c.name_en : c.name_vi) + (c.proxy_badge ? ' · IP' : '');
+          left.appendChild(pName);
+          row.appendChild(left);
+
+          if (c.incognito) {
+            const hardLock = document.createElement('span');
+            hardLock.style.fontSize = '10.5px';
+            hardLock.style.color = 'var(--text-dim)';
+            hardLock.textContent = isEn ? '🔒 Hard-Locked' : '🔒 Khóa vĩnh viễn';
+            row.appendChild(hardLock);
+          } else {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'pill-btn' + (c.ai_allowed ? ' active-green' : '');
+            btn.style.height = '22px';
+            btn.style.padding = '0 9px';
+            btn.style.fontSize = '10.5px';
+            btn.style.flexShrink = '0';
+            btn.textContent = c.ai_allowed
+              ? (isEn ? '🤖 AI Allowed' : '🤖 Cho phép AI')
+              : (isEn ? '🔒 Locked' : '🔒 Đang khóa AI');
+            btn.onclick = () => sendCmd({ type: 'toggle_profile_ai', id: c.id });
+            row.appendChild(btn);
+          }
+          fwList.appendChild(row);
+        });
+      }
+    }
+
     const logBox = document.getElementById('shield-logs');
     if (state.shield.recent_logs && state.shield.recent_logs.length > 0) {
       logBox.innerHTML = state.shield.recent_logs.map(item => {
@@ -6687,6 +6951,23 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       actRow.className = 'c-card-actions';
 
       if (!c.incognito) {
+        const aiBtn = document.createElement('button');
+        aiBtn.className = 'c-act-btn';
+        aiBtn.style.width = 'auto';
+        aiBtn.style.padding = '0 6px';
+        aiBtn.style.fontSize = '10px';
+        aiBtn.style.fontWeight = '700';
+        aiBtn.style.color = c.ai_allowed ? 'var(--emerald)' : 'var(--text-dim)';
+        aiBtn.title = c.ai_allowed
+          ? (isEn ? 'AI MCP Allowed in this profile — Click to Lock' : 'Đang mở quyền AI MCP cho Hồ sơ này — Bấm để khóa')
+          : (isEn ? 'Locked against AI MCP — Click to allow AI in this profile' : 'Đang khóa AI MCP — Bấm nếu muốn cấp quyền AI cho Hồ sơ này');
+        aiBtn.textContent = c.ai_allowed ? '🤖 AI' : '🔒';
+        aiBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          sendCmd({ type: 'toggle_profile_ai', id: c.id });
+        };
+        actRow.appendChild(aiBtn);
+
         const editBtn = document.createElement('button');
         editBtn.className = 'c-act-btn';
         editBtn.title = isEn ? 'Edit name, color & HTTP/SOCKS5 Proxy' : 'Sửa tên, màu & gắn Proxy HTTP/SOCKS5';

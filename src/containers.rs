@@ -34,6 +34,10 @@ pub struct ContainerProfile {
     /// Masked UI display badge (e.g. `"SOCKS5 · 103.14.22.9:1080 (Auth)"`), never exposing passwords.
     #[serde(default)]
     pub proxy_badge: String,
+    /// Profile-Scoped AI Firewall: when `false` (default on `Personal` & `Private`), AI MCP tools
+    /// cannot see, read, click, or open tabs in this profile.
+    #[serde(default)]
+    pub ai_allowed: bool,
 }
 
 impl ContainerProfile {
@@ -100,6 +104,7 @@ impl ContainerManager {
                 store_nonce: 0,
                 proxy_url: String::new(),
                 proxy_badge: String::new(),
+                ai_allowed: false,
             },
             ContainerProfile {
                 id: "shop1".into(),
@@ -113,6 +118,7 @@ impl ContainerManager {
                 store_nonce: 0,
                 proxy_url: String::new(),
                 proxy_badge: String::new(),
+                ai_allowed: false,
             },
             ContainerProfile {
                 id: "shop2".into(),
@@ -126,6 +132,7 @@ impl ContainerManager {
                 store_nonce: 0,
                 proxy_url: String::new(),
                 proxy_badge: String::new(),
+                ai_allowed: false,
             },
             ContainerProfile {
                 id: "work".into(),
@@ -139,6 +146,7 @@ impl ContainerManager {
                 store_nonce: 0,
                 proxy_url: String::new(),
                 proxy_badge: String::new(),
+                ai_allowed: true,
             },
             ContainerProfile {
                 id: "private".into(),
@@ -152,6 +160,7 @@ impl ContainerManager {
                 store_nonce: 0,
                 proxy_url: String::new(),
                 proxy_badge: String::new(),
+                ai_allowed: false,
             },
         ]
     }
@@ -182,6 +191,10 @@ impl ContainerManager {
         for p in &mut profiles {
             if p.id == "personal" || p.id == "private" {
                 p.builtin_locked = true;
+            }
+            if p.incognito || p.id == "private" {
+                // Ephemeral Private/Incognito profile is hard-locked against AI MCP access.
+                p.ai_allowed = false;
             }
             if !p.incognito && p.badge.trim().is_empty() {
                 p.badge = derive_avatar_badge(&p.name_en);
@@ -281,6 +294,7 @@ impl ContainerManager {
             store_nonce: 0,
             proxy_url,
             proxy_badge,
+            ai_allowed: false,
         };
 
         // Insert right before `private` (so Private Incognito always stays last on the right)
@@ -323,6 +337,22 @@ impl ContainerManager {
         p.badge = derive_avatar_badge(&clean_name);
         p.proxy_url = proxy_url;
         p.proxy_badge = proxy_badge;
+        let updated = p.clone();
+        self.save();
+        Ok(updated)
+    }
+
+    /// Toggles or explicitly sets the Profile-Scoped AI Firewall permission (`ai_allowed`) for `id`.
+    /// Private/Incognito profiles are permanently hard-locked (`ai_allowed = false`).
+    pub fn set_profile_ai_allowed(&mut self, id: &str, allowed: Option<bool>) -> Result<ContainerProfile, String> {
+        let Some(p) = self.profiles.iter_mut().find(|p| p.id == id) else {
+            return Err("Profile not found.".to_string());
+        };
+        if p.incognito || p.id == "private" {
+            p.ai_allowed = false;
+            return Err("Private Incognito profile is permanently locked against AI access.".to_string());
+        }
+        p.ai_allowed = allowed.unwrap_or(!p.ai_allowed);
         let updated = p.clone();
         self.save();
         Ok(updated)

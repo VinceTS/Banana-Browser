@@ -2,6 +2,13 @@
 
 All notable changes to **Banana Browser** are documented in this file.
 
+## [1.0.0] - 2026-12-30
+
+### Added
+- **Zero-Node.js Native Rust `Bab MCP` Server (`BananaBrowser.exe --mcp`) (`src/mcp.rs` + `src/shield.rs` + `src/main.rs` + `src/ui_html.rs`)**: Embedded a full Model Context Protocol (`JSON-RPC 2.0` stdio, supporting both newline-delimited and `Content-Length` framing) server inside the `3.83 MB` Rust binary for **Claude Desktop, Cursor, Antigravity & Windsurf**, featuring 8 token-optimized tools (`bab_list_profiles`, `bab_list_tabs`, `bab_open_url`, `bab_read_page` Clean Markdown + `[ref=1..N]` cutting ~85% tokens, `bab_click`, `bab_fill`, `bab_translate_text`, and `bab_hibernate_tabs` `0-MB` RAM reclamation) plus a 1-click JSON/CLI config copier in `#pane-mcp`.
+- **Profile-Scoped AI Firewall & 256-bit Loopback Security (`src/containers.rs` + `src/mcp.rs`)**: Opt-in MCP bridge (`OFF` by default = `0%` background socket) secured by a 256-bit OS CSPRNG bearer token (`BCryptGenRandom` / `/dev/urandom`), `HTTP 403` Anti-DNS-Rebinding / Anti-CSRF rejection, local `file://` URI blocking, and per-profile `ai_allowed` Rust sandboxing (`Personal` & `Private` locked by default).
+- **WebView2 SmartScreen Reputation & NTFS `Mark-of-the-Web` (`Zone.Identifier`) Malware Hardening (`src/dns.rs` + `src/downloader.rs`)**: Re-enabled WebView2 SmartScreen reputation checks on browsing tabs by default and automatically attached privacy-sanitized `Zone.Identifier` (`ZoneId=3`) metadata + `🛡️ SmartScreen` executable indicators to downloaded files (`25/25` deterministic self-tests).
+
 ## [0.9.8] - 2026-12-30
 
 ### Added

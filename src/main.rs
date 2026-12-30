@@ -7,6 +7,7 @@ mod downloader;
 mod history;
 mod homepage;
 mod installer;
+mod mcp;
 mod memory;
 mod proxy;
 mod settings;
@@ -24,14 +25,15 @@ use bookmarks::{
 use containers::{verify_profile_crud_in_temp, ContainerManager, ContainerProfile};
 #[allow(unused_imports)]
 use dns::{
-    build_webview2_browser_args, current_secure_dns_mode, run_dns_engine_self_test,
-    set_global_secure_dns_mode, sync_webview2_local_state_doh, test_doh_connectivity,
-    DnsTestOutcome, SecureDnsMode,
+    build_webview2_browser_args, current_secure_dns_mode, current_smartscreen_guard,
+    run_dns_engine_self_test, set_global_secure_dns_mode, set_global_smartscreen_guard,
+    sync_webview2_local_state_doh, test_doh_connectivity, DnsTestOutcome, SecureDnsMode,
 };
 use downloader::{
-    build_safe_output_filename, classify_open_media_url, is_tiktok_cdn_video_url,
-    normalize_social_video_url, pick_download_folder_dialog, run_download_history_self_test,
-    unique_destination_path, MediaDownloadManager, MediaDownloaderSnapshot,
+    build_safe_output_filename, classify_open_media_url, is_high_risk_executable_path,
+    is_tiktok_cdn_video_url, normalize_social_video_url, pick_download_folder_dialog,
+    run_download_history_self_test, unique_destination_path, MediaDownloadManager,
+    MediaDownloaderSnapshot,
 };
 use homepage::{
     build_tab_context_menu_model, load_pinned_tabs, normalize_shortcut_url,
@@ -43,6 +45,10 @@ use installer::{
     create_desktop_shortcut_for_current_exe, installed_exe_path, is_registered_default_browser,
     prompt_set_default_browser, register_uninstall_entry, run_one_click_install, run_uninstall,
     should_run_installer_mode, verify_shortcut_creation_in_temp,
+};
+use mcp::{
+    run_mcp_engine_self_test, run_mcp_stdio_server, McpLoopbackBridge, McpStatusSnapshot,
+    McpToolDispatch,
 };
 use memory::{
     register_extra_tracked_pids, sample_memory_telemetry, trim_all_browser_memory, MemoryTelemetry,
@@ -159,6 +165,21 @@ enum AppEvent {
         success: bool,
     },
     DownloadFolderPicked(Option<PathBuf>),
+    McpDispatchRequested {
+        tool: String,
+        args: serde_json::Value,
+        reply_tx: std::sync::mpsc::SyncSender<Result<serde_json::Value, String>>,
+    },
+    McpDelayedDomEval {
+        req_id: u64,
+        tab_id: u64,
+        action: String,
+        args: serde_json::Value,
+    },
+    McpOpenUrlTimerDone {
+        req_id: u64,
+        tab_id: u64,
+    },
     CloseWindowRequested,
     ExitForUpdateRestart,
 }
@@ -267,6 +288,14 @@ enum ShellCommand {
     OpenBlockedPopupOnce { url: String },
     #[serde(rename = "clear_blocked_popups")]
     ClearBlockedPopups,
+    #[serde(rename = "toggle_smartscreen_guard")]
+    ToggleSmartScreenGuard,
+    #[serde(rename = "toggle_mcp_bridge")]
+    ToggleMcpBridge,
+    #[serde(rename = "toggle_profile_ai")]
+    ToggleProfileAi { id: String },
+    #[serde(rename = "create_ai_worker_profile")]
+    CreateAiWorkerProfile,
     #[serde(rename = "set_secure_dns")]
     SetSecureDns { mode: String },
     #[serde(rename = "test_secure_dns")]
@@ -470,11 +499,13 @@ struct UiStateSnapshot {
     active_host_popup_allowed: bool,
     popup_block_mode: String,
     popup_allow_hosts: Vec<String>,
+    malware_smartscreen_guard: bool,
     secure_dns_mode: String,
     shield: ShieldStatsSnapshot,
     memory: MemoryTelemetry,
     update: UpdateStateSnapshot,
     media: MediaDownloaderSnapshot,
+    mcp: McpStatusSnapshot,
 }
 
 struct TabEntry {
@@ -530,6 +561,16 @@ struct BrowserApp {
     pending_ytdlp_request: Option<(String, bool)>,
     last_popup_spawn: Option<(String, Instant)>,
     last_popup_toast_at: Option<Instant>,
+    mcp_bridge: Arc<McpLoopbackBridge>,
+    next_mcp_req_id: u64,
+    pending_mcp_dom: std::collections::HashMap<
+        u64,
+        std::sync::mpsc::SyncSender<Result<serde_json::Value, String>>,
+    >,
+    pending_mcp_nav: std::collections::HashMap<
+        u64,
+        std::sync::mpsc::SyncSender<Result<serde_json::Value, String>>,
+    >,
 }
 
 impl BrowserApp {
@@ -545,6 +586,7 @@ impl BrowserApp {
         let containers = ContainerManager::new(data_dir.clone());
         let init_dns_mode = SecureDnsMode::from_id(&settings.secure_dns_mode);
         set_global_secure_dns_mode(init_dns_mode);
+        set_global_smartscreen_guard(settings.malware_smartscreen_guard);
         let all_cids: Vec<String> = containers.profiles.iter().map(|p| p.id.clone()).collect();
         sync_webview2_local_state_doh(&data_dir, &all_cids, init_dns_mode);
 
@@ -590,6 +632,7 @@ impl BrowserApp {
         set_webview2_color_scheme(&shell_webview.controller(), &settings.theme);
         let ui_is_en_flag = Arc::new(AtomicBool::new(settings.is_en()));
         let saved_pins = load_pinned_tabs(&data_dir);
+        let mcp_bridge = Arc::new(McpLoopbackBridge::new(data_dir.clone()));
         let mut app = Self {
             window,
             proxy,
@@ -618,7 +661,15 @@ impl BrowserApp {
             pending_ytdlp_request: None,
             last_popup_spawn: None,
             last_popup_toast_at: None,
+            mcp_bridge,
+            next_mcp_req_id: 1,
+            pending_mcp_dom: std::collections::HashMap::new(),
+            pending_mcp_nav: std::collections::HashMap::new(),
         };
+
+        if app.settings.mcp_enabled {
+            let _ = app.start_mcp_bridge_listener();
+        }
 
         // Restore saved pinned tabs on the far left at 0 MB hibernated startup RAM until clicked!
         for pin in saved_pins {
@@ -1833,12 +1884,14 @@ impl BrowserApp {
             active_host_popup_allowed: self.settings.is_popup_host_allowed(&active_url),
             popup_block_mode: self.settings.popup_block_mode.clone(),
             popup_allow_hosts: self.settings.popup_allow_hosts.clone(),
+            malware_smartscreen_guard: self.settings.malware_smartscreen_guard,
             active_url,
             secure_dns_mode: self.settings.secure_dns_mode.clone(),
             shield: self.shield.snapshot(),
             memory: self.compute_memory_snapshot(),
             update: self.update_state.clone(),
             media: self.downloader.snapshot(self.active_tab_id),
+            mcp: self.mcp_bridge.snapshot(self.settings.mcp_enabled),
         };
 
         if let Ok(json) = serde_json::to_string(&snapshot) {
@@ -2547,6 +2600,128 @@ impl BrowserApp {
             ShellCommand::ClearBlockedPopups => {
                 self.shield.clear_blocked_popups();
                 self.push_state_to_shell();
+            }
+            ShellCommand::ToggleSmartScreenGuard => {
+                self.settings.malware_smartscreen_guard = !self.settings.malware_smartscreen_guard;
+                self.settings.save(&self.data_dir);
+                set_global_smartscreen_guard(self.settings.malware_smartscreen_guard);
+                self.push_state_to_shell();
+                let msg = if self.settings.malware_smartscreen_guard {
+                    if self.is_en() {
+                        "🛡️ Malware & SmartScreen Guard ENABLED (WebView2 Reputation + Mark-of-the-Web)"
+                    } else {
+                        "🛡️ Đã BẬT Khiên SmartScreen & Mark-of-the-Web quét mã độc tệp tải về"
+                    }
+                } else if self.is_en() {
+                    "⚠️ SmartScreen Guard paused (Offline Anti-Phishing Shield remains active)"
+                } else {
+                    "⚠️ Đã tạm tắt SmartScreen (Khiên chống lừa đảo Offline của Bab vẫn bật)"
+                };
+                self.show_toast(msg);
+            }
+            ShellCommand::ToggleMcpBridge => {
+                let next = !self.settings.mcp_enabled;
+                if next {
+                    // Ensure at least one non-personal profile is unlocked if none are unlocked yet
+                    let any_unlocked = self
+                        .containers
+                        .profiles
+                        .iter()
+                        .any(|p| p.ai_allowed && !p.incognito);
+                    if !any_unlocked {
+                        if let Some(work_id) = self
+                            .containers
+                            .profiles
+                            .iter()
+                            .find(|p| p.id != "personal" && !p.incognito)
+                            .map(|p| p.id.clone())
+                        {
+                            let _ = self.containers.set_profile_ai_allowed(&work_id, Some(true));
+                        }
+                    }
+                    match self.start_mcp_bridge_listener() {
+                        Ok(port) => {
+                            self.settings.mcp_enabled = true;
+                            self.settings.save(&self.data_dir);
+                            self.push_state_to_shell();
+                            let msg = if self.is_en() {
+                                format!("🤖 Bab MCP Bridge ON (127.0.0.1:{port} · 256-bit Token · Personal Profile Locked)")
+                            } else {
+                                format!("🤖 Đã BẬT cổng Bab MCP (127.0.0.1:{port} · Token 256-bit · Hồ sơ Cá nhân được khóa bảo vệ)")
+                            };
+                            self.show_toast(&msg);
+                        }
+                        Err(err) => {
+                            self.show_toast(&err);
+                        }
+                    }
+                } else {
+                    self.mcp_bridge.stop();
+                    self.settings.mcp_enabled = false;
+                    self.settings.save(&self.data_dir);
+                    self.push_state_to_shell();
+                    self.show_toast(if self.is_en() {
+                        "🔒 Bab MCP Bridge turned OFF (0% background socket)"
+                    } else {
+                        "🔒 Đã TẮT cổng Bab MCP (đóng hoàn toàn socket nền)"
+                    });
+                }
+            }
+            ShellCommand::ToggleProfileAi { id } => {
+                match self.containers.set_profile_ai_allowed(&id, None) {
+                    Ok(updated) => {
+                        self.push_state_to_shell();
+                        let pname = if self.is_en() {
+                            updated.name_en
+                        } else {
+                            updated.name_vi
+                        };
+                        let msg = if updated.ai_allowed {
+                            if self.is_en() {
+                                format!("🤖 Granted AI MCP access to profile '{pname}'")
+                            } else {
+                                format!("🤖 Đã cấp quyền AI MCP điều khiển Hồ sơ '{pname}'")
+                            }
+                        } else if self.is_en() {
+                            format!("🔒 Locked profile '{pname}' against AI MCP access")
+                        } else {
+                            format!("🔒 Đã KHÓA Hồ sơ '{pname}' — AI không thể xem hay đọc dữ liệu")
+                        };
+                        self.show_toast(&msg);
+                    }
+                    Err(err) => self.show_toast(&err),
+                }
+            }
+            ShellCommand::CreateAiWorkerProfile => {
+                if let Some(existing) = self.containers.profiles.iter().find(|p| {
+                    !p.incognito
+                        && (p.name_en.eq_ignore_ascii_case("AI Worker")
+                            || p.name_vi.eq_ignore_ascii_case("AI Worker"))
+                }) {
+                    let eid = existing.id.clone();
+                    let _ = self.containers.set_profile_ai_allowed(&eid, Some(true));
+                    self.push_state_to_shell();
+                    self.show_toast(if self.is_en() {
+                        "🤖 Profile 'AI Worker' is ready and unlocked for AI MCP!"
+                    } else {
+                        "🤖 Hồ sơ 'AI Worker' đã sẵn sàng và mở quyền cho AI MCP!"
+                    });
+                } else {
+                    match self.containers.create_profile("AI Worker", "#06B6D4", "") {
+                        Ok(created) => {
+                            let _ = self
+                                .containers
+                                .set_profile_ai_allowed(&created.id, Some(true));
+                            self.push_state_to_shell();
+                            self.show_toast(if self.is_en() {
+                                "🤖 Created isolated 'AI Worker' profile (unlocked for AI; Personal stays locked!)"
+                            } else {
+                                "🤖 Đã tạo Hồ sơ cô lập 'AI Worker' cho AI (Hồ sơ Cá nhân vẫn khóa an toàn!)"
+                            });
+                        }
+                        Err(err) => self.show_toast(&err),
+                    }
+                }
             }
             ShellCommand::SetSecureDns { mode } => {
                 let next_mode = SecureDnsMode::from_id(&mode);
@@ -3414,6 +3589,13 @@ impl BrowserApp {
             ShellCommand::OpenDownloadedFile { path } => {
                 let p = PathBuf::from(&path);
                 if p.exists() {
+                    if is_high_risk_executable_path(&p) {
+                        self.show_toast(if self.is_en() {
+                            "🛡️ Executable file: Windows SmartScreen / OS Gatekeeper is verifying publisher signature..."
+                        } else {
+                            "🛡️ Tệp thực thi (.exe/.msi/...): Đang kích hoạt Windows SmartScreen kiểm tra chữ ký an toàn..."
+                        });
+                    }
                     #[cfg(target_os = "windows")]
                     let _ = std::process::Command::new("explorer.exe").arg(&p).spawn();
                     #[cfg(target_os = "macos")]
@@ -3973,7 +4155,447 @@ impl BrowserApp {
                     self.push_state_to_shell();
                 }
             }
+            "mcp_dom_result" => {
+                if let Some(req_id) = val.get("req_id").and_then(|v| v.as_u64()) {
+                    if let Some(reply_tx) = self.pending_mcp_dom.remove(&req_id) {
+                        let ok = val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                        if ok {
+                            let mut data = val
+                                .get("data")
+                                .cloned()
+                                .unwrap_or_else(|| serde_json::json!({}));
+                            if let Some(obj) = data.as_object_mut() {
+                                obj.insert("tab_id".to_string(), serde_json::json!(tab_id));
+                            }
+                            let _ = reply_tx.send(Ok(data));
+                        } else {
+                            let err = val
+                                .get("error")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("DOM execution failed")
+                                .to_string();
+                            let _ = reply_tx.send(Err(err));
+                        }
+                    }
+                }
+            }
             _ => {}
+        }
+    }
+
+    fn start_mcp_bridge_listener(&mut self) -> Result<u16, String> {
+        let proxy_mcp = self.proxy.clone();
+        self.mcp_bridge.start(move |d: McpToolDispatch| {
+            let _ = proxy_mcp.send_event(AppEvent::McpDispatchRequested {
+                tool: d.tool,
+                args: d.args,
+                reply_tx: d.reply_tx,
+            });
+        })
+    }
+
+    fn is_profile_ai_unlocked(&self, cid: &str) -> bool {
+        self.containers
+            .profiles
+            .iter()
+            .any(|p| p.id == cid && p.ai_allowed && !p.incognito)
+    }
+
+    fn first_unlocked_ai_profile_id(&self) -> Result<String, String> {
+        self.containers
+            .profiles
+            .iter()
+            .find(|p| p.ai_allowed && !p.incognito)
+            .map(|p| p.id.clone())
+            .ok_or_else(|| {
+                "ERR_NO_AI_PROFILE: All browser profiles are locked by the Bab AI Firewall. Open Banana Browser → 🤖 Bab AI Agent (MCP) and unlock a workspace profile (e.g. 'Work' or 'AI Worker').".to_string()
+            })
+    }
+
+    fn dispatch_mcp_dom_js(
+        &mut self,
+        req_id: u64,
+        tab_id: u64,
+        action: &str,
+        args: &serde_json::Value,
+    ) {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
+            if let Some(tx) = self.pending_mcp_dom.remove(&req_id) {
+                let _ = tx.send(Err(format!("Tab {tab_id} is no longer open.")));
+            }
+            return;
+        };
+        if !self.is_profile_ai_unlocked(&tab.container_id) {
+            if let Some(tx) = self.pending_mcp_dom.remove(&req_id) {
+                let _ = tx.send(Err(
+                    "ERR_PROFILE_LOCKED: Profile was locked by Bab AI Firewall.".to_string(),
+                ));
+            }
+            return;
+        }
+        let Some(ref wv) = tab.webview else {
+            if let Some(tx) = self.pending_mcp_dom.remove(&req_id) {
+                let _ = tx.send(Err(
+                    "Tab WebView is not ready yet. Call bab_open_url first.".to_string(),
+                ));
+            }
+            return;
+        };
+        let act_json = serde_json::to_string(action).unwrap_or_else(|_| "\"read_page\"".into());
+        let args_json = serde_json::to_string(args).unwrap_or_else(|_| "{}".into());
+        let js = format!(
+            "if (window.__bananaMcpExec) {{ window.__bananaMcpExec({req_id}, {act_json}, {args_json}); }} else if (window.ipc) {{ window.ipc.postMessage(JSON.stringify({{type:'mcp_dom_result',req_id:{req_id},ok:false,error:'Page DOM script is still initializing; retry in 500ms.'}})); }}"
+        );
+        if let Err(err) = wv.evaluate_script(&js) {
+            if let Some(tx) = self.pending_mcp_dom.remove(&req_id) {
+                let _ = tx.send(Err(format!("WebView script evaluation error: {err}")));
+            }
+        }
+    }
+
+    fn handle_mcp_tool_dispatch(
+        &mut self,
+        tool: String,
+        args: serde_json::Value,
+        reply_tx: std::sync::mpsc::SyncSender<Result<serde_json::Value, String>>,
+    ) {
+        if !self.settings.mcp_enabled {
+            let _ = reply_tx.send(Err(
+                "ERR_MCP_DISABLED: Bab MCP Bridge was turned OFF by the user.".to_string(),
+            ));
+            return;
+        }
+
+        match tool.as_str() {
+            "bab_list_profiles" => {
+                let list: Vec<serde_json::Value> = self
+                    .containers
+                    .profiles
+                    .iter()
+                    .filter(|p| !p.incognito)
+                    .map(|p| {
+                        let open_tabs = if p.ai_allowed {
+                            self.tabs.iter().filter(|t| t.container_id == p.id).count()
+                        } else {
+                            0
+                        };
+                        serde_json::json!({
+                            "id": p.id,
+                            "name": p.name_en,
+                            "name_vi": p.name_vi,
+                            "ai_allowed": p.ai_allowed,
+                            "firewall_status": if p.ai_allowed { "ALLOWED" } else { "LOCKED_BY_RUST_FIREWALL" },
+                            "proxy": p.proxy_badge,
+                            "open_tabs": open_tabs
+                        })
+                    })
+                    .collect();
+                let _ = reply_tx.send(Ok(serde_json::json!({
+                    "profiles": list
+                })));
+            }
+            "bab_list_tabs" => {
+                let filter_pid = args
+                    .get("profile_id")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty());
+                if let Some(pid) = filter_pid {
+                    if !self.is_profile_ai_unlocked(pid) {
+                        let _ = reply_tx.send(Err(format!(
+                            "ERR_PROFILE_LOCKED: Profile '{pid}' is locked by the Bab AI Firewall (or does not exist)."
+                        )));
+                        return;
+                    }
+                }
+                let tabs: Vec<serde_json::Value> = self
+                    .tabs
+                    .iter()
+                    .filter(|t| {
+                        self.is_profile_ai_unlocked(&t.container_id)
+                            && filter_pid.map_or(true, |pid| t.container_id == pid)
+                    })
+                    .map(|t| {
+                        serde_json::json!({
+                            "tab_id": t.id,
+                            "profile_id": t.container_id,
+                            "title": t.title,
+                            "url": t.url,
+                            "hibernated_0mb": t.hibernated,
+                            "pinned": t.pinned,
+                            "is_active": t.id == self.active_tab_id
+                        })
+                    })
+                    .collect();
+                let _ = reply_tx.send(Ok(serde_json::json!({
+                    "tabs": tabs,
+                    "count": tabs.len()
+                })));
+            }
+            "bab_open_url" => {
+                let raw_url = args
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if raw_url.is_empty() {
+                    let _ = reply_tx.send(Err("Parameter `url` is required.".to_string()));
+                    return;
+                }
+                let normalized =
+                    Self::normalize_input_url_with_engine(raw_url, &self.settings.search_engine);
+                if normalized.starts_with("file://") || normalized.starts_with("javascript:") {
+                    let _ = reply_tx.send(Err(
+                        "ERR_LOCAL_FILE_BLOCKED: Bab AI Firewall prohibits AI agents from opening local file:// or javascript: URLs.".to_string(),
+                    ));
+                    return;
+                }
+                if self.shield.is_phishing_url(&normalized) {
+                    let _ = reply_tx.send(Err(format!(
+                        "ERR_PHISHING_BLOCKED: Bab Anti-Phishing Shield blocked deceptive URL: {normalized}"
+                    )));
+                    return;
+                }
+
+                let background = args
+                    .get("background")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let wait_ms = args
+                    .get("wait_ms")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(1400)
+                    .clamp(200, 8000);
+
+                let target_tab_id = if let Some(tid) = args.get("tab_id").and_then(|v| v.as_u64()) {
+                    let Some(idx) = self.tabs.iter().position(|t| t.id == tid) else {
+                        let _ = reply_tx.send(Err(format!("Tab {tid} not found.")));
+                        return;
+                    };
+                    let cid = self.tabs[idx].container_id.clone();
+                    if !self.is_profile_ai_unlocked(&cid) {
+                        let _ = reply_tx.send(Err(format!(
+                            "ERR_PROFILE_LOCKED: Tab {tid} belongs to locked profile '{cid}'."
+                        )));
+                        return;
+                    }
+                    let cleaned = self
+                        .shield
+                        .clean_tracking_url(&normalized)
+                        .unwrap_or(normalized);
+                    let muted = self.tabs[idx].muted;
+                    self.downloader.clear_tab_media(tid);
+                    self.tabs[idx].hibernated = false;
+                    self.tabs[idx].url = cleaned.clone();
+                    self.tabs[idx].title = Self::short_host_label(&cleaned);
+                    self.tabs[idx].favicon_url = Self::default_favicon_for_url(&cleaned);
+                    let cur_title = self.tabs[idx].title.clone();
+                    self.record_tab_visit_in_history(&cid, &cleaned, &cur_title);
+                    if let Some(ref wv) = self.tabs[idx].webview {
+                        let _ = wv.load_url(&cleaned);
+                    } else {
+                        self.tabs[idx].webview = self.spawn_tab_webview(tid, &cid, &cleaned, muted);
+                    }
+                    if !background {
+                        self.active_tab_id = tid;
+                    }
+                    self.relayout();
+                    self.push_state_to_shell();
+                    tid
+                } else {
+                    let cid = if let Some(req_pid) = args
+                        .get("profile_id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                    {
+                        if !self.is_profile_ai_unlocked(req_pid) {
+                            let _ = reply_tx.send(Err(format!(
+                                "ERR_PROFILE_LOCKED: Profile '{req_pid}' is locked by the Bab AI Firewall. Unlock it in Banana Browser → 🤖 Bab AI Agent (MCP) first."
+                            )));
+                            return;
+                        }
+                        req_pid.to_string()
+                    } else {
+                        match self.first_unlocked_ai_profile_id() {
+                            Ok(id) => id,
+                            Err(e) => {
+                                let _ = reply_tx.send(Err(e));
+                                return;
+                            }
+                        }
+                    };
+                    self.create_tab(&cid, &normalized, !background)
+                };
+
+                let req_id = self.next_mcp_req_id;
+                self.next_mcp_req_id = self.next_mcp_req_id.wrapping_add(1);
+                self.pending_mcp_nav.insert(req_id, reply_tx);
+                let proxy_timer = self.proxy.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(wait_ms));
+                    let _ = proxy_timer.send_event(AppEvent::McpOpenUrlTimerDone {
+                        req_id,
+                        tab_id: target_tab_id,
+                    });
+                });
+            }
+            "bab_read_page" | "bab_click" | "bab_fill" => {
+                let Some(tab_id) = args.get("tab_id").and_then(|v| v.as_u64()) else {
+                    let _ = reply_tx.send(Err("Parameter `tab_id` is required.".to_string()));
+                    return;
+                };
+                let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
+                    let _ = reply_tx.send(Err(format!(
+                        "Tab {tab_id} not found. Call bab_list_tabs or bab_open_url first."
+                    )));
+                    return;
+                };
+                let cid = self.tabs[idx].container_id.clone();
+                if !self.is_profile_ai_unlocked(&cid) {
+                    let _ = reply_tx.send(Err(format!(
+                        "ERR_PROFILE_LOCKED: Tab {tab_id} belongs to locked profile '{cid}' and is protected by the Bab AI Firewall."
+                    )));
+                    return;
+                }
+                if self.tabs[idx].url == "banana://newtab" {
+                    if tool == "bab_read_page" {
+                        let _ = reply_tx.send(Ok(serde_json::json!({
+                            "tab_id": tab_id,
+                            "profile_id": cid,
+                            "title": "Banana Browser New Tab",
+                            "url": "banana://newtab",
+                            "approx_tokens": 12,
+                            "markdown": "# Banana Browser New Tab\nCall `bab_open_url` to navigate to a website.",
+                            "interactive_elements": []
+                        })));
+                    } else {
+                        let _ = reply_tx.send(Err(
+                            "Tab is currently on banana://newtab. Call bab_open_url first.".to_string(),
+                        ));
+                    }
+                    return;
+                }
+
+                let action = match tool.as_str() {
+                    "bab_click" => "click",
+                    "bab_fill" => "fill",
+                    _ => "read_page",
+                };
+                let req_id = self.next_mcp_req_id;
+                self.next_mcp_req_id = self.next_mcp_req_id.wrapping_add(1);
+                self.pending_mcp_dom.insert(req_id, reply_tx);
+
+                if self.tabs[idx].hibernated || self.tabs[idx].webview.is_none() {
+                    self.wake_tab_by_index(idx);
+                    self.relayout();
+                    self.push_state_to_shell();
+                    let proxy_delay = self.proxy.clone();
+                    let action_str = action.to_string();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(1100));
+                        let _ = proxy_delay.send_event(AppEvent::McpDelayedDomEval {
+                            req_id,
+                            tab_id,
+                            action: action_str,
+                            args,
+                        });
+                    });
+                } else {
+                    self.dispatch_mcp_dom_js(req_id, tab_id, action, &args);
+                }
+            }
+            "bab_hibernate_tabs" => {
+                let close_mode = args
+                    .get("close")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let explicit_ids: Option<HashSet<u64>> = args
+                    .get("tab_ids")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|x| x.as_u64()).collect());
+
+                let mut affected = 0usize;
+                if close_mode {
+                    let target_ids: Vec<u64> = self
+                        .tabs
+                        .iter()
+                        .filter(|t| {
+                            !t.pinned
+                                && self.is_profile_ai_unlocked(&t.container_id)
+                                && explicit_ids
+                                    .as_ref()
+                                    .map_or(t.id != self.active_tab_id, |set| set.contains(&t.id))
+                        })
+                        .map(|t| t.id)
+                        .collect();
+                    for tid in target_ids {
+                        self.close_tab_internal(tid, false);
+                        affected += 1;
+                    }
+                } else {
+                    for tab in &mut self.tabs {
+                        let unlocked = self
+                            .containers
+                            .profiles
+                            .iter()
+                            .any(|p| p.id == tab.container_id && p.ai_allowed && !p.incognito);
+                        let matches_filter = explicit_ids
+                            .as_ref()
+                            .map_or(tab.id != self.active_tab_id, |set| set.contains(&tab.id));
+                        if unlocked
+                            && matches_filter
+                            && !tab.hibernated
+                            && tab.url != "banana://newtab"
+                        {
+                            tab.webview = None;
+                            tab.hibernated = true;
+                            tab.audio_only = false;
+                            tab.has_video = false;
+                            tab.audible = false;
+                            tab.translated_lang.clear();
+                            affected += 1;
+                        }
+                    }
+                }
+                let (_, after_mb, _) = trim_all_browser_memory(self.eco_qos_enabled);
+                self.relayout();
+                self.push_state_to_shell();
+                let _ = reply_tx.send(Ok(serde_json::json!({
+                    "action": if close_mode { "closed" } else { "hibernated_to_0mb" },
+                    "affected_tabs": affected,
+                    "browser_physical_ram_mb": after_mb
+                })));
+            }
+            "bab_translate_text" => {
+                let text = args
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let target_lang = args
+                    .get("target_lang")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("vi")
+                    .to_string();
+                if text.is_empty() {
+                    let _ = reply_tx.send(Err("Parameter `text` cannot be empty.".to_string()));
+                    return;
+                }
+                std::thread::spawn(move || {
+                    let res = translate_batch_native(&target_lang, &[text], None).map(|out| {
+                        serde_json::json!({
+                            "target_lang": target_lang,
+                            "translated": out.into_iter().next().unwrap_or_default()
+                        })
+                    });
+                    let _ = reply_tx.send(res);
+                });
+            }
+            other => {
+                let _ = reply_tx.send(Err(format!("Unknown Bab MCP tool: {other}")));
+            }
         }
     }
 
@@ -4575,7 +5197,65 @@ fn run_headless_self_test() -> i32 {
     assert!(CONTENT_ENHANCER_JS.contains("__bananaRenderLiveOmniboxPopup"));
     println!("[23/23] Omnibox Inline Ghost Autocomplete, Live Shadow-DOM Dropdown & Bookmark Folder CRUD -> verified=true");
 
-    println!("=== ALL 23 SELF-TESTS PASSED ===");
+    // Stage 24 & 25: Bab AI MCP Server (256-bit Token, Anti-DNS-Rebinding, Profile Firewall, Stdio Pipe) & SmartScreen MotW Hardening
+    run_mcp_engine_self_test();
+    // Verify real Windows SUBSYSTEM:WINDOWS child-process `--mcp` stdio JSON-RPC 2.0 pipe handshake!
+    {
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::{Command, Stdio};
+        let self_exe = env::current_exe().expect("Current exe path");
+        let mut child = Command::new(&self_exe)
+            .arg("--mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("Should spawn --mcp stdio server cleanly");
+        {
+            let stdin = child.stdin.as_mut().expect("Child stdin");
+            writeln!(
+                stdin,
+                r#"{{"jsonrpc":"2.0","id":101,"method":"initialize","params":{{"protocolVersion":"2024-11-05"}}}}"#
+            )
+            .unwrap();
+            writeln!(
+                stdin,
+                r#"{{"jsonrpc":"2.0","id":102,"method":"tools/list"}}"#
+            )
+            .unwrap();
+            stdin.flush().unwrap();
+        }
+        drop(child.stdin.take());
+        let stdout = child.stdout.take().expect("Child stdout");
+        let lines: Vec<String> = BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+            .collect();
+        let _ = child.wait();
+        assert_eq!(lines.len(), 2, "Expected 2 JSON-RPC responses over --mcp stdio");
+        assert!(lines[0].contains("\"bab-browser\""));
+        assert!(lines[1].contains("\"bab_read_page\""));
+        assert!(lines[1].contains("\"bab_hibernate_tabs\""));
+    }
+    println!("[24/25] Bab AI MCP Engine (256-bit CSPRNG Token, HTTP 403 Anti-CSRF, Profile Firewall & Live --mcp Stdio Pipe) -> verified=true");
+
+    let def_profs = ContainerManager::default_profiles();
+    let personal_prof = def_profs.iter().find(|p| p.id == "personal").unwrap();
+    let private_prof = def_profs.iter().find(|p| p.id == "private").unwrap();
+    let work_prof = def_profs.iter().find(|p| p.id == "work").unwrap();
+    assert!(
+        !personal_prof.ai_allowed && !private_prof.ai_allowed && work_prof.ai_allowed,
+        "Personal and Private profiles must be locked against AI by default"
+    );
+    assert!(
+        AppSettings::default().malware_smartscreen_guard && !AppSettings::default().mcp_enabled,
+        "SmartScreen Guard must default ON and MCP Bridge must default OFF (Opt-in)"
+    );
+    assert!(ui_html::SHELL_HTML.contains("pane-mcp"));
+    assert!(CONTENT_ENHANCER_JS.contains("__bananaMcpExec"));
+    println!("[25/25] SmartScreen Reputation Guard, NTFS Mark-of-the-Web (Zone.Identifier) & Default Personal Profile Lock -> verified=true");
+
+    println!("=== ALL 25 SELF-TESTS PASSED ===");
     0
 }
 
@@ -4583,6 +5263,10 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.iter().any(|a| a == "--self-test") {
         std::process::exit(run_headless_self_test());
+    }
+    if args.iter().any(|a| a == "--mcp") {
+        let data_dir = resolve_app_data_dir();
+        std::process::exit(run_mcp_stdio_server(&data_dir));
     }
     if let Some(pos) = args.iter().position(|a| a == "--verify-ytdlp") {
         if let Some(test_url) = args.get(pos + 1).cloned() {
@@ -4817,6 +5501,7 @@ fn main() {
             }
             Event::WindowEvent { event, .. } => match event {
                 WindowEvent::CloseRequested => {
+                    app.mcp_bridge.stop();
                     let _ = std::fs::remove_file(app.data_dir.join(SINGLE_INSTANCE_LOCK_FILE));
                     *control_flow = ControlFlow::Exit;
                 }
@@ -5122,7 +5807,38 @@ fn main() {
                         app.apply_downloads_folder_setting(&s);
                     }
                 }
+                AppEvent::McpDispatchRequested {
+                    tool,
+                    args,
+                    reply_tx,
+                } => {
+                    app.handle_mcp_tool_dispatch(tool, args, reply_tx);
+                    app.push_state_to_shell();
+                }
+                AppEvent::McpDelayedDomEval {
+                    req_id,
+                    tab_id,
+                    action,
+                    args,
+                } => {
+                    app.dispatch_mcp_dom_js(req_id, tab_id, &action, &args);
+                }
+                AppEvent::McpOpenUrlTimerDone { req_id, tab_id } => {
+                    if let Some(reply_tx) = app.pending_mcp_nav.remove(&req_id) {
+                        if let Some(t) = app.tabs.iter().find(|t| t.id == tab_id) {
+                            let _ = reply_tx.send(Ok(serde_json::json!({
+                                "tab_id": t.id,
+                                "profile_id": t.container_id,
+                                "title": t.title,
+                                "url": t.url
+                            })));
+                        } else {
+                            let _ = reply_tx.send(Err("Target tab was closed during load.".to_string()));
+                        }
+                    }
+                }
                 AppEvent::CloseWindowRequested | AppEvent::ExitForUpdateRestart => {
+                    app.mcp_bridge.stop();
                     let _ = std::fs::remove_file(app.data_dir.join(SINGLE_INSTANCE_LOCK_FILE));
                     *control_flow = ControlFlow::Exit;
                 }

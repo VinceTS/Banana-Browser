@@ -1,4 +1,4 @@
-# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.9.8`)
+# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v1.0.0`)
 
 ![Banana Browser Open-Source Rust Engine](docs/media/banana_brand_banner.png)
 
@@ -6,7 +6,21 @@
 
 ---
 
-## `v0.9.8` *(Latest Release — Smart Omnibox Autocomplete `vnex → vnexpress.net`, Zero-Bloat History `Ctrl+H` & Full Bookmark Folder Creation `📁+`)*
+## `v1.0.0` *(Latest Release — Native Rust `Bab MCP` Server for AI Agents, Profile-Scoped AI Firewall & SmartScreen / Mark-of-the-Web Malware Hardening)*
+
+- **Cross-Platform Editions**:
+  - **🍎 `BananaBrowser-macOS-Universal.dmg` *(Recommended for all Macs — Apple Silicon M1/M2/M3/M4 & Intel x86_64)***: Drag-and-drop Retina `Banana Browser.app` disk image powered by Apple's OS-shared `WKWebView` engine (`~4.35 MB` download).
+  - **🍎 `BananaBrowser-macOS-AppleSilicon-arm64.dmg` *(Ultra-Light M1/M2/M3/M4 Native Edition)***: Pure `arm64` native build (`~2.65 MB`) for Apple Silicon MacBooks, Mac mini, and Mac Studio.
+  - **🪟 `BananaBrowser-Setup-x64.exe` (`~3.83 MB` — Recommended for Windows 10/11)**: 1-Click Zero-UAC Windows installer (`< 0.25s`), automatically creates **Desktop** & **Start Menu** shortcuts, registers in *Windows Installed Apps*, and registers **Windows Default Browser** capabilities (`HTTP`, `HTTPS`, `.html`, `.pdf`).
+  - **🪟 `BananaBrowser-Portable-x64.exe` (`~3.83 MB`)**: Zero-install standalone Windows executable (`BananaBrowser.exe --mcp` ready out of the box).
+- **What's New in `v1.0.0` (🇬🇧 English & 🇻🇳 Tiếng Việt)**:
+  1. **Zero-Node.js Native Rust `Bab MCP` Server (`BananaBrowser.exe --mcp` — `src/mcp.rs` · `src/shield.rs` · `src/main.rs`)**: Built-in Model Context Protocol (`JSON-RPC 2.0` over `stdio`, auto-detecting both line-delimited and `Content-Length` framing) for **Claude Desktop, Cursor, Antigravity & Windsurf**. Exposes 8 token-optimized tools (`bab_list_profiles`, `bab_list_tabs`, `bab_open_url`, `bab_read_page`, `bab_click`, `bab_fill`, `bab_translate_text`, and `bab_hibernate_tabs`), extracting ad-free **Clean Markdown + numbered interactive `[ref=1..N]` targets** (`~85%` fewer LLM tokens vs raw HTML/DOM) and auto-hibernating finished AI tabs to `0 MB` physical RAM.
+  2. **Rust Profile-Scoped AI Firewall & 256-bit Loopback Auth (`src/containers.rs` · `src/mcp.rs`)**: Disabled by default (`0%` background socket when OFF). When enabled, `Personal` and `Private` profiles remain **locked at the Rust layer** (`ERR_PROFILE_LOCKED`) so AI agents can ONLY see and control explicitly unlocked workspace profiles (`Work`, `AI Worker`, `Shop 1` + dedicated proxy), protected by a 256-bit `BCryptGenRandom`/`/dev/urandom` bearer token, `HTTP 403` Anti-DNS-Rebinding/CSRF browser rejection, and local `file://` access blocks.
+  3. **Evergreen Zero-Day Engine Security + Windows SmartScreen & `Mark-of-the-Web` (`Zone.Identifier`) (`src/dns.rs` · `src/downloader.rs`)**: Inherits automatic OS Evergreen WebView2 / Apple WebKit zero-day engine patches without waiting for browser rebuilds, enables live WebView2 SmartScreen reputation protection, and tags every downloaded file with privacy-sanitized NTFS **`Zone.Identifier` (`Mark-of-the-Web`)** metadata so **Windows Defender SmartScreen** scans executables before launch (`25/25` deterministic self-tests).
+
+---
+
+## `v0.9.8` *(Smart Omnibox Autocomplete `vnex → vnexpress.net`, Zero-Bloat History `Ctrl+H` & Full Bookmark Folder Creation `📁+`)*
 
 - **Cross-Platform Editions**:
   - **🍎 `BananaBrowser-macOS-Universal.dmg` *(Recommended for all Macs — Apple Silicon M1/M2/M3/M4 & Intel x86_64)***: Drag-and-drop Retina `Banana Browser.app` disk image powered by Apple's OS-shared `WKWebView` engine (`~4.15 MB` download).

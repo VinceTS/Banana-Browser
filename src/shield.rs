@@ -2535,6 +2535,211 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
     }
   }, 1100);
 
+  // 7. Bab AI MCP Token-Saving Clean Markdown + Interactive Ref Agent Bridge (`~85%` fewer tokens vs raw DOM!)
+  window.__bananaMcpExec = function(reqId, action, params) {
+    const sendMcpReply = (ok, data, error) => {
+      if (window.ipc) {
+        window.ipc.postMessage(JSON.stringify({
+          type: 'mcp_dom_result',
+          req_id: reqId,
+          ok: !!ok,
+          data: data || {},
+          error: error || ''
+        }));
+      }
+    };
+
+    try {
+      const p = params || {};
+      const isElVisible = (el) => {
+        if (!el || el.nodeType !== 1) return false;
+        if (el.closest('#banana-sel-pill, #banana-sel-card, #banana-live-omni-host, script, style, noscript, template, svg')) return false;
+        const st = window.getComputedStyle(el);
+        if (!st || st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 1 && r.height > 1;
+      };
+
+      const flashAiTarget = (el) => {
+        try {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+          const prev = el.style.outline;
+          el.style.outline = '2.5px solid #F5C518';
+          setTimeout(() => { el.style.outline = prev; }, 900);
+        } catch (_) {}
+      };
+
+      const resolveTarget = () => {
+        if (p.ref_id && Number(p.ref_id) > 0) {
+          const byRef = document.querySelector(`[data-bab-ref="${Number(p.ref_id)}"]`);
+          if (byRef) return byRef;
+        }
+        if (p.selector && typeof p.selector === 'string' && p.selector.trim()) {
+          return document.querySelector(p.selector.trim());
+        }
+        return null;
+      };
+
+      if (action === 'read_page') {
+        const maxChars = Math.max(1000, Math.min(32000, Number(p.max_chars || 12000)));
+        const includeLinks = p.include_links !== false;
+        document.querySelectorAll('[data-bab-ref]').forEach(n => n.removeAttribute('data-bab-ref'));
+
+        let nextRef = 1;
+        const interactive = [];
+        const interSel = 'a[href], button, input:not([type="hidden"]), textarea, select, [role="button"], [role="link"], [contenteditable="true"]';
+        document.querySelectorAll(interSel).forEach(el => {
+          if (nextRef > 140 || !isElVisible(el)) return;
+          const tag = el.tagName.toLowerCase();
+          const typeAttr = (el.getAttribute('type') || '').toLowerCase();
+          const label = (
+            el.getAttribute('aria-label') ||
+            el.innerText ||
+            el.value ||
+            el.getAttribute('placeholder') ||
+            el.getAttribute('title') ||
+            el.getAttribute('name') ||
+            ''
+          ).replace(/\s+/g, ' ').trim().slice(0, 90);
+          const href = tag === 'a' ? (el.href || '') : '';
+          if (!label && !href && tag !== 'input' && tag !== 'textarea') return;
+
+          const idNum = nextRef++;
+          el.setAttribute('data-bab-ref', String(idNum));
+          if (includeLinks) {
+            const entry = { ref: idNum, tag: typeAttr ? `${tag}(${typeAttr})` : tag, label };
+            if (href && /^https?:/i.test(href)) entry.href = href.slice(0, 160);
+            if ((tag === 'input' || tag === 'textarea' || tag === 'select') && el.value) {
+              entry.value = typeAttr === 'password' ? '***' : String(el.value).slice(0, 80);
+            }
+            interactive.push(entry);
+          }
+        });
+
+        const lines = [];
+        let usedChars = 0;
+        const root = document.querySelector('main, article, [role="main"]') || document.body;
+        if (root) {
+          const blockSel = 'h1, h2, h3, h4, p, li, pre, blockquote, tr';
+          const seen = new Set();
+          root.querySelectorAll(blockSel).forEach(node => {
+            if (usedChars >= maxChars || !isElVisible(node)) return;
+            const txt = (node.innerText || '').replace(/\s+/g, ' ').trim();
+            if (!txt || txt.length < 2) return;
+            const dedupKey = txt.slice(0, 80);
+            if (seen.has(dedupKey)) return;
+            seen.add(dedupKey);
+
+            const t = node.tagName.toLowerCase();
+            let formatted = txt;
+            if (t === 'h1') formatted = `# ${txt}`;
+            else if (t === 'h2') formatted = `## ${txt}`;
+            else if (t === 'h3' || t === 'h4') formatted = `### ${txt}`;
+            else if (t === 'li') formatted = `- ${txt}`;
+            else if (t === 'blockquote') formatted = `> ${txt}`;
+            else if (t === 'tr') {
+              const cells = Array.from(node.querySelectorAll('th, td'))
+                .map(c => (c.innerText || '').replace(/\s+/g, ' ').trim())
+                .filter(Boolean);
+              if (cells.length >= 2) formatted = `| ${cells.join(' | ')} |`;
+            }
+
+            lines.push(formatted);
+            usedChars += formatted.length + 1;
+          });
+        }
+
+        let markdown = lines.join('\n');
+        if (markdown.length < 80 && document.body) {
+          markdown = (document.body.innerText || '').replace(/\n{3,}/g, '\n\n').trim().slice(0, maxChars);
+        } else if (markdown.length > maxChars) {
+          markdown = markdown.slice(0, maxChars) + '\n...[truncated]';
+        }
+
+        sendMcpReply(true, {
+          title: document.title || '',
+          url: location.href,
+          approx_tokens: Math.max(1, Math.round((markdown.length + interactive.length * 36) / 4)),
+          markdown,
+          interactive_elements: interactive
+        });
+        return;
+      }
+
+      if (action === 'click') {
+        const el = resolveTarget();
+        if (!el) {
+          sendMcpReply(false, null, 'Target element not found. Call bab_read_page first to refresh ref_id.');
+          return;
+        }
+        flashAiTarget(el);
+        if (typeof el.focus === 'function') el.focus();
+        ['mousedown', 'mouseup', 'click'].forEach(evType => {
+          el.dispatchEvent(new MouseEvent(evType, { bubbles: true, cancelable: true, view: window }));
+        });
+        if (typeof el.click === 'function') el.click();
+        sendMcpReply(true, {
+          clicked: true,
+          tag: el.tagName.toLowerCase(),
+          label: (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 90),
+          url: location.href
+        });
+        return;
+      }
+
+      if (action === 'fill') {
+        const el = resolveTarget();
+        if (!el) {
+          sendMcpReply(false, null, 'Target input element not found. Call bab_read_page first to refresh ref_id.');
+          return;
+        }
+        flashAiTarget(el);
+        const val = String(p.value ?? '');
+        if (typeof el.focus === 'function') el.focus();
+
+        const tag = el.tagName.toLowerCase();
+        if (tag === 'input' || tag === 'textarea') {
+          const proto = tag === 'textarea' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+          const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+          if (nativeSetter) nativeSetter.call(el, val);
+          else el.value = val;
+        } else if (tag === 'select') {
+          el.value = val;
+        } else if (el.isContentEditable) {
+          el.innerText = val;
+        } else {
+          el.value = val;
+        }
+
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+
+        if (p.press_enter) {
+          ['keydown', 'keypress', 'keyup'].forEach(kEv => {
+            el.dispatchEvent(new KeyboardEvent(kEv, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+          });
+          if (el.form && typeof el.form.requestSubmit === 'function') {
+            el.form.requestSubmit();
+          } else if (el.form && typeof el.form.submit === 'function') {
+            el.form.submit();
+          }
+        }
+
+        sendMcpReply(true, {
+          filled: true,
+          tag,
+          press_enter: !!p.press_enter,
+          url: location.href
+        });
+        return;
+      }
+
+      sendMcpReply(false, null, `Unsupported DOM MCP action: ${action}`);
+    } catch (err) {
+      sendMcpReply(false, null, String(err && err.message ? err.message : err));
+    }
+  };
+
   document.addEventListener('loadedmetadata', scanHtml5MediaElements, true);
   document.addEventListener('play', scanHtml5MediaElements, true);
   window.addEventListener('DOMContentLoaded', detectAndReportFavicon);
