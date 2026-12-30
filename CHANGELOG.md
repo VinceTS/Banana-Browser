@@ -2,6 +2,11 @@
 
 All notable changes to **Banana Browser** are documented in this file.
 
+## [0.9.7] - 2026-12-30
+
+### Fixed
+- **CSP-Immune Native Rust 3-Tier Translation Engine (`src/translator.rs` + `src/shield.rs` + `src/main.rs`)**: Eliminated `"Translation unavailable offline"` failures on strict-CSP websites (`Content-Security-Policy: connect-src 'self'`) and HTTP 429 rate-limits by routing both Right-Click Selection Translate and Full-Page Translate over IPC into a native Rust TLS engine (`WinHTTP` on Windows · `/usr/bin/curl` SecureTransport on macOS) with 3-tier failover (`clients5` single-request batch `POST` → `gtx` → `MyMemory`), per-profile proxy support, smart Vietnamese/English target prioritization (`21/21` deterministic self-tests).
+
 ## [0.9.6] - 2026-12-30
 
 ### Added

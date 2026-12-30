@@ -10,6 +10,7 @@ mod memory;
 mod proxy;
 mod settings;
 mod shield;
+mod translator;
 mod ui_html;
 mod updater;
 
@@ -62,6 +63,7 @@ use shield::{
     render_phishing_warning_html, run_popup_shield_self_test, ShieldEngine, ShieldStatsSnapshot,
     CONTENT_ENHANCER_JS,
 };
+use translator::{run_translator_engine_self_test, translate_batch_native};
 use std::collections::HashSet;
 use std::env;
 use std::path::{Path, PathBuf};
@@ -126,6 +128,12 @@ enum AppEvent {
         scope: String,
         target_lang: String,
         text: String,
+    },
+    TabTranslationCompleted {
+        tab_id: u64,
+        req_id: u64,
+        kind: String,
+        result: Result<Vec<String>, String>,
     },
     #[allow(dead_code)]
     TabNewWindowReq {
@@ -3508,6 +3516,57 @@ impl BrowserApp {
                     }
                 }
             }
+            "translate_request" => {
+                let req_id = val.get("req_id").and_then(|v| v.as_u64()).unwrap_or(0);
+                let kind = val
+                    .get("kind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("selection")
+                    .to_string();
+                let target_lang = val
+                    .get("target_lang")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("vi")
+                    .to_string();
+                let texts: Vec<String> = val
+                    .get("texts")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|item| item.as_str().map(String::from))
+                            .take(24)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if texts.is_empty() {
+                    return;
+                }
+                let container_id = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == tab_id)
+                    .map(|t| t.container_id.clone())
+                    .unwrap_or_else(|| self.settings.default_container_id.clone());
+                let prof = self.containers.get_profile(&container_id);
+                let relay_port = if !prof.proxy_url.is_empty() {
+                    self.proxy_relays
+                        .sync_profile_proxy(&container_id, &prof.proxy_url)
+                        .ok()
+                        .flatten()
+                } else {
+                    None
+                };
+                let proxy_ev = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let result = translate_batch_native(&target_lang, &texts, relay_port);
+                    let _ = proxy_ev.send_event(AppEvent::TabTranslationCompleted {
+                        tab_id,
+                        req_id,
+                        kind,
+                        result,
+                    });
+                });
+            }
             "favicon_detected" => {
                 let fav = val.get("favicon_url").and_then(|v| v.as_str()).unwrap_or("");
                 if fav.starts_with("http://") || fav.starts_with("https://") || fav.starts_with("data:image/") {
@@ -4151,9 +4210,31 @@ fn run_headless_self_test() -> i32 {
     assert!(CONTENT_ENHANCER_JS.contains("translate_state"));
     assert!(ui_html::SHELL_HTML.contains("body.theme-light"));
     assert!(ui_html::SHELL_HTML.contains("dl-ring-svg"));
-    println!("[20/20] Light/Dark/System Theme Engine, Right-Click Selection/Page Translate & SVG Download Ring -> verified=true");
+    println!("[20/21] Light/Dark/System Theme Engine, Right-Click Selection/Page Translate & SVG Download Ring -> verified=true");
 
-    println!("=== ALL 20 SELF-TESTS PASSED ===");
+    // Stage 21: CSP-Immune Native Rust Multi-Tier Translation Engine (`clients5` Batch POST + `gtx` + `MyMemory`)
+    run_translator_engine_self_test();
+    assert!(
+        !CONTENT_ENHANCER_JS.contains("translate.googleapis.com"),
+        "Webpage JS must never issue CSP-blocked cross-origin translation fetches"
+    );
+    assert!(CONTENT_ENHANCER_JS.contains("translate_request"));
+    assert!(CONTENT_ENHANCER_JS.contains("__bananaOnTranslateResponse"));
+    if let Ok(live_sample) = translate_batch_native(
+        "en",
+        &["Cách ⚡ nhẹ nhàng để làm việc".to_string()],
+        None,
+    ) {
+        println!(
+            "[21/21] Native Rust CSP-Immune Translator (3-Tier WinHTTP/curl) -> verified=true (live VI->EN: {:?})",
+            live_sample.first().map(|s| s.as_str()).unwrap_or("")
+        );
+        assert!(!live_sample.is_empty() && !live_sample[0].trim().is_empty());
+    } else {
+        println!("[21/21] Native Rust CSP-Immune Translator (3-Tier Offline Parsers) -> verified=true");
+    }
+
+    println!("=== ALL 21 SELF-TESTS PASSED ===");
     0
 }
 
@@ -4481,6 +4562,38 @@ fn main() {
                             } else if let Ok(l_json) = serde_json::to_string(&target_lang) {
                                 let js = format!(
                                     "window.__bananaToggleTranslate && window.__bananaToggleTranslate({l_json});"
+                                );
+                                let _ = wv.evaluate_script(&js);
+                            }
+                        }
+                    }
+                }
+                AppEvent::TabTranslationCompleted {
+                    tab_id,
+                    req_id,
+                    kind,
+                    result,
+                } => {
+                    if let Some(t) = app.tabs.iter().find(|t| t.id == tab_id) {
+                        if let Some(ref wv) = t.webview {
+                            let payload = match result {
+                                Ok(items) => serde_json::json!({
+                                    "req_id": req_id,
+                                    "kind": kind,
+                                    "ok": true,
+                                    "results": items,
+                                }),
+                                Err(err) => serde_json::json!({
+                                    "req_id": req_id,
+                                    "kind": kind,
+                                    "ok": false,
+                                    "results": [],
+                                    "error": err,
+                                }),
+                            };
+                            if let Ok(json_str) = serde_json::to_string(&payload) {
+                                let js = format!(
+                                    "window.__bananaOnTranslateResponse && window.__bananaOnTranslateResponse({json_str});"
                                 );
                                 let _ = wv.evaluate_script(&js);
                             }

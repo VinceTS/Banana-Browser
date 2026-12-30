@@ -882,8 +882,15 @@ pub fn attach_webview2_translate_context_menu<F>(
                 };
 
                 let scope = if is_selection { "selection" } else { "page" };
+                let prefer_en_first =
+                    is_selection && crate::translator::has_vietnamese_chars(&sel_text);
+                let ordered_pairs = if prefer_en_first {
+                    [(lbl_en, "en"), (lbl_vi, "vi")]
+                } else {
+                    [(lbl_vi, "vi"), (lbl_en, "en")]
+                };
 
-                for (label, target_lang) in [(lbl_vi, "vi"), (lbl_en, "en")] {
+                for (label, target_lang) in ordered_pairs {
                     if let Ok(menu_item) = env9.CreateContextMenuItem(
                         &HSTRING::from(label),
                         None,
@@ -1369,6 +1376,9 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
   let bilingualEnabled = false;
   let activePageTransLang = '';
   let pageTransRunId = 0;
+  let nextTransReqId = 1;
+  let pendingPageTrans = null;
+  let pendingSelReqId = 0;
 
   const notifyTranslateState = (active, lang) => {
     if (window.ipc && window === window.top) {
@@ -1382,6 +1392,7 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
 
   const clearInlinePageTranslations = () => {
     pageTransRunId += 1;
+    pendingPageTrans = null;
     document.querySelectorAll('.banana-bilingual-trans').forEach(el => el.remove());
     document.querySelectorAll('[data-banana-translated]').forEach(el => el.removeAttribute('data-banana-translated'));
     bilingualEnabled = false;
@@ -1389,7 +1400,7 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
     notifyTranslateState(false, '');
   };
 
-  window.__bananaToggleTranslate = async function(explicitLang) {
+  window.__bananaToggleTranslate = function(explicitLang) {
     const isEn = (window.__bananaLang || 'en') !== 'vi';
     const req = explicitLang ? String(explicitLang).toLowerCase() : 'toggle';
 
@@ -1411,7 +1422,7 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
       .filter(el => {
         if (el.hasAttribute('data-banana-translated')) return false;
         const txt = (el.innerText || '').trim();
-        return txt.length >= 20 && txt.length <= 750 && el.offsetParent !== null;
+        return txt.length >= 16 && txt.length <= 750 && el.offsetParent !== null;
       })
       .slice(0, 22);
 
@@ -1423,7 +1434,8 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
       return;
     }
 
-    const sampleText = candidates.slice(0, 4).map(el => el.innerText || '').join(' ');
+    const texts = candidates.map(el => (el.innerText || '').trim());
+    const sampleText = texts.slice(0, 4).join(' ');
     const lang = (req === 'vi' || req === 'en')
       ? req
       : (hasVietnameseChars(sampleText) ? 'en' : 'vi');
@@ -1432,35 +1444,28 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
     bilingualEnabled = true;
     activePageTransLang = lang;
     const myRun = ++pageTransRunId;
+    const reqId = nextTransReqId++;
+    pendingPageTrans = { reqId, runId: myRun, lang, elements: candidates, origTexts: texts };
     notifyTranslateState(true, lang);
 
-    if (window.ipc) window.ipc.postMessage(JSON.stringify({
-      type: 'toast',
-      message: isEn
-        ? ('🌐 Translating ' + candidates.length + ' paragraphs → ' + targetLabel + '...')
-        : ('🌐 Đang dịch ' + candidates.length + ' đoạn trên trang → ' + targetLabel + '...')
-    }));
-
-    for (const el of candidates) {
-      if (!bilingualEnabled || myRun !== pageTransRunId) break;
-      const text = (el.innerText || '').trim();
-      el.setAttribute('data-banana-translated', '1');
-      try {
-        const endpoint = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=' + encodeURIComponent(lang) + '&dt=t&q=' + encodeURIComponent(text);
-        const res = await fetch(endpoint);
-        const data = await res.json();
-        const translated = Array.isArray(data?.[0]) ? data[0].map(part => part[0]).join('') : '';
-        if (bilingualEnabled && myRun === pageTransRunId && translated && translated.toLowerCase() !== text.toLowerCase()) {
-          const span = document.createElement('span');
-          span.className = 'banana-bilingual-trans';
-          span.textContent = '🍌 ' + translated;
-          el.appendChild(span);
-        }
-      } catch (_) {}
+    if (window.ipc) {
+      window.ipc.postMessage(JSON.stringify({
+        type: 'toast',
+        message: isEn
+          ? ('🌐 Translating ' + candidates.length + ' paragraphs → ' + targetLabel + '...')
+          : ('🌐 Đang dịch ' + candidates.length + ' đoạn trên trang → ' + targetLabel + '...')
+      }));
+      window.ipc.postMessage(JSON.stringify({
+        type: 'translate_request',
+        req_id: reqId,
+        kind: 'page',
+        target_lang: lang,
+        texts
+      }));
     }
   };
 
-  // 4A-2. Floating Selection Translator Card & Quick Selection Pill (Windows Right-Click + macOS WKWebView)
+  // 4A-2. Floating Selection Translator Card & Quick Selection Pill (CSP-Immune Native Rust Bridge)
   if (window === window.top) {
     let lastAnchorX = Math.round((window.innerWidth || 800) / 2 - 160);
     let lastAnchorY = 96;
@@ -1477,6 +1482,30 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
       };
     };
 
+    const renderPillButtonsOrder = (pill, sourceTxt) => {
+      if (!pill) return;
+      const isViSrc = hasVietnameseChars(sourceTxt || '');
+      const firstLang = isViSrc ? 'en' : 'vi';
+      const firstLbl = isViSrc ? '→ EN' : '→ VI';
+      const secondLang = isViSrc ? 'vi' : 'en';
+      const secondLbl = isViSrc ? '→ VI' : '→ EN';
+      pill.innerHTML =
+        `<span>🍌</span>` +
+        `<button type="button" data-tl="${firstLang}">${firstLbl}</button>` +
+        `<span style="opacity:0.35">|</span>` +
+        `<button type="button" data-tl="${secondLang}">${secondLbl}</button>`;
+      pill.querySelectorAll('button[data-tl]').forEach(btn => {
+        btn.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const tl = btn.getAttribute('data-tl') || firstLang;
+          const txt = (window.getSelection && window.getSelection().toString().trim()) || activeSelSourceText;
+          pill.style.display = 'none';
+          if (txt) window.__bananaTranslateSelection(tl, txt);
+        });
+      });
+    };
+
     const ensureSelectionUi = () => {
       injectCosmeticShield();
       let pill = document.getElementById('banana-sel-pill');
@@ -1484,18 +1513,8 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
         pill = document.createElement('div');
         pill.id = 'banana-sel-pill';
         pill.className = isEffectiveLightTheme() ? 'is-light' : '';
-        pill.innerHTML = '<span>🍌</span><button type="button" data-tl="vi">→ VI</button><span style="opacity:0.35">|</span><button type="button" data-tl="en">→ EN</button>';
         pill.addEventListener('mousedown', (ev) => { ev.stopPropagation(); });
-        pill.querySelectorAll('button[data-tl]').forEach(btn => {
-          btn.addEventListener('click', (ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            const tl = btn.getAttribute('data-tl') || 'vi';
-            const txt = (window.getSelection && window.getSelection().toString().trim()) || activeSelSourceText;
-            pill.style.display = 'none';
-            if (txt) window.__bananaTranslateSelection(tl, txt);
-          });
-        });
+        renderPillButtonsOrder(pill, activeSelSourceText);
         document.body.appendChild(pill);
       }
 
@@ -1541,7 +1560,7 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
       return { pill, card };
     };
 
-    window.__bananaTranslateSelection = async function(targetLang, explicitText) {
+    window.__bananaTranslateSelection = function(targetLang, explicitText) {
       const isEn = (window.__bananaLang || 'en') !== 'vi';
       const rawText = (explicitText || (window.getSelection && window.getSelection().toString()) || activeSelSourceText || '').trim();
       if (!rawText) {
@@ -1549,7 +1568,11 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
         return;
       }
       activeSelSourceText = rawText.slice(0, 1800);
-      activeSelTargetLang = targetLang === 'en' ? 'en' : 'vi';
+      if (targetLang === 'auto' || !targetLang) {
+        activeSelTargetLang = hasVietnameseChars(activeSelSourceText) ? 'en' : 'vi';
+      } else {
+        activeSelTargetLang = targetLang === 'en' ? 'en' : 'vi';
+      }
 
       const { pill, card } = ensureSelectionUi();
       if (pill) pill.style.display = 'none';
@@ -1567,16 +1590,58 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
       card.style.top = pos.top + 'px';
       card.style.display = 'flex';
 
-      try {
-        const endpoint = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl='
-          + encodeURIComponent(activeSelTargetLang) + '&dt=t&q=' + encodeURIComponent(activeSelSourceText);
-        const res = await fetch(endpoint);
-        const data = await res.json();
-        const translated = Array.isArray(data?.[0]) ? data[0].map(part => part[0]).join('') : '';
-        lastTranslatedOutput = translated || activeSelSourceText;
-        bodyEl.textContent = lastTranslatedOutput;
-      } catch (err) {
-        bodyEl.textContent = isEn ? 'Translation unavailable offline.' : 'Không thể kết nối máy chủ dịch.';
+      const reqId = nextTransReqId++;
+      pendingSelReqId = reqId;
+      if (window.ipc) {
+        window.ipc.postMessage(JSON.stringify({
+          type: 'translate_request',
+          req_id: reqId,
+          kind: 'selection',
+          target_lang: activeSelTargetLang,
+          texts: [activeSelSourceText]
+        }));
+      }
+    };
+
+    window.__bananaOnTranslateResponse = function(resp) {
+      if (!resp) return;
+      const isEn = (window.__bananaLang || 'en') !== 'vi';
+      if (resp.kind === 'selection') {
+        if (resp.req_id !== pendingSelReqId) return;
+        const bodyEl = document.getElementById('banana-sc-body');
+        if (!bodyEl) return;
+        if (resp.ok && Array.isArray(resp.results) && resp.results.length > 0 && resp.results[0]) {
+          lastTranslatedOutput = resp.results[0];
+          bodyEl.textContent = lastTranslatedOutput;
+        } else {
+          bodyEl.textContent = isEn
+            ? 'Unable to connect to translation service.'
+            : 'Không thể kết nối máy chủ dịch. Vui lòng kiểm tra mạng.';
+        }
+      } else if (resp.kind === 'page') {
+        if (!pendingPageTrans || resp.req_id !== pendingPageTrans.reqId) return;
+        if (!bilingualEnabled || pendingPageTrans.runId !== pageTransRunId) return;
+        if (resp.ok && Array.isArray(resp.results)) {
+          pendingPageTrans.elements.forEach((el, idx) => {
+            const orig = (pendingPageTrans.origTexts[idx] || '').trim();
+            const translated = (resp.results[idx] || '').trim();
+            if (translated && translated.toLowerCase() !== orig.toLowerCase()) {
+              el.setAttribute('data-banana-translated', '1');
+              const span = document.createElement('span');
+              span.className = 'banana-bilingual-trans';
+              span.textContent = '🍌 ' + translated;
+              el.appendChild(span);
+            }
+          });
+        } else {
+          clearInlinePageTranslations();
+          if (window.ipc) {
+            window.ipc.postMessage(JSON.stringify({
+              type: 'toast',
+              message: isEn ? 'Unable to reach translation server.' : 'Không thể kết nối máy chủ dịch.'
+            }));
+          }
+        }
       }
     };
 
@@ -1601,6 +1666,7 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
         }
         const ui = ensureSelectionUi();
         if (ui.pill) {
+          renderPillButtonsOrder(ui.pill, activeSelSourceText);
           ui.pill.classList.toggle('is-light', isEffectiveLightTheme());
           const vw = window.innerWidth || 800;
           const vh = window.innerHeight || 600;
