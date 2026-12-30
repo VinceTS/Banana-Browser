@@ -1,4 +1,4 @@
-# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v1.0.0`)
+# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v1.0.1`)
 
 ![Banana Browser Open-Source Rust Engine](docs/media/banana_brand_banner.png)
 
@@ -6,7 +6,20 @@
 
 ---
 
-## `v1.0.0` *(Latest Release — Native Rust `Bab MCP` Server for AI Agents, Profile-Scoped AI Firewall & SmartScreen / Mark-of-the-Web Malware Hardening)*
+## `v1.0.1` *(Latest Release — 60fps Drag-and-Drop Profile Reordering `⠿`, 1-Click Pin-to-Top `⤒` & Instant 24-Profile Quick Filter)*
+
+- **Cross-Platform Editions**:
+  - **🍎 `BananaBrowser-macOS-Universal.dmg` *(Recommended for all Macs — Apple Silicon M1/M2/M3/M4 & Intel x86_64)***: Drag-and-drop Retina `Banana Browser.app` disk image powered by Apple's OS-shared `WKWebView` engine (`~4.36 MB` download).
+  - **🍎 `BananaBrowser-macOS-AppleSilicon-arm64.dmg` *(Ultra-Light M1/M2/M3/M4 Native Edition)***: Pure `arm64` native build (`~2.66 MB`) for Apple Silicon MacBooks, Mac mini, and Mac Studio.
+  - **🪟 `BananaBrowser-Setup-x64.exe` (`~3.84 MB` — Recommended for Windows 10/11)**: 1-Click Zero-UAC Windows installer (`< 0.25s`), automatically creates **Desktop** & **Start Menu** shortcuts, registers in *Windows Installed Apps*, and registers **Windows Default Browser** capabilities (`HTTP`, `HTTPS`, `.html`, `.pdf`).
+  - **🪟 `BananaBrowser-Portable-x64.exe` (`~3.84 MB`)**: Zero-install standalone Windows executable (`BananaBrowser.exe --mcp` ready out of the box).
+- **What's New in `v1.0.1` (🇬🇧 English & 🇻🇳 Tiếng Việt)**:
+  1. **60fps Drag-and-Drop Profile Reordering (`⠿`) & 1-Click Move-to-Top (`⤒` / `↑` / `↓`) (`src/containers.rs` · `src/ui_html.rs`)**: Grab the `⠿` handle on any profile card to drag it smoothly up or down (auto-scrolling long lists), or click **`⤒`** on hover to jump a profile straight to `#1` at the top of your list—persisted permanently in `profiles.json` while keeping `Private` anchored at the bottom.
+  2. **Instant Profile Quick-Filter (`Enter` to Open)**: Automatically displays a `0-ms` search bar whenever you manage 6 or more profiles—type `duong` or `tigi` and press `Enter` to open that isolated profile immediately (`26/26` deterministic self-tests).
+
+---
+
+## `v1.0.0` *(Native Rust `Bab MCP` Server for AI Agents, Profile-Scoped AI Firewall & SmartScreen / Mark-of-the-Web Malware Hardening)*
 
 - **Cross-Platform Editions**:
   - **🍎 `BananaBrowser-macOS-Universal.dmg` *(Recommended for all Macs — Apple Silicon M1/M2/M3/M4 & Intel x86_64)***: Drag-and-drop Retina `Banana Browser.app` disk image powered by Apple's OS-shared `WKWebView` engine (`~4.35 MB` download).

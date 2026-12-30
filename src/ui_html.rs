@@ -218,6 +218,18 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     background: #FFFFFF;
     border-color: #E0E3E7;
   }
+  body.theme-light .c-act-btn:hover {
+    background: rgba(32, 33, 36, 0.09);
+    color: #202124;
+  }
+  body.theme-light .profile-editor-bar {
+    background: #F8F9FA;
+  }
+  body.theme-light .editor-field {
+    background: #FFFFFF;
+    border-color: #DADCE0;
+    color: #202124;
+  }
   body.theme-light .dns-opt:hover,
   body.theme-light .open-tab-row:hover {
     background: #F1F3F4;
@@ -1657,9 +1669,50 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     border-radius: 11px;
     padding: 9px 11px;
     cursor: pointer;
-    transition: border-color 0.12s ease, background 0.12s ease;
+    transition: border-color 0.12s ease, background 0.12s ease, box-shadow 0.12s ease, opacity 0.12s ease;
   }
   .c-card:hover { background: var(--chrome-elev); border-color: var(--blue-focus); }
+  .c-card.is-dragging {
+    opacity: 0.92;
+    border-color: var(--banana) !important;
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28);
+    z-index: 12;
+  }
+  .c-drag-grip {
+    width: 15px;
+    height: 24px;
+    margin-left: -3px;
+    margin-right: -2px;
+    border-radius: 5px;
+    color: var(--text-dim);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: grab;
+    flex-shrink: 0;
+    touch-action: none;
+    opacity: 0.62;
+    transition: color 0.12s ease, background 0.12s ease, opacity 0.12s ease;
+  }
+  .c-card:hover .c-drag-grip {
+    opacity: 1;
+    color: var(--text-muted);
+  }
+  .c-drag-grip:hover {
+    background: var(--chrome-hover-strong);
+    color: var(--text-main) !important;
+  }
+  .c-drag-grip:active {
+    cursor: grabbing;
+  }
+  .c-order-group {
+    display: none;
+    align-items: center;
+    gap: 1px;
+  }
+  .c-card:hover .c-order-group {
+    display: inline-flex;
+  }
   .c-card-top {
     display: flex;
     align-items: center;
@@ -2649,6 +2702,11 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
             </div>
           </div>
           <div id="proxy-test-status" style="font-size:11px;font-family:var(--mono);color:var(--text-muted);line-height:1.35;word-break:break-word"></div>
+        </div>
+
+        <div id="profile-filter-wrap" style="display:none;position:relative;margin-bottom:8px">
+          <input id="profile-search-input" class="editor-field" type="text" spellcheck="false" style="height:29px;padding-right:28px;font-size:11.5px" placeholder="Search profiles (press Enter to open)..." oninput="renderProfileCardsList()" />
+          <button type="button" id="profile-search-clear" class="c-act-btn" style="display:none;position:absolute;right:3px;top:2.5px;min-width:22px;height:24px" onclick="clearProfileSearchFilter()" title="Clear">✕</button>
         </div>
 
         <div class="container-cards" id="container-cards-grid"></div>
@@ -5101,6 +5159,75 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   let editingProfileId = null;
   let selectedProfileColor = PROFILE_COLORS[0];
   let pendingCardConfirm = null;
+  let activeProfileDragId = null;
+
+  function clearProfileSearchFilter() {
+    const inp = document.getElementById('profile-search-input');
+    if (inp) {
+      inp.value = '';
+      renderProfileCardsList();
+      inp.focus();
+    }
+  }
+
+  function startProfilePointerDrag(ev, cardEl, cid) {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const grid = document.getElementById('container-cards-grid');
+    if (!grid) return;
+
+    activeProfileDragId = cid;
+    cardEl.classList.add('is-dragging');
+    const scrollBox = cardEl.closest('.popover-body');
+    let moved = false;
+
+    const onMove = (mv) => {
+      mv.preventDefault();
+      if (scrollBox) {
+        const sr = scrollBox.getBoundingClientRect();
+        if (mv.clientY < sr.top + 38) scrollBox.scrollTop -= 12;
+        else if (mv.clientY > sr.bottom - 38) scrollBox.scrollTop += 12;
+      }
+      const siblings = Array.from(grid.querySelectorAll('.c-card[data-draggable="1"]'));
+      for (const sib of siblings) {
+        if (sib === cardEl) continue;
+        const r = sib.getBoundingClientRect();
+        const midY = r.top + r.height / 2;
+        if (mv.clientY >= r.top - 4 && mv.clientY <= r.bottom + 4) {
+          if (mv.clientY < midY) {
+            if (sib.previousElementSibling !== cardEl) {
+              grid.insertBefore(cardEl, sib);
+              moved = true;
+            }
+          } else if (cardEl.previousElementSibling !== sib) {
+            grid.insertBefore(cardEl, sib.nextElementSibling);
+            moved = true;
+          }
+          break;
+        }
+      }
+    };
+
+    const onUp = (upEv) => {
+      upEv.preventDefault();
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', onUp, true);
+      cardEl.classList.remove('is-dragging');
+      setTimeout(() => { activeProfileDragId = null; }, 60);
+      if (moved) {
+        const ordered_ids = Array.from(grid.querySelectorAll('.c-card[data-draggable="1"]'))
+          .map(el => el.getAttribute('data-cid'))
+          .filter(Boolean);
+        sendCmd({ type: 'reorder_containers', ordered_ids });
+      }
+    };
+
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', onUp, true);
+  }
 
   function renderColorSwatches() {
     const box = document.getElementById('profile-color-swatches');
@@ -5227,6 +5354,26 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   document.getElementById('profile-proxy-input').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') saveProfileEditor();
     else if (e.key === 'Escape') closeProfileEditor();
+  });
+  document.getElementById('profile-search-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (e.target.value) {
+        e.preventDefault();
+        e.stopPropagation();
+        clearProfileSearchFilter();
+      }
+    } else if (e.key === 'Enter' && lastState && lastState.containers) {
+      const q = (e.target.value || '').trim().toLowerCase();
+      if (!q) return;
+      const hit = lastState.containers.find(c =>
+        `${c.name_en || ''} ${c.name_vi || ''} ${c.badge || ''} ${c.proxy_badge || ''}`.toLowerCase().includes(q)
+      );
+      if (hit) {
+        e.preventDefault();
+        e.target.value = '';
+        sendCmd({ type: 'new_tab_in_container', container_id: hit.id });
+      }
+    }
   });
 
   function triggerBrowserImport(sourceId) {
@@ -6903,154 +7050,29 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       autoBtn.classList.toggle('active-green', on);
     }
 
-    // Vertical 1-Column Isolated Profile List
+    // Vertical 1-Column Isolated Profile List (with 60fps Drag-and-Drop Reorder, Pin-to-Top & Quick Filter)
     const menuProfBadge = document.getElementById('menu-badge-profiles');
     if (menuProfBadge) menuProfBadge.textContent = `${state.containers.length}`;
 
     const profSum = document.getElementById('profiles-summary-lbl');
     if (profSum) {
       profSum.textContent = isEn
-        ? `${state.containers.length} Profiles · Isolated Cookies & Proxy`
-        : `${state.containers.length} Hồ sơ · Tách biệt Cookie & Proxy`;
+        ? `${state.containers.length} Profiles · Drag ⠿ to reorder`
+        : `${state.containers.length} Hồ sơ · Kéo ⠿ để sắp xếp`;
     }
     const addLbl = document.getElementById('lbl-add-profile');
     if (addLbl) addLbl.textContent = isEn ? 'Add' : 'Thêm';
 
-    const cGrid = document.getElementById('container-cards-grid');
-    cGrid.innerHTML = '';
-    state.containers.forEach(c => {
-      const card = document.createElement('div');
-      card.className = 'c-card';
-      if (c.id === state.default_container_id) card.style.borderColor = c.color;
-      card.onclick = () => sendCmd({ type: 'new_tab_in_container', container_id: c.id });
+    const pFilterWrap = document.getElementById('profile-filter-wrap');
+    const pSearchInp = document.getElementById('profile-search-input');
+    if (pFilterWrap && pSearchInp) {
+      pFilterWrap.style.display = state.containers.length >= 6 ? 'block' : 'none';
+      pSearchInp.placeholder = isEn
+        ? '🔍 Filter profiles (press Enter to open)...'
+        : '🔍 Tìm nhanh Hồ sơ (nhấn Enter để mở ngay)...';
+    }
 
-      const label = isEn ? c.name_en : c.name_vi;
-      const desc = c.incognito
-        ? (isEn ? 'Ephemeral session wiped on exit' : 'Xóa sạch dấu vết ngay khi đóng')
-        : (isEn ? 'Isolated cookies & login session' : 'Cookie & đăng nhập tách biệt 100%');
-
-      const topRow = document.createElement('div');
-      topRow.className = 'c-card-top';
-
-      const titleWrap = document.createElement('div');
-      titleWrap.className = 'c-card-title';
-      const miniRing = document.createElement('span');
-      miniRing.className = 'c-mini-ring';
-      miniRing.style.borderColor = c.color;
-      miniRing.innerHTML = profileShortCode(c, isEn);
-      const nameSpan = document.createElement('span');
-      nameSpan.style.overflow = 'hidden';
-      nameSpan.style.textOverflow = 'ellipsis';
-      nameSpan.style.whiteSpace = 'nowrap';
-      nameSpan.textContent = label;
-      titleWrap.appendChild(miniRing);
-      titleWrap.appendChild(nameSpan);
-      topRow.appendChild(titleWrap);
-
-      const actRow = document.createElement('div');
-      actRow.className = 'c-card-actions';
-
-      if (!c.incognito) {
-        const aiBtn = document.createElement('button');
-        aiBtn.className = 'c-act-btn';
-        aiBtn.style.width = 'auto';
-        aiBtn.style.padding = '0 6px';
-        aiBtn.style.fontSize = '10px';
-        aiBtn.style.fontWeight = '700';
-        aiBtn.style.color = c.ai_allowed ? 'var(--emerald)' : 'var(--text-dim)';
-        aiBtn.title = c.ai_allowed
-          ? (isEn ? 'AI MCP Allowed in this profile — Click to Lock' : 'Đang mở quyền AI MCP cho Hồ sơ này — Bấm để khóa')
-          : (isEn ? 'Locked against AI MCP — Click to allow AI in this profile' : 'Đang khóa AI MCP — Bấm nếu muốn cấp quyền AI cho Hồ sơ này');
-        aiBtn.textContent = c.ai_allowed ? '🤖 AI' : '🔒';
-        aiBtn.onclick = (ev) => {
-          ev.stopPropagation();
-          sendCmd({ type: 'toggle_profile_ai', id: c.id });
-        };
-        actRow.appendChild(aiBtn);
-
-        const editBtn = document.createElement('button');
-        editBtn.className = 'c-act-btn';
-        editBtn.title = isEn ? 'Edit name, color & HTTP/SOCKS5 Proxy' : 'Sửa tên, màu & gắn Proxy HTTP/SOCKS5';
-        editBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
-        editBtn.onclick = (ev) => {
-          ev.stopPropagation();
-          openProfileEditor(c);
-        };
-        actRow.appendChild(editBtn);
-
-        const isConfirmClear = pendingCardConfirm && pendingCardConfirm.id === c.id && pendingCardConfirm.action === 'clear';
-        const clearBtn = document.createElement('button');
-        clearBtn.className = 'c-act-btn' + (isConfirmClear ? ' confirm-warn' : '');
-        clearBtn.title = isEn ? 'Clear cookies & log out this profile' : 'Xóa cookie & đăng xuất Hồ sơ này';
-        if (isConfirmClear) {
-          clearBtn.textContent = isEn ? 'Clear?' : 'Xóa phiên?';
-        } else {
-          clearBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>';
-        }
-        clearBtn.onclick = (ev) => {
-          ev.stopPropagation();
-          if (isConfirmClear) {
-            pendingCardConfirm = null;
-            sendCmd({ type: 'clear_container_data', id: c.id });
-          } else {
-            pendingCardConfirm = { id: c.id, action: 'clear' };
-            window.__bananaApplyState(lastState);
-            clearTimeout(window.__confirmProfileTimer);
-            window.__confirmProfileTimer = setTimeout(() => {
-              pendingCardConfirm = null;
-              if (lastState) window.__bananaApplyState(lastState);
-            }, 3500);
-          }
-        };
-        actRow.appendChild(clearBtn);
-      }
-
-      if (!c.builtin_locked && !c.incognito && c.id !== 'personal' && c.id !== 'private') {
-        const isConfirmDel = pendingCardConfirm && pendingCardConfirm.id === c.id && pendingCardConfirm.action === 'delete';
-        const delBtn = document.createElement('button');
-        delBtn.className = 'c-act-btn' + (isConfirmDel ? ' confirm-del' : '');
-        delBtn.title = isEn ? 'Delete profile' : 'Xóa Hồ sơ này';
-        if (isConfirmDel) {
-          delBtn.textContent = isEn ? 'Delete?' : 'Xóa?';
-        } else {
-          delBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>';
-        }
-        delBtn.onclick = (ev) => {
-          ev.stopPropagation();
-          if (isConfirmDel) {
-            pendingCardConfirm = null;
-            sendCmd({ type: 'delete_container', id: c.id });
-          } else {
-            pendingCardConfirm = { id: c.id, action: 'delete' };
-            window.__bananaApplyState(lastState);
-            clearTimeout(window.__confirmProfileTimer);
-            window.__confirmProfileTimer = setTimeout(() => {
-              pendingCardConfirm = null;
-              if (lastState) window.__bananaApplyState(lastState);
-            }, 3500);
-          }
-        };
-        actRow.appendChild(delBtn);
-      }
-
-      topRow.appendChild(actRow);
-      card.appendChild(topRow);
-
-      const descDiv = document.createElement('div');
-      descDiv.className = 'c-card-desc';
-      descDiv.textContent = desc;
-      card.appendChild(descDiv);
-
-      if (c.proxy_badge) {
-        const proxyPill = document.createElement('div');
-        proxyPill.className = 'c-proxy-pill';
-        proxyPill.textContent = `● ${c.proxy_badge}`;
-        proxyPill.title = `Dedicated Proxy: ${c.proxy_badge}`;
-        card.appendChild(proxyPill);
-      }
-
-      cGrid.appendChild(card);
-    });
+    renderProfileCardsList();
 
     // ================= BOOKMARKS BAR, OMNIBOX STAR, BRAVE IMPORTER & DEFAULT BROWSER =================
     const bms = state.bookmarks || [];
@@ -7312,6 +7334,241 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       ntDefLbl.textContent = isEn ? 'Set Default' : 'Đặt mặc định';
     }
   };
+
+  function renderProfileCardsList() {
+    if (!lastState || !lastState.containers) return;
+    if (activeProfileDragId) return;
+    const state = lastState;
+    const isEn = currentLang === 'en';
+    const cGrid = document.getElementById('container-cards-grid');
+    if (!cGrid) return;
+
+    const pSearchInp = document.getElementById('profile-search-input');
+    const pClearBtn = document.getElementById('profile-search-clear');
+    const q = ((pSearchInp && pSearchInp.value) || '').trim().toLowerCase();
+    if (pClearBtn) pClearBtn.style.display = q ? 'inline-flex' : 'none';
+
+    const nonIncogIds = state.containers.filter(x => !x.incognito).map(x => x.id);
+    const filtered = q
+      ? state.containers.filter(c =>
+          `${c.name_en || ''} ${c.name_vi || ''} ${c.badge || ''} ${c.proxy_badge || ''}`.toLowerCase().includes(q)
+        )
+      : state.containers;
+
+    cGrid.innerHTML = '';
+    if (filtered.length === 0) {
+      cGrid.innerHTML = `<div style="color:var(--text-dim);font-size:12px;padding:12px 4px;text-align:center">${
+        isEn ? 'No profiles match your filter.' : 'Không có Hồ sơ nào khớp từ khóa.'
+      }</div>`;
+      return;
+    }
+
+    filtered.forEach(c => {
+      const nonIncogIdx = nonIncogIds.indexOf(c.id);
+      const canReorder = !c.incognito && !q && nonIncogIds.length > 1;
+      const card = document.createElement('div');
+      card.className = 'c-card';
+      card.setAttribute('data-cid', c.id);
+      if (canReorder) card.setAttribute('data-draggable', '1');
+      if (c.id === state.default_container_id) card.style.borderColor = c.color;
+      card.onclick = () => {
+        if (activeProfileDragId) return;
+        sendCmd({ type: 'new_tab_in_container', container_id: c.id });
+      };
+
+      const label = isEn ? c.name_en : c.name_vi;
+      const desc = c.incognito
+        ? (isEn ? 'Ephemeral session wiped on exit' : 'Xóa sạch dấu vết ngay khi đóng')
+        : (isEn ? 'Isolated cookies & login session' : 'Cookie & đăng nhập tách biệt 100%');
+
+      const topRow = document.createElement('div');
+      topRow.className = 'c-card-top';
+
+      const titleWrap = document.createElement('div');
+      titleWrap.className = 'c-card-title';
+
+      if (canReorder) {
+        const grip = document.createElement('span');
+        grip.className = 'c-drag-grip';
+        grip.title = isEn ? 'Drag up or down to reorder profile' : 'Giữ chuột kéo lên / xuống để đổi thứ tự';
+        grip.innerHTML = '<svg width="11" height="14" viewBox="0 0 12 16" fill="currentColor"><circle cx="3.5" cy="3" r="1.25"/><circle cx="8.5" cy="3" r="1.25"/><circle cx="3.5" cy="8" r="1.25"/><circle cx="8.5" cy="8" r="1.25"/><circle cx="3.5" cy="13" r="1.25"/><circle cx="8.5" cy="13" r="1.25"/></svg>';
+        grip.onpointerdown = (ev) => startProfilePointerDrag(ev, card, c.id);
+        grip.onclick = (ev) => ev.stopPropagation();
+        titleWrap.appendChild(grip);
+      }
+
+      const miniRing = document.createElement('span');
+      miniRing.className = 'c-mini-ring';
+      miniRing.style.borderColor = c.color;
+      miniRing.innerHTML = profileShortCode(c, isEn);
+      const nameSpan = document.createElement('span');
+      nameSpan.style.overflow = 'hidden';
+      nameSpan.style.textOverflow = 'ellipsis';
+      nameSpan.style.whiteSpace = 'nowrap';
+      nameSpan.textContent = label;
+      titleWrap.appendChild(miniRing);
+      titleWrap.appendChild(nameSpan);
+      topRow.appendChild(titleWrap);
+
+      const actRow = document.createElement('div');
+      actRow.className = 'c-card-actions';
+
+      if (!c.incognito && nonIncogIds.length > 1) {
+        const orderGrp = document.createElement('span');
+        orderGrp.className = 'c-order-group';
+
+        if (nonIncogIdx >= 2) {
+          const topBtn = document.createElement('button');
+          topBtn.type = 'button';
+          topBtn.className = 'c-act-btn';
+          topBtn.style.minWidth = '20px';
+          topBtn.style.padding = '0 3px';
+          topBtn.title = isEn ? 'Move to #1 top of list' : 'Đưa nhanh lên đầu danh sách (#1)';
+          topBtn.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="4" x2="19" y2="4"/><polyline points="7 13 12 8 17 13"/><line x1="12" y1="8" x2="12" y2="21"/></svg>';
+          topBtn.onclick = (ev) => {
+            ev.stopPropagation();
+            sendCmd({ type: 'move_container_order', id: c.id, delta: 0, to_top: true });
+          };
+          orderGrp.appendChild(topBtn);
+        }
+
+        if (nonIncogIdx > 0) {
+          const upBtn = document.createElement('button');
+          upBtn.type = 'button';
+          upBtn.className = 'c-act-btn';
+          upBtn.style.minWidth = '20px';
+          upBtn.style.padding = '0 3px';
+          upBtn.title = isEn ? 'Move up (Shift+Click to move to top)' : 'Đẩy lên 1 bậc (Giữ Shift + Click để lên đầu)';
+          upBtn.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>';
+          upBtn.onclick = (ev) => {
+            ev.stopPropagation();
+            sendCmd({ type: 'move_container_order', id: c.id, delta: -1, to_top: !!ev.shiftKey });
+          };
+          orderGrp.appendChild(upBtn);
+        }
+
+        if (nonIncogIdx >= 0 && nonIncogIdx < nonIncogIds.length - 1) {
+          const dnBtn = document.createElement('button');
+          dnBtn.type = 'button';
+          dnBtn.className = 'c-act-btn';
+          dnBtn.style.minWidth = '20px';
+          dnBtn.style.padding = '0 3px';
+          dnBtn.title = isEn ? 'Move down' : 'Đẩy xuống 1 bậc';
+          dnBtn.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
+          dnBtn.onclick = (ev) => {
+            ev.stopPropagation();
+            sendCmd({ type: 'move_container_order', id: c.id, delta: 1, to_top: false });
+          };
+          orderGrp.appendChild(dnBtn);
+        }
+
+        actRow.appendChild(orderGrp);
+      }
+
+      if (!c.incognito) {
+        const aiBtn = document.createElement('button');
+        aiBtn.className = 'c-act-btn';
+        aiBtn.style.width = 'auto';
+        aiBtn.style.padding = '0 6px';
+        aiBtn.style.fontSize = '10px';
+        aiBtn.style.fontWeight = '700';
+        aiBtn.style.color = c.ai_allowed ? 'var(--emerald)' : 'var(--text-dim)';
+        aiBtn.title = c.ai_allowed
+          ? (isEn ? 'AI MCP Allowed in this profile — Click to Lock' : 'Đang mở quyền AI MCP cho Hồ sơ này — Bấm để khóa')
+          : (isEn ? 'Locked against AI MCP — Click to allow AI in this profile' : 'Đang khóa AI MCP — Bấm nếu muốn cấp quyền AI cho Hồ sơ này');
+        aiBtn.textContent = c.ai_allowed ? '🤖 AI' : '🔒';
+        aiBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          sendCmd({ type: 'toggle_profile_ai', id: c.id });
+        };
+        actRow.appendChild(aiBtn);
+
+        const editBtn = document.createElement('button');
+        editBtn.className = 'c-act-btn';
+        editBtn.title = isEn ? 'Edit name, color & HTTP/SOCKS5 Proxy' : 'Sửa tên, màu & gắn Proxy HTTP/SOCKS5';
+        editBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+        editBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          openProfileEditor(c);
+        };
+        actRow.appendChild(editBtn);
+
+        const isConfirmClear = pendingCardConfirm && pendingCardConfirm.id === c.id && pendingCardConfirm.action === 'clear';
+        const clearBtn = document.createElement('button');
+        clearBtn.className = 'c-act-btn' + (isConfirmClear ? ' confirm-warn' : '');
+        clearBtn.title = isEn ? 'Clear cookies & log out this profile' : 'Xóa cookie & đăng xuất Hồ sơ này';
+        if (isConfirmClear) {
+          clearBtn.textContent = isEn ? 'Clear?' : 'Xóa phiên?';
+        } else {
+          clearBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>';
+        }
+        clearBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          if (isConfirmClear) {
+            pendingCardConfirm = null;
+            sendCmd({ type: 'clear_container_data', id: c.id });
+          } else {
+            pendingCardConfirm = { id: c.id, action: 'clear' };
+            renderProfileCardsList();
+            clearTimeout(window.__confirmProfileTimer);
+            window.__confirmProfileTimer = setTimeout(() => {
+              pendingCardConfirm = null;
+              renderProfileCardsList();
+            }, 3500);
+          }
+        };
+        actRow.appendChild(clearBtn);
+      }
+
+      if (!c.builtin_locked && !c.incognito && c.id !== 'personal' && c.id !== 'private') {
+        const isConfirmDel = pendingCardConfirm && pendingCardConfirm.id === c.id && pendingCardConfirm.action === 'delete';
+        const delBtn = document.createElement('button');
+        delBtn.className = 'c-act-btn' + (isConfirmDel ? ' confirm-del' : '');
+        delBtn.title = isEn ? 'Delete profile' : 'Xóa Hồ sơ này';
+        if (isConfirmDel) {
+          delBtn.textContent = isEn ? 'Delete?' : 'Xóa?';
+        } else {
+          delBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>';
+        }
+        delBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          if (isConfirmDel) {
+            pendingCardConfirm = null;
+            sendCmd({ type: 'delete_container', id: c.id });
+          } else {
+            pendingCardConfirm = { id: c.id, action: 'delete' };
+            renderProfileCardsList();
+            clearTimeout(window.__confirmProfileTimer);
+            window.__confirmProfileTimer = setTimeout(() => {
+              pendingCardConfirm = null;
+              renderProfileCardsList();
+            }, 3500);
+          }
+        };
+        actRow.appendChild(delBtn);
+      }
+
+      topRow.appendChild(actRow);
+      card.appendChild(topRow);
+
+      const descDiv = document.createElement('div');
+      descDiv.className = 'c-card-desc';
+      if (canReorder) descDiv.style.paddingLeft = '47px';
+      descDiv.textContent = desc;
+      card.appendChild(descDiv);
+
+      if (c.proxy_badge) {
+        const proxyPill = document.createElement('div');
+        proxyPill.className = 'c-proxy-pill';
+        if (canReorder) proxyPill.style.marginLeft = '47px';
+        proxyPill.textContent = `● ${c.proxy_badge}`;
+        proxyPill.title = `Dedicated Proxy: ${c.proxy_badge}`;
+        card.appendChild(proxyPill);
+      }
+
+      cGrid.appendChild(card);
+    });
+  }
 
   renderSpeedCards();
 </script>

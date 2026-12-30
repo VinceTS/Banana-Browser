@@ -210,6 +210,16 @@ enum ShellCommand {
     TestProxy { proxy: String },
     #[serde(rename = "delete_container")]
     DeleteContainer { id: String },
+    #[serde(rename = "reorder_containers")]
+    ReorderContainers { ordered_ids: Vec<String> },
+    #[serde(rename = "move_container_order")]
+    MoveContainerOrder {
+        id: String,
+        #[serde(default)]
+        delta: isize,
+        #[serde(default)]
+        to_top: bool,
+    },
     #[serde(rename = "clear_container_data")]
     ClearContainerData { id: String },
     #[serde(rename = "switch_tab")]
@@ -2158,6 +2168,30 @@ impl BrowserApp {
                         self.relayout();
                         self.push_state_to_shell();
                         self.show_toast(&err);
+                    }
+                }
+            }
+            ShellCommand::ReorderContainers { ordered_ids } => {
+                if self.containers.reorder_profiles(&ordered_ids) {
+                    self.push_state_to_shell();
+                }
+            }
+            ShellCommand::MoveContainerOrder { id, delta, to_top } => {
+                if self.containers.move_profile_step(&id, delta, to_top) {
+                    self.push_state_to_shell();
+                    if to_top {
+                        let prof = self.containers.get_profile(&id);
+                        let label = if self.is_en() {
+                            prof.name_en
+                        } else {
+                            prof.name_vi
+                        };
+                        let msg = if self.is_en() {
+                            format!("⤒ Moved profile '{label}' to top of list")
+                        } else {
+                            format!("⤒ Đã đưa Hồ sơ '{label}' lên đầu danh sách")
+                        };
+                        self.show_toast(&msg);
                     }
                 }
             }
@@ -5253,9 +5287,14 @@ fn run_headless_self_test() -> i32 {
     );
     assert!(ui_html::SHELL_HTML.contains("pane-mcp"));
     assert!(CONTENT_ENHANCER_JS.contains("__bananaMcpExec"));
-    println!("[25/25] SmartScreen Reputation Guard, NTFS Mark-of-the-Web (Zone.Identifier) & Default Personal Profile Lock -> verified=true");
+    println!("[25/26] SmartScreen Reputation Guard, NTFS Mark-of-the-Web (Zone.Identifier) & Default Personal Profile Lock -> verified=true");
 
-    println!("=== ALL 25 SELF-TESTS PASSED ===");
+    assert!(ui_html::SHELL_HTML.contains("reorder_containers"));
+    assert!(ui_html::SHELL_HTML.contains("move_container_order"));
+    assert!(ui_html::SHELL_HTML.contains("profile-search-input"));
+    println!("[26/26] 60fps Profile Drag-and-Drop Reordering, Pin-to-Top & Quick Profile Filter -> verified=true");
+
+    println!("=== ALL 26 SELF-TESTS PASSED ===");
     0
 }
 

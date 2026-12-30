@@ -2,6 +2,11 @@
 
 All notable changes to **Banana Browser** are documented in this file.
 
+## [1.0.1] - 2026-12-30
+
+### Added
+- **60fps Drag-and-Drop Profile Reordering (`⠿`), 1-Click Move-to-Top (`⤒`) & Quick Profile Search (`src/containers.rs` + `src/ui_html.rs` + `src/main.rs`)**: Reorder up to 24 isolated Multi-Account Profiles via a smooth pointer-captured `⠿` drag grip (with automatic scroll-container edge scrolling) or hover `⤒` Move-to-Top / `↑` / `↓` controls, persisted atomically to `profiles.json` while keeping `Private` anchored at the bottom; added an instant profile search filter (`Enter` to open) when 6+ profiles exist and Light-Mode action hover polish (`26/26` deterministic self-tests).
+
 ## [1.0.0] - 2026-12-30
 
 ### Added

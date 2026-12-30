@@ -358,6 +358,78 @@ impl ContainerManager {
         Ok(updated)
     }
 
+    /// Reorders non-incognito profiles according to `ordered_ids` while guaranteeing zero data loss
+    /// (any omitted non-incognito profiles retain their relative order, and `Private` stays pinned last).
+    pub fn reorder_profiles(&mut self, ordered_ids: &[String]) -> bool {
+        let prev_ids: Vec<String> = self.profiles.iter().map(|p| p.id.clone()).collect();
+        let mut next_list: Vec<ContainerProfile> = Vec::with_capacity(self.profiles.len());
+        let mut placed = std::collections::HashSet::with_capacity(self.profiles.len());
+
+        for req_id in ordered_ids {
+            if placed.contains(req_id) {
+                continue;
+            }
+            if let Some(p) = self
+                .profiles
+                .iter()
+                .find(|p| !p.incognito && p.id == *req_id)
+            {
+                placed.insert(p.id.clone());
+                next_list.push(p.clone());
+            }
+        }
+
+        // Preserve any non-incognito profiles not present in `ordered_ids`
+        for p in &self.profiles {
+            if !p.incognito && !placed.contains(&p.id) {
+                placed.insert(p.id.clone());
+                next_list.push(p.clone());
+            }
+        }
+
+        // Always keep ephemeral Incognito (`private`) profile anchored at the very bottom
+        for p in &self.profiles {
+            if p.incognito {
+                next_list.push(p.clone());
+            }
+        }
+
+        let new_ids: Vec<String> = next_list.iter().map(|p| p.id.clone()).collect();
+        if new_ids == prev_ids {
+            return false;
+        }
+        self.profiles = next_list;
+        self.save();
+        true
+    }
+
+    /// Moves a non-incognito profile up/down by `delta` steps (or directly to `#1` top when `to_top == true`),
+    /// keeping `Private` anchored at the bottom and persisting to `profiles.json`.
+    pub fn move_profile_step(&mut self, id: &str, delta: isize, to_top: bool) -> bool {
+        let Some(idx) = self.profiles.iter().position(|p| p.id == id) else {
+            return false;
+        };
+        if self.profiles[idx].incognito {
+            return false;
+        }
+        let non_incog_len = self.profiles.iter().filter(|p| !p.incognito).count();
+        if non_incog_len <= 1 {
+            return false;
+        }
+        let target_idx = if to_top {
+            0
+        } else {
+            (idx as isize + delta).clamp(0, (non_incog_len - 1) as isize) as usize
+        };
+        if target_idx == idx {
+            return false;
+        }
+        let entry = self.profiles.remove(idx);
+        self.profiles.insert(target_idx, entry);
+        self.save();
+        true
+    }
+
     /// Releases the in-memory `WebContext` handle for `id` WITHOUT wiping its cookie storage directory,
     /// allowing Windows WebView2 to re-open the profile with updated `--proxy-server` environment flags.
     pub fn drop_live_context_keep_cookies(&mut self, id: &str) {
@@ -534,7 +606,22 @@ pub fn verify_profile_crud_in_temp(temp_root: &Path) {
     let uuid_shop1_after = mgr2.get_profile("shop1").macos_datastore_uuid();
     assert_ne!(uuid_shop1_before, uuid_shop1_after);
 
-    // 6. Delete custom profile & Shop 2
+    // 6. Verify Profile Reordering (`move_profile_step`, `to_top`, `reorder_profiles`, and Private bottom anchor)
+    assert!(mgr2.move_profile_step(&created.id, 0, true));
+    assert_eq!(mgr2.profiles[0].id, created.id);
+    assert_eq!(mgr2.profiles.last().unwrap().id, "private");
+    assert!(!mgr2.move_profile_step("private", -1, true));
+    assert!(mgr2.move_profile_step(&created.id, 1, false));
+    assert_eq!(mgr2.profiles[1].id, created.id);
+    assert!(mgr2.reorder_profiles(&["work".to_string(), created.id.clone(), "personal".to_string()]));
+    let mgr3 = ContainerManager::new(temp_root.to_path_buf());
+    assert_eq!(mgr3.profiles[0].id, "work");
+    assert_eq!(mgr3.profiles[1].id, created.id);
+    assert_eq!(mgr3.profiles[2].id, "personal");
+    assert_eq!(mgr3.profiles.last().unwrap().id, "private");
+    let mut mgr2 = mgr3;
+
+    // 7. Delete custom profile & Shop 2
     assert!(mgr2.delete_profile(&created.id).is_ok());
     assert!(mgr2.delete_profile("shop2").is_ok());
     assert_eq!(mgr2.profiles.len(), 4);
