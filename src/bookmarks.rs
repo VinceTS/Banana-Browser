@@ -55,6 +55,9 @@ pub enum PopupMenuAction {
     OpenAllUrls(Vec<String>),
     BookmarkCurrentHere(String),
     ManageAndSearch(String),
+    NewSubfolder(String),
+    RenameFolder(String),
+    DeleteFolder(String),
 }
 
 #[derive(Clone, Debug)]
@@ -71,12 +74,21 @@ pub enum PopupMenuEntry {
     },
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BookmarkFolderRecord {
+    #[serde(default = "default_bookmark_container")]
+    pub container_id: String,
+    pub folder: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 struct BookmarksDiskFile {
     #[serde(default)]
     next_id: u64,
     #[serde(default)]
     items: Vec<BookmarkEntry>,
+    #[serde(default)]
+    folders: Vec<BookmarkFolderRecord>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -107,6 +119,7 @@ pub struct BookmarkManager {
     data_dir: PathBuf,
     next_id: u64,
     pub items: Vec<BookmarkEntry>,
+    pub folders: Vec<BookmarkFolderRecord>,
 }
 
 fn unix_now_secs() -> u64 {
@@ -167,6 +180,7 @@ impl BookmarkManager {
                     data_dir: data_dir.to_path_buf(),
                     next_id: parsed.next_id.max(max_id + 1).max(1),
                     items: parsed.items,
+                    folders: parsed.folders,
                 };
             }
         }
@@ -174,6 +188,7 @@ impl BookmarkManager {
             data_dir: data_dir.to_path_buf(),
             next_id: 1,
             items: Vec::new(),
+            folders: Vec::new(),
         }
     }
 
@@ -182,6 +197,7 @@ impl BookmarkManager {
         let disk = BookmarksDiskFile {
             next_id: self.next_id,
             items: self.items.clone(),
+            folders: self.folders.clone(),
         };
         if let Ok(json) = serde_json::to_string_pretty(&disk) {
             let _ = fs::write(self.data_dir.join("bookmarks.json"), json);
@@ -205,6 +221,240 @@ impl BookmarkManager {
         self.items
             .iter()
             .any(|b| effective_bookmark_container_id(&b.container_id) == cid)
+            || self
+                .folders
+                .iter()
+                .any(|f| effective_bookmark_container_id(&f.container_id) == cid && !f.folder.trim().is_empty())
+    }
+
+    pub fn find_bookmark_in(&self, container_id: &str, url: &str) -> Option<BookmarkEntry> {
+        let cid = effective_bookmark_container_id(container_id);
+        let key = normalize_bookmark_key(url);
+        if key.is_empty() || key.starts_with("banana://") || key == "about:blank" {
+            return None;
+        }
+        self.items
+            .iter()
+            .find(|b| {
+                effective_bookmark_container_id(&b.container_id) == cid
+                    && normalize_bookmark_key(&b.url) == key
+            })
+            .cloned()
+    }
+
+    /// Lists all distinct folder paths (including empty created folders & parent prefixes) inside `container_id`.
+    pub fn list_folders_for(&self, container_id: &str) -> Vec<String> {
+        let cid = effective_bookmark_container_id(container_id);
+        let mut out: Vec<String> = Vec::new();
+        let mut push_hierarchy = |raw: &str| {
+            let clean = sanitize_folder_path(raw);
+            if clean.is_empty() {
+                return;
+            }
+            let mut acc = String::new();
+            for seg in clean.split('/') {
+                if !acc.is_empty() {
+                    acc.push('/');
+                }
+                acc.push_str(seg);
+                if !out.iter().any(|existing| existing.eq_ignore_ascii_case(&acc)) {
+                    out.push(acc.clone());
+                }
+            }
+        };
+
+        for f in &self.folders {
+            if effective_bookmark_container_id(&f.container_id) == cid {
+                push_hierarchy(&f.folder);
+            }
+        }
+        for b in &self.items {
+            if effective_bookmark_container_id(&b.container_id) == cid && !b.folder.trim().is_empty() {
+                push_hierarchy(&b.folder);
+            }
+        }
+        out
+    }
+
+    pub fn create_folder_in(
+        &mut self,
+        container_id: &str,
+        raw_folder: &str,
+    ) -> Result<String, String> {
+        let cid = effective_bookmark_container_id(container_id);
+        let clean = sanitize_folder_path(raw_folder);
+        if clean.is_empty() {
+            return Err("Folder name cannot be empty.".to_string());
+        }
+        if !self
+            .folders
+            .iter()
+            .any(|f| effective_bookmark_container_id(&f.container_id) == cid && f.folder.eq_ignore_ascii_case(&clean))
+        {
+            self.folders.push(BookmarkFolderRecord {
+                container_id: cid,
+                folder: clean.clone(),
+            });
+            self.save();
+        }
+        Ok(clean)
+    }
+
+    pub fn rename_folder_in(
+        &mut self,
+        container_id: &str,
+        old_raw: &str,
+        new_raw: &str,
+    ) -> Result<(String, usize), String> {
+        let cid = effective_bookmark_container_id(container_id);
+        let old_clean = sanitize_folder_path(old_raw);
+        let new_clean = sanitize_folder_path(new_raw);
+        if old_clean.is_empty() || new_clean.is_empty() {
+            return Err("Folder name cannot be empty.".to_string());
+        }
+        let old_low = old_clean.to_lowercase();
+        let old_prefix = format!("{old_low}/");
+
+        let mut moved_bookmarks = 0usize;
+        for b in &mut self.items {
+            if effective_bookmark_container_id(&b.container_id) != cid {
+                continue;
+            }
+            let cur = sanitize_folder_path(&b.folder);
+            let cur_low = cur.to_lowercase();
+            if cur_low == old_low {
+                b.folder = new_clean.clone();
+                moved_bookmarks += 1;
+            } else if cur_low.starts_with(&old_prefix) {
+                let suffix = &cur[old_clean.len() + 1..];
+                b.folder = format!("{new_clean}/{suffix}");
+                moved_bookmarks += 1;
+            }
+        }
+
+        let mut matched_explicit = false;
+        for f in &mut self.folders {
+            if effective_bookmark_container_id(&f.container_id) != cid {
+                continue;
+            }
+            let cur = sanitize_folder_path(&f.folder);
+            let cur_low = cur.to_lowercase();
+            if cur_low == old_low {
+                f.folder = new_clean.clone();
+                matched_explicit = true;
+            } else if cur_low.starts_with(&old_prefix) {
+                let suffix = &cur[old_clean.len() + 1..];
+                f.folder = format!("{new_clean}/{suffix}");
+                matched_explicit = true;
+            }
+        }
+
+        if moved_bookmarks == 0 && !matched_explicit {
+            self.folders.push(BookmarkFolderRecord {
+                container_id: cid.clone(),
+                folder: new_clean.clone(),
+            });
+        }
+
+        // Deduplicate explicit folder records case-insensitively per profile
+        let mut seen: HashSet<(String, String)> = HashSet::new();
+        self.folders.retain(|f| {
+            let k = (
+                effective_bookmark_container_id(&f.container_id),
+                f.folder.to_lowercase(),
+            );
+            seen.insert(k)
+        });
+        self.save();
+        Ok((new_clean, moved_bookmarks))
+    }
+
+    pub fn delete_folder_in(
+        &mut self,
+        container_id: &str,
+        target_raw: &str,
+        delete_bookmarks_inside: bool,
+    ) -> usize {
+        let cid = effective_bookmark_container_id(container_id);
+        let target_clean = sanitize_folder_path(target_raw);
+        if target_clean.is_empty() {
+            return 0;
+        }
+        let target_low = target_clean.to_lowercase();
+        let prefix = format!("{target_low}/");
+
+        self.folders.retain(|f| {
+            if effective_bookmark_container_id(&f.container_id) != cid {
+                return true;
+            }
+            let fl = sanitize_folder_path(&f.folder).to_lowercase();
+            fl != target_low && !fl.starts_with(&prefix)
+        });
+
+        let mut affected = 0usize;
+        if delete_bookmarks_inside {
+            let before = self.items.len();
+            self.items.retain(|b| {
+                if effective_bookmark_container_id(&b.container_id) != cid {
+                    return true;
+                }
+                let bl = sanitize_folder_path(&b.folder).to_lowercase();
+                bl != target_low && !bl.starts_with(&prefix)
+            });
+            affected = before.saturating_sub(self.items.len());
+        } else {
+            // Move bookmarks out of the deleted folder up to its parent folder (or root bar)
+            let parent_folder = match target_clean.rfind('/') {
+                Some(idx) => target_clean[..idx].to_string(),
+                None => String::new(),
+            };
+            for b in &mut self.items {
+                if effective_bookmark_container_id(&b.container_id) != cid {
+                    continue;
+                }
+                let bl = sanitize_folder_path(&b.folder).to_lowercase();
+                if bl == target_low || bl.starts_with(&prefix) {
+                    b.folder = parent_folder.clone();
+                    affected += 1;
+                }
+            }
+        }
+        self.save();
+        affected
+    }
+
+    pub fn update_bookmark(
+        &mut self,
+        id: u64,
+        title: &str,
+        url: &str,
+        folder: &str,
+    ) -> Result<BookmarkEntry, String> {
+        let clean_url = url.trim();
+        if !(clean_url.starts_with("http://")
+            || clean_url.starts_with("https://")
+            || clean_url.starts_with("file://"))
+        {
+            return Err("Invalid bookmark URL.".to_string());
+        }
+        let clean_folder = sanitize_folder_path(folder);
+        let Some(pos) = self.items.iter().position(|b| b.id == id) else {
+            return Err("Bookmark not found.".to_string());
+        };
+        let clean_title = title.trim();
+        self.items[pos].url = clean_url.to_string();
+        self.items[pos].title = if clean_title.is_empty() {
+            url::Url::parse(clean_url)
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string()))
+                .unwrap_or_else(|| clean_url.to_string())
+        } else {
+            clean_title.chars().take(90).collect()
+        };
+        self.items[pos].folder = clean_folder;
+        let updated = self.items[pos].clone();
+        self.save();
+        Ok(updated)
     }
 
     pub fn count_for(&self, container_id: &str) -> usize {
@@ -400,8 +650,11 @@ impl BookmarkManager {
         let before = self.items.len();
         self.items
             .retain(|b| effective_bookmark_container_id(&b.container_id) != cid);
+        let before_f = self.folders.len();
+        self.folders
+            .retain(|f| effective_bookmark_container_id(&f.container_id) != cid);
         let removed = before.saturating_sub(self.items.len());
-        if removed > 0 {
+        if removed > 0 || self.folders.len() != before_f {
             self.save();
         }
         removed
@@ -451,6 +704,35 @@ impl BookmarkManager {
                         count: 1,
                     });
                 }
+            }
+        }
+
+        // Also include explicit user-created empty top-level folders so `📁+ New Folder` appears immediately on the bar!
+        for f in self
+            .folders
+            .iter()
+            .filter(|f| effective_bookmark_container_id(&f.container_id) == cid)
+        {
+            if is_other_bookmarks_folder(&f.folder) {
+                continue;
+            }
+            let tf = f.folder.trim();
+            if tf.is_empty() {
+                continue;
+            }
+            let top_seg = tf.split('/').next().unwrap_or(tf).trim();
+            let top_lower = top_seg.to_lowercase();
+            if !seen_folders.iter().any(|(k, _)| k == &top_lower) {
+                let idx = nodes.len();
+                seen_folders.push((top_lower, idx));
+                nodes.push(TopBarNodeSnapshot {
+                    kind: "folder".to_string(),
+                    id: 0,
+                    label: top_seg.to_string(),
+                    url: String::new(),
+                    folder: top_seg.to_string(),
+                    count: 0,
+                });
             }
         }
 
@@ -1451,6 +1733,63 @@ impl BookmarkManager {
                 let all_folder_urls: Vec<String> = scoped.iter().map(|(_, b)| b.url.clone()).collect();
                 root_entries.extend(build_recursive_folder_entries(&scoped, 1, is_en, &mut actions));
 
+                // Include any explicit empty subfolders directly inside `target`
+                let prefix_low = format!("{target_lower}/");
+                for f in &self.folders {
+                    if effective_bookmark_container_id(&f.container_id) != cid {
+                        continue;
+                    }
+                    let cf = sanitize_folder_path(&f.folder);
+                    let cf_low = cf.to_lowercase();
+                    if cf_low.starts_with(&prefix_low) {
+                        let sub_tail = cf[target.len() + 1..].trim();
+                        let sub_head = sub_tail.split('/').next().unwrap_or("").trim();
+                        if !sub_head.is_empty() {
+                            let full_sub = format!("{target}/{sub_head}");
+                            let sub_lbl_check = format!("📁 {sub_head}");
+                            let already_shown = root_entries.iter().any(|e| {
+                                matches!(e, PopupMenuEntry::Submenu { label, .. } if label.to_lowercase().starts_with(&sub_lbl_check.to_lowercase()))
+                            });
+                            if !already_shown {
+                                let mut empty_sub_children = vec![
+                                    PopupMenuEntry::Action {
+                                        cmd_id: 0,
+                                        label: if is_en {
+                                            "(Empty folder)".to_string()
+                                        } else {
+                                            "(Thư mục trống)".to_string()
+                                        },
+                                        enabled: false,
+                                    },
+                                    PopupMenuEntry::Separator,
+                                ];
+                                empty_sub_children.push(push_menu_action(
+                                    &mut actions,
+                                    PopupMenuAction::BookmarkCurrentHere(full_sub.clone()),
+                                    if is_en {
+                                        "★ Bookmark Current Tab Here".to_string()
+                                    } else {
+                                        "★ Lưu Tab hiện tại vào thư mục này".to_string()
+                                    },
+                                ));
+                                empty_sub_children.push(push_menu_action(
+                                    &mut actions,
+                                    PopupMenuAction::DeleteFolder(full_sub),
+                                    if is_en {
+                                        "🗑 Delete Subfolder".to_string()
+                                    } else {
+                                        "🗑 Xóa thư mục con này".to_string()
+                                    },
+                                ));
+                                root_entries.push(PopupMenuEntry::Submenu {
+                                    label: format!("📁 {} (0)", truncate_menu_label(sub_head, 38)),
+                                    children: empty_sub_children,
+                                });
+                            }
+                        }
+                    }
+                }
+
                 if root_entries.is_empty() {
                     root_entries.push(PopupMenuEntry::Action {
                         cmd_id: 0,
@@ -1485,6 +1824,33 @@ impl BookmarkManager {
                         },
                     ));
                 }
+                root_entries.push(push_menu_action(
+                    &mut actions,
+                    PopupMenuAction::NewSubfolder(target.to_string()),
+                    if is_en {
+                        "📁+ New Subfolder...".to_string()
+                    } else {
+                        "📁+ Tạo thư mục con...".to_string()
+                    },
+                ));
+                root_entries.push(push_menu_action(
+                    &mut actions,
+                    PopupMenuAction::RenameFolder(target.to_string()),
+                    if is_en {
+                        format!("✎ Rename \"{}\"...", truncate_menu_label(target, 24))
+                    } else {
+                        format!("✎ Đổi tên \"{}\"...", truncate_menu_label(target, 24))
+                    },
+                ));
+                root_entries.push(push_menu_action(
+                    &mut actions,
+                    PopupMenuAction::DeleteFolder(target.to_string()),
+                    if is_en {
+                        format!("🗑 Delete Folder \"{}\"...", truncate_menu_label(target, 22))
+                    } else {
+                        format!("🗑 Xóa thư mục \"{}\"...", truncate_menu_label(target, 22))
+                    },
+                ));
                 root_entries.push(push_menu_action(
                     &mut actions,
                     PopupMenuAction::ManageAndSearch(target.to_string()),
@@ -2041,6 +2407,61 @@ pub fn run_bookmarks_and_brave_import_self_test() {
     assert_eq!(reloaded.count_for("personal"), 5);
     assert_eq!(reloaded.count_for("tiktok_shop_us"), 3);
     assert!(!reloaded.is_bookmarked_in("tiktok_shop_us", "https://news.ycombinator.com"));
+
+    // 5. Verify Empty Folder Creation, Nested Subfolders, Bookmark Move, Folder Rename & Delete
+    let mut fmgr = BookmarkManager::load(&banana_data);
+    let created = fmgr
+        .create_folder_in("personal", "Bán Hàng")
+        .expect("create folder");
+    assert_eq!(created, "Bán Hàng");
+    let (bar_with_empty, _) = fmgr.compute_bar_layout_for("personal");
+    assert!(bar_with_empty
+        .iter()
+        .any(|n| n.kind == "folder" && n.label == "Bán Hàng" && n.count == 0));
+
+    let _ = fmgr
+        .create_folder_in("personal", "Bán Hàng/Shopee")
+        .expect("create subfolder");
+    assert!(fmgr.add_deduped_in(
+        "personal",
+        "Shopee Seller",
+        "https://banhang.shopee.vn",
+        "Bán Hàng/Shopee"
+    ));
+    let saved_bm = fmgr
+        .find_bookmark_in("personal", "https://banhang.shopee.vn")
+        .expect("find newly added bookmark");
+    let updated_bm = fmgr
+        .update_bookmark(
+            saved_bm.id,
+            "Shopee Kênh Người Bán",
+            "https://banhang.shopee.vn",
+            "Bán Hàng/Shopee",
+        )
+        .expect("update bookmark");
+    assert_eq!(updated_bm.title, "Shopee Kênh Người Bán");
+
+    let (renamed_to, moved_cnt) = fmgr
+        .rename_folder_in("personal", "Bán Hàng", "Kinh Doanh")
+        .expect("rename folder tree");
+    assert_eq!(renamed_to, "Kinh Doanh");
+    assert_eq!(moved_cnt, 1);
+    assert_eq!(
+        fmgr.find_bookmark_in("personal", "https://banhang.shopee.vn")
+            .unwrap()
+            .folder,
+        "Kinh Doanh/Shopee"
+    );
+
+    // Delete folder without deleting bookmarks -> moves bookmark cleanly to root bar (`""`)
+    let rescued = fmgr.delete_folder_in("personal", "Kinh Doanh", false);
+    assert_eq!(rescued, 1);
+    assert_eq!(
+        fmgr.find_bookmark_in("personal", "https://banhang.shopee.vn")
+            .unwrap()
+            .folder,
+        ""
+    );
 
     let _ = fs::remove_dir_all(&tmp_root);
 }

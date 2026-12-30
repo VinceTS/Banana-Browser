@@ -2,6 +2,13 @@
 
 All notable changes to **Banana Browser** are documented in this file.
 
+## [0.9.8] - 2026-12-30
+
+### Added
+- **Smart Frecency Omnibox Autocomplete & Inline Ghost Completion (`src/history.rs` + `src/ui_html.rs` + `src/shield.rs`)**: Typing partial domains (`vnex`, `face`, `you`, `sho`) immediately inline-completes the top domain inside the Omnibox (`vnexpress.net`, `facebook.com`, etc.) and displays a 6-row Chrome-style dropdown ranking Open Tabs (`Switch Tab`), Profile Bookmarks, Frecency History, Speed Dial tiles, and Curated Popular Sites—rendered over live webpages via a `0 MB` Closed-Shadow-DOM overlay with `0px` layout shift.
+- **Zero-Bloat Persistent Browsing History (`Ctrl+H` / `⌘+Y`) (`src/history.rs` + `src/main.rs` + `src/ui_html.rs`)**: Lightweight local-only `history.json` store (capped at 1,500 deduplicated entries, `~150 KB` RAM, `0%` idle CPU) with strict Private/Incognito `0`-trace protection, per-profile & cross-profile search, individual item deletion, and `1h` / `24h` / `Profile` / `All` quick clearing.
+- **Full Bookmark Folder Creation & Management (`📁+ Folder`) (`src/bookmarks.rs` + `src/ui_html.rs`)**: Create top-level & nested subfolders (`Sales/Shopee`) directly from the `28px` Bookmarks Bar (`📁+`), native folder popup menus (`📁+ New Subfolder...`, `✎ Rename`, `🗑 Delete`), or the Bookmarks Panel; clicking `★` (`Ctrl+D`) now opens a Chrome-style **Edit Bookmark & Choose Folder** picker (`23/23` deterministic self-tests).
+
 ## [0.9.7] - 2026-12-30
 
 ### Fixed

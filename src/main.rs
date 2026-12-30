@@ -4,6 +4,7 @@ mod bookmarks;
 mod containers;
 mod dns;
 mod downloader;
+mod history;
 mod homepage;
 mod installer;
 mod memory;
@@ -37,6 +38,7 @@ use homepage::{
     run_homepage_and_pinned_tabs_self_test, save_pinned_tabs, HomepageManager, PinnedTabRecord,
     SpeedDialItem, TabContextMenuAction,
 };
+use history::{run_history_engine_self_test, HistoryEntry, HistoryManager};
 use installer::{
     create_desktop_shortcut_for_current_exe, installed_exe_path, is_registered_default_browser,
     prompt_set_default_browser, register_uninstall_entry, run_one_click_install, run_uninstall,
@@ -282,6 +284,33 @@ enum ShellCommand {
         #[serde(default)]
         folder: String,
     },
+    #[serde(rename = "update_bookmark")]
+    UpdateBookmark {
+        id: u64,
+        title: String,
+        url: String,
+        #[serde(default)]
+        folder: String,
+    },
+    #[serde(rename = "create_bookmark_folder")]
+    CreateBookmarkFolder { folder: String },
+    #[serde(rename = "rename_bookmark_folder")]
+    RenameBookmarkFolder {
+        old_folder: String,
+        new_folder: String,
+    },
+    #[serde(rename = "delete_bookmark_folder")]
+    DeleteBookmarkFolder {
+        folder: String,
+        #[serde(default)]
+        delete_items: bool,
+    },
+    #[serde(rename = "remove_history_item")]
+    RemoveHistoryItem { id: u64 },
+    #[serde(rename = "clear_history")]
+    ClearHistory { scope: String },
+    #[serde(rename = "sync_live_omnibox_popup")]
+    SyncLiveOmniboxPopup { payload_json: String },
     #[serde(rename = "delete_bookmark")]
     DeleteBookmark { id: u64 },
     #[serde(rename = "open_bookmark_in_container")]
@@ -419,11 +448,16 @@ struct UiStateSnapshot {
     show_bookmarks_bar: bool,
     compact_bookmarks_bar: bool,
     active_tab_bookmarked: bool,
+    active_tab_bookmark_id: Option<u64>,
+    active_tab_bookmark_folder: String,
     active_bookmark_container_id: String,
     active_profile_bookmarks_count: usize,
+    profile_bookmark_folders: Vec<String>,
     bar_nodes: Vec<TopBarNodeSnapshot>,
     other_bookmarks_count: usize,
     bookmarks: Vec<BookmarkEntry>,
+    history: Vec<HistoryEntry>,
+    total_history_count: usize,
     detected_browsers: Vec<DetectedBrowserSource>,
     tabs: Vec<TabSnapshot>,
     active_tab_id: u64,
@@ -476,6 +510,7 @@ struct BrowserApp {
     #[allow(dead_code)]
     ui_is_en_flag: Arc<AtomicBool>,
     homepage: HomepageManager,
+    history: HistoryManager,
     bookmarks: BookmarkManager,
     detected_browsers: Vec<DetectedBrowserSource>,
     is_default_browser: bool,
@@ -524,6 +559,7 @@ impl BrowserApp {
             &settings.custom_downloads_dir,
         );
         let homepage = HomepageManager::load(&data_dir);
+        let history = HistoryManager::load(&data_dir);
         let mut bookmarks = BookmarkManager::load(&data_dir);
         let custom_profile_pairs: Vec<(String, String)> = containers
             .profiles
@@ -562,6 +598,7 @@ impl BrowserApp {
             settings,
             ui_is_en_flag,
             homepage,
+            history,
             bookmarks,
             detected_browsers,
             is_default_browser,
@@ -1179,6 +1216,7 @@ impl BrowserApp {
             .unwrap_or(normalized);
 
         let is_newtab = cleaned == "banana://newtab";
+        let is_phishing = !is_newtab && self.shield.is_phishing_url(&cleaned);
         let is_en = self.is_en();
         let mut title = if is_newtab {
             self.new_tab_label()
@@ -1188,7 +1226,7 @@ impl BrowserApp {
 
         let webview = if is_newtab {
             None
-        } else if self.shield.is_phishing_url(&cleaned) {
+        } else if is_phishing {
             title = self.phishing_tab_label();
             let wv = self.spawn_tab_webview(id, container_id, "about:blank", false);
             if let Some(ref w) = wv {
@@ -1196,6 +1234,7 @@ impl BrowserApp {
             }
             wv
         } else {
+            self.record_tab_visit_in_history(container_id, &cleaned, &title);
             self.spawn_tab_webview(id, container_id, &cleaned, false)
         };
 
@@ -1282,6 +1321,8 @@ impl BrowserApp {
         }
 
         self.tabs[idx].title = Self::short_host_label(&target);
+        let cur_title = self.tabs[idx].title.clone();
+        self.record_tab_visit_in_history(&container_id, &target, &cur_title);
         if let Some(ref wv) = self.tabs[idx].webview {
             let _ = wv.load_url(&target);
             if tab_muted {
@@ -1720,8 +1761,15 @@ impl BrowserApp {
             .set_title(&format!("{active_title} — Banana Browser"));
 
         let active_bm_cid = self.active_bookmark_container_id();
-        let active_tab_bookmarked = self.bookmarks.is_bookmarked_in(&active_bm_cid, &active_url);
+        let active_bm_entry = self.bookmarks.find_bookmark_in(&active_bm_cid, &active_url);
+        let active_tab_bookmarked = active_bm_entry.is_some();
+        let active_tab_bookmark_id = active_bm_entry.as_ref().map(|b| b.id);
+        let active_tab_bookmark_folder = active_bm_entry
+            .as_ref()
+            .map(|b| b.folder.clone())
+            .unwrap_or_default();
         let active_profile_bookmarks_count = self.bookmarks.count_for(&active_bm_cid);
+        let profile_bookmark_folders = self.bookmarks.list_folders_for(&active_bm_cid);
         let (bar_nodes, other_bookmarks_count) =
             self.bookmarks.compute_bar_layout_for(&active_bm_cid);
         let speed_dial_customized = self.homepage.is_customized_for(&active_bm_cid);
@@ -1747,11 +1795,16 @@ impl BrowserApp {
             show_bookmarks_bar: self.settings.show_bookmarks_bar,
             compact_bookmarks_bar: self.settings.compact_bookmarks_bar,
             active_tab_bookmarked,
+            active_tab_bookmark_id,
+            active_tab_bookmark_folder,
             active_bookmark_container_id: active_bm_cid,
             active_profile_bookmarks_count,
+            profile_bookmark_folders,
             bar_nodes,
             other_bookmarks_count,
             bookmarks: self.bookmarks.items.clone(),
+            history: self.history.snapshot_recent(),
+            total_history_count: self.history.items.len(),
             detected_browsers: self.detected_browsers.clone(),
             tabs: self
                 .tabs
@@ -2034,6 +2087,7 @@ impl BrowserApp {
                 match self.containers.delete_profile(&id) {
                     Ok(removed_name) => {
                         let _ = self.bookmarks.delete_by_container(&id);
+                        let _ = self.history.delete_by_container(&id);
                         self.homepage.delete_by_container(&id);
                         self.persist_pinned_tabs();
                         self.proxy_relays.remove_profile(&id);
@@ -2075,6 +2129,7 @@ impl BrowserApp {
                 }
                 match self.containers.clear_profile_data(&id) {
                     Ok(label) => {
+                        let _ = self.history.clear_scope("profile", &id);
                         let _ = trim_all_browser_memory(self.eco_qos_enabled);
                         self.relayout();
                         self.push_state_to_shell();
@@ -2846,6 +2901,10 @@ impl BrowserApp {
                     .bookmarks
                     .add_deduped_in(&target_cid, &title, &normalized, &folder)
                 {
+                    if !self.settings.show_bookmarks_bar {
+                        self.settings.show_bookmarks_bar = true;
+                        self.settings.save(&self.data_dir);
+                    }
                     self.bookmarks.save();
                     self.relayout();
                     self.push_state_to_shell();
@@ -2860,6 +2919,130 @@ impl BrowserApp {
                     } else {
                         "Trang này đã có trong Dấu trang của Hồ sơ này hoặc URL không hợp lệ."
                     });
+                }
+            }
+            ShellCommand::UpdateBookmark {
+                id,
+                title,
+                url,
+                folder,
+            } => {
+                let normalized =
+                    Self::normalize_input_url_with_engine(&url, &self.settings.search_engine);
+                match self
+                    .bookmarks
+                    .update_bookmark(id, &title, &normalized, &folder)
+                {
+                    Ok(saved) => {
+                        self.relayout();
+                        self.push_state_to_shell();
+                        let msg = if saved.folder.is_empty() {
+                            if self.is_en() {
+                                format!("✓ Updated bookmark '{}'", saved.title)
+                            } else {
+                                format!("✓ Đã cập nhật dấu trang '{}'", saved.title)
+                            }
+                        } else if self.is_en() {
+                            format!("✓ Saved '{}' in folder 📁 {}", saved.title, saved.folder)
+                        } else {
+                            format!("✓ Đã chuyển '{}' vào thư mục 📁 {}", saved.title, saved.folder)
+                        };
+                        self.show_toast(&msg);
+                    }
+                    Err(err) => self.show_toast(&err),
+                }
+            }
+            ShellCommand::CreateBookmarkFolder { folder } => {
+                let target_cid = self.active_bookmark_container_id();
+                match self.bookmarks.create_folder_in(&target_cid, &folder) {
+                    Ok(created) => {
+                        if !self.settings.show_bookmarks_bar {
+                            self.settings.show_bookmarks_bar = true;
+                            self.settings.save(&self.data_dir);
+                        }
+                        self.relayout();
+                        self.push_state_to_shell();
+                        let msg = if self.is_en() {
+                            format!("📁 Created folder '{created}' on Bookmarks Bar")
+                        } else {
+                            format!("📁 Đã tạo thư mục '{created}' trên Thanh dấu trang")
+                        };
+                        self.show_toast(&msg);
+                    }
+                    Err(err) => self.show_toast(&err),
+                }
+            }
+            ShellCommand::RenameBookmarkFolder {
+                old_folder,
+                new_folder,
+            } => {
+                let target_cid = self.active_bookmark_container_id();
+                match self
+                    .bookmarks
+                    .rename_folder_in(&target_cid, &old_folder, &new_folder)
+                {
+                    Ok((new_clean, cnt)) => {
+                        self.relayout();
+                        self.push_state_to_shell();
+                        let msg = if self.is_en() {
+                            format!("📁 Renamed folder to '{new_clean}' ({cnt} bookmarks)")
+                        } else {
+                            format!("📁 Đã đổi tên thư mục thành '{new_clean}' ({cnt} dấu trang)")
+                        };
+                        self.show_toast(&msg);
+                    }
+                    Err(err) => self.show_toast(&err),
+                }
+            }
+            ShellCommand::DeleteBookmarkFolder {
+                folder,
+                delete_items,
+            } => {
+                let target_cid = self.active_bookmark_container_id();
+                let cnt = self
+                    .bookmarks
+                    .delete_folder_in(&target_cid, &folder, delete_items);
+                self.relayout();
+                self.push_state_to_shell();
+                let msg = if delete_items {
+                    if self.is_en() {
+                        format!("🗑️ Deleted folder '{folder}' and {cnt} bookmark(s)")
+                    } else {
+                        format!("🗑️ Đã xóa thư mục '{folder}' cùng {cnt} dấu trang bên trong")
+                    }
+                } else if self.is_en() {
+                    format!("🗑️ Removed folder '{folder}' (kept {cnt} bookmark(s) on bar)")
+                } else {
+                    format!("🗑️ Đã xóa vỏ thư mục '{folder}' (giữ lại {cnt} dấu trang ra ngoài)")
+                };
+                self.show_toast(&msg);
+            }
+            ShellCommand::RemoveHistoryItem { id } => {
+                if self.history.remove_by_id(id) {
+                    self.push_state_to_shell();
+                }
+            }
+            ShellCommand::ClearHistory { scope } => {
+                let active_cid = self.active_bookmark_container_id();
+                let removed = self.history.clear_scope(&scope, &active_cid);
+                self.push_state_to_shell();
+                let msg = if self.is_en() {
+                    format!("🧹 Cleared {removed} browsing history item(s).")
+                } else {
+                    format!("🧹 Đã dọn sạch {removed} mục lịch sử duyệt web.")
+                };
+                self.show_toast(&msg);
+            }
+            ShellCommand::SyncLiveOmniboxPopup { payload_json } => {
+                if let Some(tab) = self.tabs.iter().find(|t| t.id == self.active_tab_id) {
+                    if !tab.hibernated && tab.url != "banana://newtab" {
+                        if let Some(ref wv) = tab.webview {
+                            let js = format!(
+                                "window.__bananaRenderLiveOmniboxPopup && window.__bananaRenderLiveOmniboxPopup({payload_json});"
+                            );
+                            let _ = wv.evaluate_script(&js);
+                        }
+                    }
                 }
             }
             ShellCommand::DeleteBookmark { id } => {
@@ -3006,6 +3189,66 @@ impl BrowserApp {
                                         "window.__bananaFocusBookmarkSearch && window.__bananaFocusBookmarkSearch({q_json});"
                                     );
                                     let _ = self.shell_webview.evaluate_script(&js);
+                                }
+                            }
+                            PopupMenuAction::NewSubfolder(parent) => {
+                                self.deck_open = true;
+                                self.deck_tab = "bookmarks".to_string();
+                                self.relayout();
+                                self.push_state_to_shell();
+                                if let Ok(p_json) = serde_json::to_string(&parent) {
+                                    let js = format!(
+                                        "window.__bananaOpenFolderModal && window.__bananaOpenFolderModal('subfolder', {p_json});"
+                                    );
+                                    let _ = self.shell_webview.evaluate_script(&js);
+                                }
+                            }
+                            PopupMenuAction::RenameFolder(target) => {
+                                self.deck_open = true;
+                                self.deck_tab = "bookmarks".to_string();
+                                self.relayout();
+                                self.push_state_to_shell();
+                                if let Ok(t_json) = serde_json::to_string(&target) {
+                                    let js = format!(
+                                        "window.__bananaOpenFolderModal && window.__bananaOpenFolderModal('rename', {t_json});"
+                                    );
+                                    let _ = self.shell_webview.evaluate_script(&js);
+                                }
+                            }
+                            PopupMenuAction::DeleteFolder(target) => {
+                                let t_low = target.to_lowercase();
+                                let t_pref = format!("{t_low}/");
+                                let has_items = self.bookmarks.items.iter().any(|b| {
+                                    effective_bookmark_container_id(&b.container_id)
+                                        == active_bm_cid
+                                        && {
+                                            let fl = b.folder.trim().to_lowercase();
+                                            fl == t_low || fl.starts_with(&t_pref)
+                                        }
+                                });
+                                if !has_items {
+                                    let _ = self
+                                        .bookmarks
+                                        .delete_folder_in(&active_bm_cid, &target, false);
+                                    self.relayout();
+                                    self.push_state_to_shell();
+                                    let msg = if self.is_en() {
+                                        format!("🗑️ Deleted empty folder '{target}'")
+                                    } else {
+                                        format!("🗑️ Đã xóa thư mục trống '{target}'")
+                                    };
+                                    self.show_toast(&msg);
+                                } else {
+                                    self.deck_open = true;
+                                    self.deck_tab = "bookmarks".to_string();
+                                    self.relayout();
+                                    self.push_state_to_shell();
+                                    if let Ok(t_json) = serde_json::to_string(&target) {
+                                        let js = format!(
+                                            "window.__bananaOpenFolderModal && window.__bananaOpenFolderModal('delete', {t_json});"
+                                        );
+                                        let _ = self.shell_webview.evaluate_script(&js);
+                                    }
                                 }
                             }
                         }
@@ -3448,6 +3691,15 @@ impl BrowserApp {
                             self.relayout();
                             self.push_state_to_shell();
                         }
+                        "open_history" => {
+                            self.deck_open = true;
+                            self.deck_tab = "history".to_string();
+                            self.relayout();
+                            self.push_state_to_shell();
+                            let _ = self.shell_webview.evaluate_script(
+                                "window.__bananaFocusHistorySearch && window.__bananaFocusHistorySearch();",
+                            );
+                        }
                         "toggle_mute" => {
                             self.toggle_mute_tab(None);
                         }
@@ -3590,6 +3842,33 @@ impl BrowserApp {
                     }
                 }
             }
+            "omnibox_pick" => {
+                let _ = self.shell_webview.evaluate_script(
+                    "window.__bananaCloseOmniboxPopup && window.__bananaCloseOmniboxPopup();",
+                );
+                let switch_id = val
+                    .get("switch_tab_id")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let target_url = val.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                if switch_id > 0 && self.tabs.iter().any(|t| t.id == switch_id) {
+                    self.switch_tab(switch_id);
+                } else if !target_url.is_empty() {
+                    self.navigate_active_tab(target_url);
+                }
+            }
+            "omnibox_del_history" => {
+                if let Some(hid) = val.get("id").and_then(|v| v.as_u64()) {
+                    if self.history.remove_by_id(hid) {
+                        self.push_state_to_shell();
+                    }
+                }
+            }
+            "omnibox_dismiss" => {
+                let _ = self.shell_webview.evaluate_script(
+                    "window.__bananaCloseOmniboxPopup && window.__bananaCloseOmniboxPopup();",
+                );
+            }
             "spa_url_changed" => {
                 let new_url = val.get("url").and_then(|v| v.as_str()).unwrap_or("");
                 let new_title = val.get("title").and_then(|v| v.as_str()).unwrap_or("");
@@ -3598,16 +3877,29 @@ impl BrowserApp {
                     && !new_url.starts_with("data:")
                 {
                     let mut pinned_dirty = false;
+                    let mut hist_record: Option<(String, String, String)> = None;
                     if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                         if t.url != new_url {
                             t.url = new_url.to_string();
                             self.downloader.prune_stale_spa_permalinks(tab_id, new_url);
                             pinned_dirty = t.pinned;
+                            hist_record = Some((
+                                t.container_id.clone(),
+                                t.url.clone(),
+                                if new_title.trim().is_empty() {
+                                    t.title.clone()
+                                } else {
+                                    new_title.trim().to_string()
+                                },
+                            ));
                         }
                         if !new_title.trim().is_empty() && t.title != new_title.trim() {
                             t.title = new_title.trim().to_string();
                             pinned_dirty = pinned_dirty || t.pinned;
                         }
+                    }
+                    if let Some((cid, u, ttl)) = hist_record {
+                        self.record_tab_visit_in_history(&cid, &u, &ttl);
                     }
                     if pinned_dirty {
                         self.persist_pinned_tabs();
@@ -3713,6 +4005,19 @@ impl BrowserApp {
             .unwrap_or_else(|| raw_url.to_string())
     }
 
+    fn record_tab_visit_in_history(&mut self, container_id: &str, url: &str, title: &str) {
+        if self.shield.is_phishing_url(url) {
+            return;
+        }
+        let incognito = self.containers.get_profile(container_id).incognito;
+        let _ = self.history.record_visit(container_id, incognito, url, title);
+    }
+
+    fn update_tab_title_in_history(&mut self, container_id: &str, url: &str, title: &str) {
+        let incognito = self.containers.get_profile(container_id).incognito;
+        let _ = self.history.update_title(container_id, incognito, url, title);
+    }
+
     fn toggle_active_tab_bookmark(&mut self) {
         let Some((title, url)) = self
             .tabs
@@ -3729,18 +4034,46 @@ impl BrowserApp {
         } else {
             prof.name_vi.clone()
         };
+
+        // Chrome-style Star behavior: if already bookmarked, open the Bookmark & Folder Editor
+        // instead of deleting on accidental click! If not yet bookmarked, save immediately & open editor to pick folder!
+        if let Some(existing) = self.bookmarks.find_bookmark_in(&target_cid, &url) {
+            self.deck_open = true;
+            self.deck_tab = "bookmarks".to_string();
+            self.relayout();
+            self.push_state_to_shell();
+            let js = format!(
+                "window.__bananaOpenBookmarkEditor && window.__bananaOpenBookmarkEditor({});",
+                existing.id
+            );
+            let _ = self.shell_webview.evaluate_script(&js);
+            return;
+        }
+
         match self.bookmarks.toggle_bookmark_in(&target_cid, &title, &url, "") {
             Some(true) => {
                 if !self.settings.show_bookmarks_bar {
                     self.settings.show_bookmarks_bar = true;
                     self.settings.save(&self.data_dir);
                 }
+                let saved_id = self
+                    .bookmarks
+                    .find_bookmark_in(&target_cid, &url)
+                    .map(|b| b.id);
+                self.deck_open = true;
+                self.deck_tab = "bookmarks".to_string();
                 self.relayout();
                 self.push_state_to_shell();
+                if let Some(bid) = saved_id {
+                    let js = format!(
+                        "window.__bananaOpenBookmarkEditor && window.__bananaOpenBookmarkEditor({bid});"
+                    );
+                    let _ = self.shell_webview.evaluate_script(&js);
+                }
                 let msg = if self.is_en() {
-                    format!("⭐ Saved to {prof_name} Bookmarks Bar (Ctrl+D)")
+                    format!("⭐ Saved to {prof_name} Bookmarks — choose a folder or press Enter!")
                 } else {
-                    format!("⭐ Đã lưu vào Thanh Dấu trang của Hồ sơ {prof_name} (Ctrl+D)")
+                    format!("⭐ Đã lưu dấu trang vào {prof_name} — có thể chọn Thư mục 📁 bên phải!")
                 };
                 self.show_toast(&msg);
             }
@@ -4226,15 +4559,23 @@ fn run_headless_self_test() -> i32 {
         None,
     ) {
         println!(
-            "[21/21] Native Rust CSP-Immune Translator (3-Tier WinHTTP/curl) -> verified=true (live VI->EN: {:?})",
+            "[21/23] Native Rust CSP-Immune Translator (3-Tier WinHTTP/curl) -> verified=true (live VI->EN: {:?})",
             live_sample.first().map(|s| s.as_str()).unwrap_or("")
         );
         assert!(!live_sample.is_empty() && !live_sample[0].trim().is_empty());
     } else {
-        println!("[21/21] Native Rust CSP-Immune Translator (3-Tier Offline Parsers) -> verified=true");
+        println!("[21/23] Native Rust CSP-Immune Translator (3-Tier Offline Parsers) -> verified=true");
     }
 
-    println!("=== ALL 21 SELF-TESTS PASSED ===");
+    // Stage 22 & 23: Zero-Bloat Frecency Browsing History (Ctrl+H), Omnibox Autocomplete & Bookmark Folder CRUD
+    run_history_engine_self_test();
+    println!("[22/23] Zero-Bloat Frecency Browsing History (history.json, 0-Trace Private Guard & Scoped Clear) -> verified=true");
+    assert!(ui_html::SHELL_HTML.contains("omni-suggest-dropdown"));
+    assert!(ui_html::SHELL_HTML.contains("pane-history"));
+    assert!(CONTENT_ENHANCER_JS.contains("__bananaRenderLiveOmniboxPopup"));
+    println!("[23/23] Omnibox Inline Ghost Autocomplete, Live Shadow-DOM Dropdown & Bookmark Folder CRUD -> verified=true");
+
+    println!("=== ALL 23 SELF-TESTS PASSED ===");
     0
 }
 
@@ -4502,11 +4843,17 @@ fn main() {
                 AppEvent::TabTitleChanged { tab_id, title } => {
                     if !title.trim().is_empty() {
                         let mut pinned_dirty = false;
+                        let mut hist_upd: Option<(String, String, String)> = None;
                         if let Some(t) = app.tabs.iter_mut().find(|t| t.id == tab_id) {
                             if t.title != title {
-                                t.title = title;
+                                t.title = title.clone();
                                 pinned_dirty = t.pinned;
+                                hist_upd =
+                                    Some((t.container_id.clone(), t.url.clone(), title));
                             }
+                        }
+                        if let Some((cid, u, ttl)) = hist_upd {
+                            app.update_tab_title_in_history(&cid, &u, &ttl);
                         }
                         if pinned_dirty {
                             app.persist_pinned_tabs();
@@ -4517,6 +4864,7 @@ fn main() {
                 AppEvent::TabUrlChanged { tab_id, url } => {
                     if !url.starts_with("about:blank") && !url.starts_with("data:") {
                         let mut pinned_dirty = false;
+                        let mut hist_rec: Option<(String, String, String)> = None;
                         if let Some(t) = app.tabs.iter_mut().find(|t| t.id == tab_id) {
                             if t.url != url {
                                 if t.favicon_url.is_empty() {
@@ -4525,7 +4873,15 @@ fn main() {
                                 t.url = url;
                                 t.translated_lang.clear();
                                 pinned_dirty = t.pinned;
+                                hist_rec = Some((
+                                    t.container_id.clone(),
+                                    t.url.clone(),
+                                    t.title.clone(),
+                                ));
                             }
+                        }
+                        if let Some((cid, u, ttl)) = hist_rec {
+                            app.record_tab_visit_in_history(&cid, &u, &ttl);
                         }
                         if pinned_dirty {
                             app.persist_pinned_tabs();

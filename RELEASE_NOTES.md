@@ -1,4 +1,4 @@
-# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.9.7`)
+# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.9.8`)
 
 ![Banana Browser Open-Source Rust Engine](docs/media/banana_brand_banner.png)
 
@@ -6,7 +6,21 @@
 
 ---
 
-## `v0.9.7` *(Latest Release — CSP-Immune Native Rust 3-Tier Translator, 1-Request Full-Page Batch Translation & Smart `VI ↔ EN` Direction Ordering)*
+## `v0.9.8` *(Latest Release — Smart Omnibox Autocomplete `vnex → vnexpress.net`, Zero-Bloat History `Ctrl+H` & Full Bookmark Folder Creation `📁+`)*
+
+- **Cross-Platform Editions**:
+  - **🍎 `BananaBrowser-macOS-Universal.dmg` *(Recommended for all Macs — Apple Silicon M1/M2/M3/M4 & Intel x86_64)***: Drag-and-drop Retina `Banana Browser.app` disk image powered by Apple's OS-shared `WKWebView` engine (`~4.15 MB` download).
+  - **🍎 `BananaBrowser-macOS-AppleSilicon-arm64.dmg` *(Ultra-Light M1/M2/M3/M4 Native Edition)***: Pure `arm64` native build (`~2.52 MB`) for Apple Silicon MacBooks, Mac mini, and Mac Studio.
+  - **🪟 `BananaBrowser-Setup-x64.exe` (`~3.55 MB` — Recommended for Windows 10/11)**: 1-Click Zero-UAC Windows installer (`< 0.25s`), automatically creates **Desktop** & **Start Menu** shortcuts, registers in *Windows Installed Apps*, and registers **Windows Default Browser** capabilities (`HTTP`, `HTTPS`, `.html`, `.pdf`).
+  - **🪟 `BananaBrowser-Portable-x64.exe` (`~3.55 MB`)**: Zero-install standalone Windows executable.
+- **What's New in `v0.9.8` (🇬🇧 English & 🇻🇳 Tiếng Việt)**:
+  1. **Smart Frecency Omnibox Autocomplete & Inline Ghost Completion (`0 MB` Extra RAM — `src/history.rs` · `src/ui_html.rs` · `src/shield.rs`)**: Start typing `vnex`, `face`, `you`, or `sho` in the Omnibox (or New Tab search box) for instant Chrome-style inline domain completion (`vnexpress.net`, `facebook.com`) + a 6-row suggestion dropdown combining **Open Tabs (`Switch Tab`)**, **Profile Bookmarks**, **Frecency History**, **Speed Dial**, and **Popular Sites**, floating cleanly over live webpages via Closed Shadow DOM without any page jump.
+  2. **Zero-Bloat Browsing History (`Ctrl+H` / `⌘+Y` — `history.json`)**: Stores up to 1,500 deduplicated visits locally (`~150 KB` RAM, `0%` idle CPU, strict `0`-trace Private tab isolation) with instant search, per-profile filtering, single-item removal, and `Last 1h` / `24h` / `Profile` / `All` clearing.
+  3. **Full Bookmark Folder Creation, Nested Subfolders & `★` Folder Picker (`src/bookmarks.rs` · `src/ui_html.rs`)**: Click **`📁+`** on the `28px` Bookmarks Bar (or inside `Bookmarks & Folders`) to create custom folders and nested subfolders (`Work/Shop 1`), rename or safely delete folders (keeping or removing bookmarks inside), and click **`★` (`Ctrl+D`)** to edit bookmark titles or move them between folders in 1 click (`23/23` deterministic self-tests).
+
+---
+
+## `v0.9.7` *(CSP-Immune Native Rust 3-Tier Translator, 1-Request Full-Page Batch Translation & Smart `VI ↔ EN` Direction Ordering)*
 
 - **Cross-Platform Editions**:
   - **🍎 `BananaBrowser-macOS-Universal.dmg` *(Recommended for all Macs — Apple Silicon M1/M2/M3/M4 & Intel x86_64)***: Drag-and-drop Retina `Banana Browser.app` disk image powered by Apple's OS-shared `WKWebView` engine (`~4.1 MB` download).

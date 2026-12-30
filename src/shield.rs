@@ -1919,6 +1919,9 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
     } else if (primaryMod && e.shiftKey && !e.altKey && (e.code === 'KeyA' || e.key === 'A' || e.key === 'a')) {
       e.preventDefault();
       if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'hotkey', action: 'tab_search' }));
+    } else if ((IS_MAC_TAB ? (e.metaKey && !e.shiftKey && (e.code === 'KeyY' || e.key === 'y' || e.key === 'Y')) : (e.ctrlKey && !e.shiftKey && (e.code === 'KeyH' || e.key === 'h' || e.key === 'H'))) && !e.altKey) {
+      e.preventDefault();
+      if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'hotkey', action: 'open_history' }));
     } else if ((IS_MAC_TAB ? (e.metaKey && e.shiftKey) : (e.ctrlKey && !e.shiftKey)) && !e.altKey && (e.code === 'KeyJ' || e.key === 'j' || e.key === 'J')) {
       e.preventDefault();
       if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'hotkey', action: 'open_downloads' }));
@@ -1946,6 +1949,259 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
       if (window.ipc) window.ipc.postMessage(JSON.stringify({ type: 'hotkey', action: 'bookmark_tab' }));
     }
   });
+
+  // 4C. Zero-RAM Closed-Shadow-DOM Live Omnibox Suggestion Dropdown Mirror (0px Page Shift, Zero Clipping!)
+  if (window === window.top) {
+    let omniHost = null;
+    let omniRoot = null;
+    let omniOpen = false;
+
+    const ensureLiveOmniOverlay = () => {
+      if (omniHost && omniRoot) {
+        if (!omniHost.isConnected && document.documentElement) {
+          document.documentElement.appendChild(omniHost);
+        }
+        return omniRoot;
+      }
+      if (!document.documentElement) return null;
+      omniHost = document.createElement('div');
+      omniHost.id = 'banana-live-omni-host';
+      omniHost.style.cssText = 'all:initial;position:fixed;top:0;left:0;width:0;height:0;z-index:2147483647;pointer-events:none;';
+      omniRoot = omniHost.attachShadow({ mode: 'closed' });
+      const st = document.createElement('style');
+      st.textContent = `
+        .omni-box {
+          position: fixed;
+          top: 3px;
+          pointer-events: auto;
+          background: #24262C;
+          color: #E6E7E9;
+          border: 1px solid #3D414C;
+          border-radius: 13px;
+          box-shadow: 0 16px 40px rgba(0,0,0,0.52), 0 2px 8px rgba(0,0,0,0.28);
+          padding: 5px;
+          font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
+          box-sizing: border-box;
+          overflow: hidden;
+        }
+        .omni-box.is-light {
+          background: #FFFFFF;
+          color: #202124;
+          border-color: #DADCE0;
+          box-shadow: 0 14px 36px rgba(32,33,36,0.2), 0 2px 8px rgba(32,33,36,0.08);
+        }
+        .omni-row {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 9px;
+          padding: 6px 9px;
+          border-radius: 9px;
+          cursor: pointer;
+          user-select: none;
+        }
+        .omni-row:hover, .omni-row.sel {
+          background: rgba(138,180,248,0.14);
+        }
+        .omni-box.is-light .omni-row:hover, .omni-box.is-light .omni-row.sel {
+          background: #E8F0FE;
+        }
+        .omni-left {
+          display: flex;
+          align-items: center;
+          gap: 9px;
+          min-width: 0;
+          flex: 1;
+        }
+        .omni-ic {
+          width: 22px;
+          height: 22px;
+          border-radius: 6px;
+          background: rgba(128,128,128,0.13);
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          font-size: 11.5px;
+          flex-shrink: 0;
+        }
+        .omni-ic img {
+          width: 15px;
+          height: 15px;
+          border-radius: 3px;
+        }
+        .omni-txt {
+          display: flex;
+          align-items: baseline;
+          gap: 7px;
+          min-width: 0;
+          flex: 1;
+          overflow: hidden;
+        }
+        .omni-title {
+          font-size: 12.5px;
+          font-weight: 500;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          max-width: 58%;
+        }
+        .omni-url {
+          font-size: 11.5px;
+          color: #8AB4F8;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          flex: 1;
+        }
+        .omni-box.is-light .omni-url { color: #1A73E8; }
+        .omni-right {
+          display: flex;
+          align-items: center;
+          gap: 5px;
+          flex-shrink: 0;
+        }
+        .omni-tag {
+          font-size: 10px;
+          font-weight: 600;
+          padding: 1px 6px;
+          border-radius: 999px;
+          background: rgba(128,128,128,0.15);
+          color: #A6A9AE;
+        }
+        .omni-box.is-light .omni-tag { color: #5F6368; background: #F1F3F4; }
+        .omni-del {
+          all: unset;
+          width: 18px;
+          height: 18px;
+          border-radius: 50%;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          font-size: 10px;
+          opacity: 0.65;
+          cursor: pointer;
+        }
+        .omni-del:hover { opacity: 1; background: rgba(239,68,68,0.2); color: #EF4444; }
+      `;
+      omniRoot.appendChild(st);
+      const box = document.createElement('div');
+      box.className = 'omni-box';
+      box.id = 'box';
+      box.style.display = 'none';
+      omniRoot.appendChild(box);
+      document.documentElement.appendChild(omniHost);
+      return omniRoot;
+    };
+
+    window.__bananaRenderLiveOmniboxPopup = function(payload) {
+      const root = ensureLiveOmniOverlay();
+      if (!root) return;
+      const box = root.getElementById('box');
+      if (!box) return;
+      if (!payload || !payload.open || !Array.isArray(payload.items) || payload.items.length === 0) {
+        box.style.display = 'none';
+        omniOpen = false;
+        return;
+      }
+      omniOpen = true;
+      box.classList.toggle('is-light', isEffectiveLightTheme());
+      const vw = window.innerWidth || 900;
+      const w = Math.max(260, Math.min(Number(payload.width || 520), vw - 16));
+      const l = Math.max(8, Math.min(Number(payload.left || 140), vw - w - 8));
+      box.style.left = l + 'px';
+      box.style.width = w + 'px';
+      box.innerHTML = '';
+
+      payload.items.forEach((it, idx) => {
+        const row = document.createElement('div');
+        row.className = 'omni-row' + (idx === payload.selected_index ? ' sel' : '');
+        row.addEventListener('mousedown', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          box.style.display = 'none';
+          omniOpen = false;
+          if (window.ipc) {
+            window.ipc.postMessage(JSON.stringify({
+              type: 'omnibox_pick',
+              url: it.url || '',
+              switch_tab_id: it.switch_tab_id || 0
+            }));
+          }
+        });
+
+        const left = document.createElement('div');
+        left.className = 'omni-left';
+        const ic = document.createElement('div');
+        ic.className = 'omni-ic';
+        if (it.favicon_host) {
+          const img = document.createElement('img');
+          img.src = 'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(it.favicon_host) + '&sz=32';
+          img.onerror = () => { ic.textContent = it.icon_txt || '🌐'; };
+          ic.appendChild(img);
+        } else {
+          ic.textContent = it.icon_txt || '🔍';
+        }
+        left.appendChild(ic);
+
+        const txt = document.createElement('div');
+        txt.className = 'omni-txt';
+        const title = document.createElement('span');
+        title.className = 'omni-title';
+        title.textContent = it.title || it.url || '';
+        txt.appendChild(title);
+        if (it.display_url) {
+          const uSpan = document.createElement('span');
+          uSpan.className = 'omni-url';
+          uSpan.textContent = '— ' + it.display_url;
+          txt.appendChild(uSpan);
+        }
+        left.appendChild(txt);
+        row.appendChild(left);
+
+        const right = document.createElement('div');
+        right.className = 'omni-right';
+        if (it.badge) {
+          const tag = document.createElement('span');
+          tag.className = 'omni-tag';
+          tag.textContent = it.badge;
+          right.appendChild(tag);
+        }
+        if (it.history_id) {
+          const del = document.createElement('button');
+          del.type = 'button';
+          del.className = 'omni-del';
+          del.textContent = '✕';
+          del.title = 'Remove from history';
+          del.addEventListener('mousedown', (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            row.remove();
+            if (window.ipc) {
+              window.ipc.postMessage(JSON.stringify({
+                type: 'omnibox_del_history',
+                id: it.history_id
+              }));
+            }
+          });
+          right.appendChild(del);
+        }
+        row.appendChild(right);
+        box.appendChild(row);
+      });
+      box.style.display = 'block';
+    };
+
+    document.addEventListener('mousedown', (e) => {
+      if (omniOpen && (!omniHost || e.target !== omniHost)) {
+        omniOpen = false;
+        const box = omniRoot && omniRoot.getElementById('box');
+        if (box) box.style.display = 'none';
+        if (window.ipc) {
+          window.ipc.postMessage(JSON.stringify({ type: 'omnibox_dismiss' }));
+        }
+      }
+    });
+  }
 
   // 5. Instant Offline Page / YouTube Key-Point Digest Extractor
   window.__bananaExtractDigest = function() {
