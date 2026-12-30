@@ -68,6 +68,345 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     -webkit-font-smoothing: antialiased;
   }
 
+  /* ================= CHROME MATERIAL YOU LIGHT THEME (`body.theme-light`) ================= */
+  body.theme-light {
+    color-scheme: light;
+    --chrome-frame: #DEE1E6;
+    --chrome-toolbar: #FFFFFF;
+    --chrome-omnibox: #F1F3F4;
+    --chrome-omnibox-hover: #E8EAED;
+    --chrome-surface: #FFFFFF;
+    --chrome-card: #F8F9FA;
+    --chrome-elev: #EEF0F4;
+    --chrome-hover: rgba(32, 33, 36, 0.07);
+    --chrome-hover-strong: rgba(32, 33, 36, 0.12);
+    --chrome-divider: #DADCE0;
+    --chrome-border: #DADCE0;
+    --text-main: #202124;
+    --text-muted: #5F6368;
+    --text-dim: #80868B;
+    --icon-fg: #444746;
+    --banana: #B45309;
+    --banana-hover: #92400E;
+    --banana-soft: rgba(245, 158, 11, 0.15);
+    --emerald: #059669;
+    --emerald-soft: rgba(5, 150, 105, 0.13);
+    --blue-focus: #1A73E8;
+    --blue-soft: rgba(26, 115, 232, 0.12);
+    background: #F1F3F4;
+  }
+  body.theme-light * {
+    scrollbar-color: rgba(32, 33, 36, 0.22) transparent;
+  }
+  body.theme-light ::-webkit-scrollbar-thumb {
+    background: rgba(32, 33, 36, 0.2);
+  }
+  body.theme-light ::-webkit-scrollbar-thumb:hover {
+    background: rgba(32, 33, 36, 0.36);
+  }
+  body.theme-light .tab-search-btn,
+  body.theme-light .tab-scroll-arrow {
+    background: rgba(32, 33, 36, 0.055);
+  }
+  body.theme-light .tab-search-btn:hover,
+  body.theme-light .tab-search-btn.active,
+  body.theme-light .tab-scroll-arrow:hover:not(:disabled),
+  body.theme-light .new-tab-btn:hover,
+  body.theme-light .chrome-icon-btn:hover,
+  body.theme-light .popover-back-btn:hover {
+    color: #202124;
+  }
+  body.theme-light .tab-hover-bg {
+    background: rgba(32, 33, 36, 0.065);
+  }
+  body.theme-light .tab-sleep-pill {
+    background: rgba(32, 33, 36, 0.07);
+  }
+  body.theme-light .tab-close:hover {
+    background: rgba(32, 33, 36, 0.12);
+    color: #202124;
+  }
+  body.theme-light .tab-audio-btn.is-pinned-audio {
+    background: #FFFFFF;
+    border-color: #DADCE0;
+  }
+  body.theme-light .status-chip {
+    background: #FFFFFF;
+  }
+  body.theme-light .status-chip:hover {
+    background: #F1F3F4;
+  }
+  body.theme-light .win-btn:hover:not(.win-close) {
+    background: rgba(32, 33, 36, 0.09);
+    color: #202124;
+  }
+  body.theme-light .url-wrap:focus-within {
+    background: #FFFFFF;
+    box-shadow: 0 1px 6px rgba(26, 115, 232, 0.18);
+  }
+  body.theme-light .omni-icon-btn:hover {
+    background: rgba(32, 33, 36, 0.09);
+    color: #202124;
+  }
+  body.theme-light .omni-icon-btn.omni-site-btn {
+    background: rgba(32, 33, 36, 0.055);
+  }
+  body.theme-light .profile-avatar-btn:hover,
+  body.theme-light .profile-avatar-btn.active {
+    background: rgba(32, 33, 36, 0.09);
+  }
+  body.theme-light .profile-ring,
+  body.theme-light .c-mini-ring {
+    background: #FFFFFF;
+  }
+  body.theme-light .bm-more-btn {
+    background: #F8F9FA;
+    border-color: #DADCE0;
+    color: #444746;
+  }
+  body.theme-light .bm-more-btn:hover {
+    background: #E8EAED;
+    color: #202124;
+  }
+  body.theme-light .bm-more-btn.bm-overflow-trig {
+    color: #B45309;
+    border-color: rgba(180, 83, 9, 0.35);
+    background: rgba(245, 158, 11, 0.1);
+  }
+  body.theme-light .bm-more-btn.bm-compact-active {
+    color: #1A73E8;
+    border-color: rgba(26, 115, 232, 0.4);
+    background: rgba(26, 115, 232, 0.1);
+  }
+  body.theme-light .side-dock-rail {
+    background: #F8F9FA;
+    border-left-color: #DADCE0;
+  }
+  body.theme-light .command-deck {
+    border-color: #DADCE0;
+    box-shadow: 0 14px 38px rgba(32, 33, 36, 0.18), 0 2px 8px rgba(32, 33, 36, 0.08);
+  }
+  body.theme-light .popover-header {
+    background: #F8F9FA;
+    border-bottom-color: #E8EAED;
+  }
+  body.theme-light .cmenu-sep {
+    background: #E8EAED;
+  }
+  body.theme-light .cmenu-badge {
+    background: rgba(32, 33, 36, 0.065);
+  }
+  body.theme-light .lang-seg {
+    background: #F1F3F4;
+  }
+  body.theme-light .lang-seg button.active {
+    background: #1A73E8;
+    color: #FFFFFF;
+  }
+  body.theme-light .pill-btn:hover {
+    border-color: #BDC1C6;
+  }
+  body.theme-light .pill-btn.active-gold {
+    color: #1A73E8;
+    border-color: rgba(26, 115, 232, 0.42);
+  }
+  body.theme-light .mini-stat,
+  body.theme-light .dns-opt,
+  body.theme-light .open-tab-row,
+  body.theme-light .log-list,
+  body.theme-light .dl-path-chip {
+    background: #FFFFFF;
+    border-color: #E0E3E7;
+  }
+  body.theme-light .dns-opt:hover,
+  body.theme-light .open-tab-row:hover {
+    background: #F1F3F4;
+    border-color: #BDC1C6;
+  }
+  body.theme-light .log-row {
+    border-bottom-color: #EEF0F3;
+  }
+  body.theme-light .c-act-btn:hover {
+    background: rgba(32, 33, 36, 0.09);
+    color: #202124;
+  }
+  body.theme-light .profile-editor-bar {
+    background: #F8F9FA;
+  }
+  body.theme-light .editor-field {
+    background: #FFFFFF;
+    border-color: #DADCE0;
+  }
+  body.theme-light .swatch-btn.selected {
+    border-color: #202124;
+  }
+  body.theme-light .canvas-stage {
+    background: #F8F9FA;
+  }
+  body.theme-light .hero-logo {
+    background: #FFFFFF;
+    border-color: rgba(245, 158, 11, 0.5);
+    box-shadow: 0 4px 14px rgba(32, 33, 36, 0.08);
+  }
+  body.theme-light .nt-brand-title {
+    color: #202124;
+  }
+  body.theme-light .hero-search {
+    background: #FFFFFF;
+    border-color: #DADCE0;
+    box-shadow: 0 2px 10px rgba(32, 33, 36, 0.08);
+  }
+  body.theme-light .hero-search:hover:not(:focus-within) {
+    background: #FFFFFF;
+    border-color: #BDC1C6;
+    box-shadow: 0 4px 14px rgba(32, 33, 36, 0.12);
+  }
+  body.theme-light .hero-search:focus-within {
+    background: #FFFFFF;
+    border-color: #1A73E8;
+    box-shadow: 0 4px 18px rgba(26, 115, 232, 0.18);
+  }
+  body.theme-light .hero-enter-hint {
+    background: #F1F3F4;
+  }
+  body.theme-light .nt-chip {
+    background: #FFFFFF;
+    border-color: #DADCE0;
+  }
+  body.theme-light .nt-chip:hover {
+    background: #F1F3F4;
+    border-color: #BDC1C6;
+  }
+  body.theme-light .speed-card {
+    background: #FFFFFF;
+    border-color: #E2E5E9;
+    box-shadow: 0 1px 4px rgba(32, 33, 36, 0.05);
+  }
+  body.theme-light .speed-card:hover {
+    background: #FFFFFF;
+    border-color: #BDC1C6;
+    box-shadow: 0 4px 14px rgba(32, 33, 36, 0.1);
+  }
+  body.theme-light .speed-card.speed-add-card {
+    background: rgba(255, 255, 255, 0.65);
+    border-color: #C4C7CC;
+  }
+  body.theme-light .speed-card.speed-add-card:hover {
+    background: #FFFFFF;
+    border-color: #1A73E8;
+    color: #1A73E8;
+  }
+  body.theme-light .speed-icon,
+  body.theme-light .speed-tag {
+    background: #F1F3F4;
+  }
+  body.theme-light .speed-act-btn {
+    background: #F8F9FA;
+    border-color: #DADCE0;
+  }
+  body.theme-light .speed-act-btn:hover {
+    background: #E8EAED;
+    color: #202124;
+    border-color: #BDC1C6;
+  }
+  body.theme-light .speed-name {
+    color: #202124;
+  }
+  body.theme-light .nt-mini-btn {
+    background: #FFFFFF;
+    border-color: #DADCE0;
+  }
+  body.theme-light .nt-mini-btn:hover {
+    background: #F1F3F4;
+    border-color: #BDC1C6;
+    color: #202124;
+  }
+  body.theme-light .hp-modal-backdrop {
+    background: rgba(32, 33, 36, 0.42);
+  }
+  body.theme-light .hp-modal-card,
+  body.theme-light .sleep-card {
+    background: #FFFFFF;
+    border-color: #DADCE0;
+    box-shadow: 0 18px 42px rgba(32, 33, 36, 0.2);
+  }
+  body.theme-light .hp-bm-chip {
+    background: #F1F3F4;
+    border-color: #DADCE0;
+  }
+  body.theme-light .hp-bm-chip:hover {
+    background: #E8EAED;
+    border-color: #1A73E8;
+  }
+  body.theme-light .wake-btn {
+    color: #FFFFFF;
+  }
+  body.theme-light .toast-bar {
+    background: #FFFFFF;
+    border-color: #DADCE0;
+    box-shadow: 0 4px 16px rgba(32, 33, 36, 0.16);
+  }
+
+  /* ================= CHROME-STYLE CIRCULAR DOWNLOAD PROGRESS RING ================= */
+  .dl-ring-svg {
+    display: none;
+    position: absolute;
+    inset: 1px;
+    width: 28px;
+    height: 28px;
+    pointer-events: none;
+    transform: rotate(-90deg);
+  }
+  .chrome-icon-btn.is-downloading .dl-ring-svg,
+  .chrome-icon-btn.is-dl-complete .dl-ring-svg {
+    display: block;
+  }
+  .dl-ring-track {
+    fill: none;
+    stroke: rgba(138, 180, 248, 0.22);
+    stroke-width: 2.2;
+  }
+  body.theme-light .dl-ring-track {
+    stroke: rgba(26, 115, 232, 0.18);
+  }
+  .dl-ring-prog {
+    fill: none;
+    stroke: var(--blue-focus);
+    stroke-width: 2.3;
+    stroke-linecap: round;
+    stroke-dasharray: 75.4;
+    stroke-dashoffset: 75.4;
+    transition: stroke-dashoffset 0.28s ease, stroke 0.2s ease;
+  }
+  @keyframes bananaDlOrbit {
+    0% { transform: rotate(-90deg); }
+    100% { transform: rotate(270deg); }
+  }
+  .chrome-icon-btn.is-downloading.is-indeterminate .dl-ring-svg {
+    animation: bananaDlOrbit 0.95s linear infinite;
+  }
+  .chrome-icon-btn.is-downloading.is-indeterminate .dl-ring-prog {
+    stroke-dashoffset: 52.5 !important;
+    transition: none;
+  }
+  .chrome-icon-btn.is-downloading {
+    color: var(--blue-focus);
+  }
+  .chrome-icon-btn.is-dl-complete {
+    color: var(--emerald);
+  }
+  .chrome-icon-btn.is-dl-complete .dl-ring-track {
+    stroke: rgba(52, 211, 153, 0.22);
+  }
+  .chrome-icon-btn.is-dl-complete .dl-ring-prog {
+    stroke: var(--emerald);
+    stroke-dashoffset: 0 !important;
+  }
+  .chrome-icon-btn.is-downloading .dot-badge,
+  .chrome-icon-btn.is-dl-complete .dot-badge {
+    display: none !important;
+  }
+
   svg { display: block; flex-shrink: 0; }
 
   /* Frameless Win32 Edge Resize Hit Strips */
@@ -1810,7 +2149,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         </svg>
       </button>
 
-      <button class="omni-icon-btn" id="trans-omni-btn" onclick="sendCmd({type:'trigger_translate'})" title="Inline Bilingual Translate EN ↔ VI (Alt+A)">
+      <button class="omni-icon-btn gold-active" id="trans-omni-btn" style="display:none" onclick="sendCmd({type:'trigger_translate_lang', lang:'off'})" title="Page Translated — Click to restore original (Alt+A)">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <path d="m5 8 6 6"></path>
           <path d="m4 14 6-6 2-3"></path>
@@ -1829,11 +2168,17 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     </div>
 
     <button class="chrome-icon-btn" id="dl-toolbar-btn" onclick="sendCmd({type:'toggle_deck', tab:'media'})" title="Downloads & Media Grabber">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-        <polyline points="7 10 12 15 17 10"></polyline>
-        <line x1="12" y1="15" x2="12" y2="3"></line>
+      <svg class="dl-ring-svg" id="dl-ring-svg" viewBox="0 0 28 28" aria-hidden="true">
+        <circle class="dl-ring-track" cx="14" cy="14" r="12"></circle>
+        <circle class="dl-ring-prog" id="dl-ring-prog" cx="14" cy="14" r="12"></circle>
       </svg>
+      <span id="dl-btn-icon-wrap" style="display:inline-flex;align-items:center;justify-content:center">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+          <polyline points="7 10 12 15 17 10"></polyline>
+          <line x1="12" y1="15" x2="12" y2="3"></line>
+        </svg>
+      </span>
       <span class="dot-badge"></span>
     </button>
 
@@ -1977,13 +2322,16 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
           <div class="cmenu-sep"></div>
 
-          <button class="cmenu-item" onclick="sendCmd({type:'trigger_translate'}); sendCmd({type:'close_deck'})">
-            <span class="cmenu-left">
+          <div class="cmenu-item" style="cursor:default">
+            <span class="cmenu-left" style="cursor:pointer;flex:1" onclick="sendCmd({type:'trigger_translate'}); sendCmd({type:'close_deck'})">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg>
-              <span data-i18n="menu_translate">Translate Page (EN ↔ VI)</span>
+              <span data-i18n="menu_translate">Translate Page</span>
             </span>
-            <span class="cmenu-kbd" id="kbd-trans">Alt+A</span>
-          </button>
+            <div class="lang-seg">
+              <button type="button" id="menu-trans-vi" onclick="sendCmd({type:'trigger_translate_lang', lang:'vi'}); sendCmd({type:'close_deck'})" title="Translate Page → Vietnamese">→ VI</button>
+              <button type="button" id="menu-trans-en" onclick="sendCmd({type:'trigger_translate_lang', lang:'en'}); sendCmd({type:'close_deck'})" title="Translate Page → English">→ EN</button>
+            </div>
+          </div>
 
           <button class="cmenu-item" onclick="fromMenu=true; sendCmd({type:'extract_digest'})">
             <span class="cmenu-left">
@@ -2016,6 +2364,18 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
             </span>
             <span class="cmenu-badge gold" id="menu-badge-default">1-Click</span>
           </button>
+
+          <div class="cmenu-item" style="cursor:default">
+            <span class="cmenu-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+              <span data-i18n="menu_theme">Appearance</span>
+            </span>
+            <div class="lang-seg">
+              <button type="button" id="seg-theme-dark" onclick="setThemeExplicit('dark')" title="Dark Theme">🌙</button>
+              <button type="button" id="seg-theme-light" onclick="setThemeExplicit('light')" title="Light Theme">☀️</button>
+              <button type="button" id="seg-theme-system" onclick="setThemeExplicit('system')" title="Follow System">Auto</button>
+            </div>
+          </div>
 
           <div class="cmenu-item" style="cursor:default">
             <span class="cmenu-left">
@@ -2450,7 +2810,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
         <div style="display:flex;align-items:center;gap:7px;min-width:0">
           <span id="hp-modal-prof-dot" style="width:9px;height:9px;border-radius:50%;background:#3B82F6;flex-shrink:0"></span>
-          <strong style="font-size:13.5px;color:#FFFFFF;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" id="hp-modal-title">Add Homepage Shortcut</strong>
+          <strong style="font-size:13.5px;color:var(--text-main);overflow:hidden;text-overflow:ellipsis;white-space:nowrap" id="hp-modal-title">Add Homepage Shortcut</strong>
         </div>
         <button type="button" class="chrome-icon-btn" style="width:24px;height:24px" onclick="closeHomepageModal()">✕</button>
       </div>
@@ -2517,11 +2877,40 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
 <script>
   let currentLang = 'en';
+  let currentThemePref = 'dark';
   let currentDeckTab = 'menu';
   let fromMenu = false;
   let lastState = null;
   let undoTimer = null;
   let undoRemaining = 0;
+  let prevActiveDlCount = 0;
+  let dlCompleteFlashTimer = null;
+  let dlCompleteFlashing = false;
+
+  const DL_TRAY_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>';
+  const DL_CHECK_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>';
+
+  const osLightMedia = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
+  function applyThemeVisuals(pref) {
+    currentThemePref = ['light', 'system', 'dark'].includes(pref) ? pref : 'dark';
+    const isLight = currentThemePref === 'light' || (currentThemePref === 'system' && osLightMedia && osLightMedia.matches);
+    document.body.classList.toggle('theme-light', !!isLight);
+    const bDark = document.getElementById('seg-theme-dark');
+    const bLight = document.getElementById('seg-theme-light');
+    const bSys = document.getElementById('seg-theme-system');
+    if (bDark) bDark.classList.toggle('active', currentThemePref === 'dark');
+    if (bLight) bLight.classList.toggle('active', currentThemePref === 'light');
+    if (bSys) bSys.classList.toggle('active', currentThemePref === 'system');
+  }
+  if (osLightMedia && osLightMedia.addEventListener) {
+    osLightMedia.addEventListener('change', () => {
+      if (currentThemePref === 'system') applyThemeVisuals('system');
+    });
+  }
+  function setThemeExplicit(nextTheme) {
+    applyThemeVisuals(nextTheme);
+    sendCmd({ type: 'set_theme', theme: nextTheme });
+  }
 
   const SVG_ICONS = {
     banana: '<svg width="14" height="14" viewBox="0 0 240 240" fill="none"><path d="M120 20L200 55V118C200 170 166 206 120 223C74 206 40 170 40 118V55L120 20Z" stroke="#F5C518" stroke-width="18"/><path d="M88 156C126 164 161 131 159 83C144 112 118 131 82 131C72 131 67 147 88 156Z" fill="#F5C518"/></svg>',
@@ -2579,8 +2968,9 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       menu_new_tab: 'New Tab',
       menu_private_tab: 'New Private Tab',
       badge_ephemeral: '0 Trace',
-      menu_translate: 'Translate Page (EN ↔ VI)',
+      menu_translate: 'Translate Page',
       menu_home: 'Speed Dial Home',
+      menu_theme: 'Appearance',
       menu_lang: 'UI Language',
       deck_tabs: 'Open Tabs Search',
       deck_containers: 'Profiles & Proxy',
@@ -2644,8 +3034,9 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       menu_new_tab: 'Tab mới',
       menu_private_tab: 'Tab ẩn danh mới',
       badge_ephemeral: '0 Dấu vết',
-      menu_translate: 'Dịch song ngữ trang (EN ↔ VI)',
+      menu_translate: 'Dịch toàn trang',
       menu_home: 'Trang chủ Speed Dial',
+      menu_theme: 'Giao diện Sáng / Tối',
       menu_lang: 'Ngôn ngữ giao diện',
       deck_tabs: 'Tất Cả Tab Đang Mở',
       deck_containers: 'Hồ Sơ & Proxy',
@@ -3252,12 +3643,8 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         ? (isEn ? 'New Tab (⌘T)' : 'Tab mới (⌘T)')
         : (isEn ? 'New Tab (Ctrl+T)' : 'Tab mới (Ctrl+T)');
     }
-    const transOmniBtn = document.getElementById('trans-omni-btn');
-    if (transOmniBtn) {
-      transOmniBtn.title = isMacPlatform
-        ? 'Inline Bilingual Translate EN ↔ VI (⌥A)'
-        : 'Inline Bilingual Translate EN ↔ VI (Alt+A)';
-    }
+    const bSys = document.getElementById('seg-theme-system');
+    if (bSys) bSys.textContent = isEn ? 'Auto' : 'Tự động';
 
     document.getElementById('popover-title').textContent = getPaneTitle(currentDeckTab);
     renderSpeedCards(true);
@@ -3448,7 +3835,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       const tLine = document.createElement('div');
       tLine.style.fontSize = '12px';
       tLine.style.fontWeight = isAct ? '600' : '500';
-      tLine.style.color = isAct ? '#FFFFFF' : '#E5E7EB';
+      tLine.style.color = 'var(--text-main)';
       tLine.style.overflow = 'hidden';
       tLine.style.textOverflow = 'ellipsis';
       tLine.style.whiteSpace = 'nowrap';
@@ -3644,7 +4031,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     filtered.forEach(j => {
       const wrap = document.createElement('div');
       wrap.style.padding = '6px 0';
-      wrap.style.borderBottom = '1px solid #282B32';
+      wrap.style.borderBottom = '1px solid var(--chrome-divider)';
 
       const top = document.createElement('div');
       top.style.display = 'flex';
@@ -3653,7 +4040,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       top.style.gap = '6px';
 
       const nameSpan = document.createElement('span');
-      nameSpan.style.color = (j.status === 'completed' && j.file_exists === false) ? '#9AA0A6' : '#E3E3E3';
+      nameSpan.style.color = (j.status === 'completed' && j.file_exists === false) ? 'var(--text-dim)' : 'var(--text-main)';
       if (j.status === 'completed' && j.file_exists === false) {
         nameSpan.style.textDecoration = 'line-through';
       }
@@ -4241,7 +4628,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       }
 
       const tSpan = document.createElement('span');
-      tSpan.style.color = '#E5E7EB';
+      tSpan.style.color = 'var(--text-main)';
       tSpan.style.fontSize = '12px';
       tSpan.style.overflow = 'hidden';
       tSpan.style.textOverflow = 'ellipsis';
@@ -4292,6 +4679,9 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       const segVi = document.getElementById('seg-lang-vi');
       if (segEn) segEn.classList.toggle('active', currentLang === 'en');
       if (segVi) segVi.classList.toggle('active', currentLang === 'vi');
+    }
+    if (state.theme) {
+      applyThemeVisuals(state.theme);
     }
     const isEn = currentLang === 'en';
 
@@ -4516,6 +4906,22 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       audioPill.classList.toggle('gold-active', !!activeTab.audio_only);
       if (pipPill) pipPill.style.display = activeTab.has_video ? 'inline-flex' : 'none';
 
+      // Contextual Omnibox Translate Pill: ONLY visible when active tab is currently translated!
+      const transOmniBtn = document.getElementById('trans-omni-btn');
+      const transLang = (activeTab.translated_lang || '').toUpperCase();
+      if (transOmniBtn) {
+        transOmniBtn.style.display = transLang ? 'inline-flex' : 'none';
+        if (transLang) {
+          transOmniBtn.title = isEn
+            ? `Page translated → ${transLang} — Click to restore original (${isMacPlatform ? '⌥A' : 'Alt+A'})`
+            : `Đang dịch trang → ${transLang} — Bấm để ẩn bản dịch (${isMacPlatform ? '⌥A' : 'Alt+A'})`;
+        }
+      }
+      const mTransVi = document.getElementById('menu-trans-vi');
+      const mTransEn = document.getElementById('menu-trans-en');
+      if (mTransVi) mTransVi.classList.toggle('active', transLang === 'VI');
+      if (mTransEn) mTransEn.classList.toggle('active', transLang === 'EN');
+
       const isNewTab = activeTab.url === 'banana://newtab' && !activeTab.hibernated;
       const isHib = !!activeTab.hibernated;
       document.getElementById('newtab-stage').classList.toggle('visible', isNewTab);
@@ -4697,8 +5103,8 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     const logBox = document.getElementById('shield-logs');
     if (state.shield.recent_logs && state.shield.recent_logs.length > 0) {
       logBox.innerHTML = state.shield.recent_logs.map(item => {
-        const col = (item.kind === 'PHISHING' || item.kind === 'POPUP') ? '#F87171' : (item.kind === 'AD' ? '#F5C518' : '#34D399');
-        return `<div class="log-row"><span style="color:${col};font-weight:700">[${item.kind}]</span><span style="color:#E5E7EB">${item.host}</span></div>`;
+        const col = (item.kind === 'PHISHING' || item.kind === 'POPUP') ? '#EF4444' : (item.kind === 'AD' ? 'var(--banana)' : 'var(--emerald)');
+        return `<div class="log-row"><span style="color:${col};font-weight:700">[${item.kind}]</span><span style="color:var(--text-main)">${item.host}</span></div>`;
       }).join('');
     }
 
@@ -4742,7 +5148,52 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         ? `${detectedCount} Video/Audio stream(s) ready to download`
         : `Phát hiện ${detectedCount} luồng Video/Nhạc sẵn sàng tải`;
 
-      document.getElementById('dl-toolbar-btn').classList.toggle('has-alert', hasMediaOrDl);
+      const dlBtn = document.getElementById('dl-toolbar-btn');
+      const dlRingProg = document.getElementById('dl-ring-prog');
+      const dlIconWrap = document.getElementById('dl-btn-icon-wrap');
+
+      // Chrome-Style Circular Download Progress Ring + 3.6s Completion Checkmark Flash
+      const activeJobs = (m.jobs || []).filter(j => j.status === 'downloading');
+      if (activeDl > 0) {
+        clearTimeout(dlCompleteFlashTimer);
+        dlCompleteFlashing = false;
+        const avgPct = activeJobs.length > 0
+          ? activeJobs.reduce((acc, j) => acc + Math.max(0, Math.min(100, Number(j.progress_pct || 0))), 0) / activeJobs.length
+          : 0;
+        dlBtn.classList.add('is-downloading');
+        dlBtn.classList.remove('is-dl-complete');
+        const isIndet = avgPct <= 4;
+        dlBtn.classList.toggle('is-indeterminate', isIndet);
+        if (dlRingProg && !isIndet) {
+          const circ = 75.4;
+          dlRingProg.style.strokeDashoffset = (circ * (1 - Math.min(100, avgPct) / 100)).toFixed(2);
+        }
+        if (dlIconWrap) dlIconWrap.innerHTML = DL_TRAY_SVG;
+        dlBtn.title = isEn
+          ? `Downloading (${activeDl} active · ${Math.round(avgPct)}%) — Click to view`
+          : `Đang tải xuống (${activeDl} tệp · ${Math.round(avgPct)}%) — Bấm để xem`;
+      } else {
+        dlBtn.classList.remove('is-downloading', 'is-indeterminate');
+        if (prevActiveDlCount > 0) {
+          dlCompleteFlashing = true;
+          dlBtn.classList.add('is-dl-complete');
+          if (dlRingProg) dlRingProg.style.strokeDashoffset = '0';
+          if (dlIconWrap) dlIconWrap.innerHTML = DL_CHECK_SVG;
+          clearTimeout(dlCompleteFlashTimer);
+          dlCompleteFlashTimer = setTimeout(() => {
+            dlCompleteFlashing = false;
+            dlBtn.classList.remove('is-dl-complete');
+            if (dlIconWrap) dlIconWrap.innerHTML = DL_TRAY_SVG;
+          }, 3600);
+        } else if (!dlCompleteFlashing) {
+          dlBtn.classList.remove('is-dl-complete');
+          if (dlIconWrap) dlIconWrap.innerHTML = DL_TRAY_SVG;
+        }
+        dlBtn.title = isEn ? 'Downloads & Media Grabber (Ctrl+J)' : 'Lịch sử Tải về & Bắt Video (Ctrl+J)';
+      }
+      prevActiveDlCount = activeDl;
+
+      dlBtn.classList.toggle('has-alert', detectedCount > 0 && activeDl === 0 && !dlCompleteFlashing);
       const menuDlBadge = document.getElementById('menu-badge-dl');
       if (menuDlBadge) {
         menuDlBadge.textContent = activeDl > 0 ? `${activeDl} active` : `${(m.jobs || []).length}`;
@@ -4786,9 +5237,9 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
           const left = document.createElement('div');
           left.style.overflow = 'hidden';
           left.style.textOverflow = 'ellipsis';
-          const badgeCol = item.kind === 'audio' ? '#34D399' : '#F5C518';
+          const badgeCol = item.kind === 'audio' ? 'var(--emerald)' : 'var(--banana)';
           const resTxt = item.resolution ? ` ${item.resolution}` : '';
-          left.innerHTML = `<span style="color:${badgeCol};font-weight:700">[${item.format}${resTxt}]</span> <span style="color:#E5E7EB">${item.title}</span>`;
+          left.innerHTML = `<span style="color:${badgeCol};font-weight:700">[${item.format}${resTxt}]</span> <span style="color:var(--text-main)">${item.title}</span>`;
           row.appendChild(left);
 
           const actions = document.createElement('div');
@@ -4939,7 +5390,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         }
         document.getElementById('upd-status-msg').textContent = isEn ? upd.message_en : upd.message_vi;
         document.getElementById('upd-status-msg').style.color =
-          isAvail ? '#F5C518' : (upd.status === 'up_to_date' ? '#34D399' : '#E3E3E3');
+          isAvail ? 'var(--banana)' : (upd.status === 'up_to_date' ? 'var(--emerald)' : 'var(--text-main)');
         applyBtn.style.display = (isAvail && upd.staged_exe_path) ? 'inline-flex' : 'none';
       }
     }
@@ -5250,15 +5701,15 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         row.style.gap = '8px';
         row.style.padding = '6px 9px';
         row.style.borderRadius = '8px';
-        row.style.background = '#1E2026';
-        row.style.border = src.id === 'brave' && src.installed ? '1px solid rgba(249,115,22,0.45)' : '1px solid #2E313A';
+        row.style.background = 'var(--chrome-elev)';
+        row.style.border = src.id === 'brave' && src.installed ? '1px solid rgba(249,115,22,0.45)' : '1px solid var(--chrome-border)';
 
         const info = document.createElement('div');
         info.style.minWidth = '0';
         const titleLine = document.createElement('div');
         titleLine.style.fontSize = '12px';
         titleLine.style.fontWeight = '600';
-        titleLine.style.color = src.installed ? '#F3F4F6' : '#76797D';
+        titleLine.style.color = src.installed ? 'var(--text-main)' : 'var(--text-dim)';
         titleLine.textContent = src.name;
         const subLine = document.createElement('div');
         subLine.style.fontSize = '10.5px';

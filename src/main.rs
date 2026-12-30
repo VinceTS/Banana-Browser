@@ -15,8 +15,9 @@ mod updater;
 
 use bookmarks::{
     detect_installed_browsers, effective_bookmark_container_id, import_from_source,
-    run_bookmarks_and_brave_import_self_test, show_native_bookmark_popup_menu, BookmarkEntry,
-    BookmarkManager, DetectedBrowserSource, PopupMenuAction, TopBarNodeSnapshot,
+    run_bookmarks_and_brave_import_self_test, show_native_bookmark_popup_menu,
+    sync_win32_popup_menu_theme, BookmarkEntry, BookmarkManager, DetectedBrowserSource,
+    PopupMenuAction, TopBarNodeSnapshot,
 };
 use containers::{verify_profile_crud_in_temp, ContainerManager, ContainerProfile};
 #[allow(unused_imports)]
@@ -52,7 +53,8 @@ use serde::{Deserialize, Serialize};
 use settings::{normalize_host_key, AppSettings};
 #[cfg(target_os = "windows")]
 use shield::{
-    attach_webview2_audio_monitor, attach_webview2_network_shield, set_webview2_tab_muted,
+    attach_webview2_audio_monitor, attach_webview2_network_shield,
+    attach_webview2_translate_context_menu, set_webview2_color_scheme, set_webview2_tab_muted,
 };
 #[cfg(target_os = "macos")]
 use shield::{query_macos_wkwebview_pid, sync_macos_webkit_shield};
@@ -64,14 +66,17 @@ use std::collections::HashSet;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::Ordering;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::time::{Duration, Instant};
 use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 #[cfg(target_os = "macos")]
 use tao::platform::macos::WindowBuilderExtMacOS;
-use tao::window::{Icon, ResizeDirection, Window, WindowBuilder};
+use tao::window::{Icon, ResizeDirection, Theme as WindowTheme, Window, WindowBuilder};
 use updater::{
     apply_staged_update_and_restart, check_and_stage_github_update, cleanup_old_update_files,
     is_newer_version, parse_semver, verify_macos_macho_executable,
@@ -115,6 +120,13 @@ enum AppEvent {
     TabTitleChanged { tab_id: u64, title: String },
     TabUrlChanged { tab_id: u64, url: String },
     TabAudioStateChanged { tab_id: u64, audible: bool },
+    #[allow(dead_code)]
+    TabContextMenuTranslate {
+        tab_id: u64,
+        scope: String,
+        target_lang: String,
+        text: String,
+    },
     #[allow(dead_code)]
     TabNewWindowReq {
         tab_id: u64,
@@ -302,10 +314,14 @@ enum ShellCommand {
     TriggerPiP,
     #[serde(rename = "trigger_translate")]
     TriggerTranslate,
+    #[serde(rename = "trigger_translate_lang")]
+    TriggerTranslateLang { lang: String },
     #[serde(rename = "extract_digest")]
     ExtractDigest,
     #[serde(rename = "set_language")]
     SetLanguage { lang: String },
+    #[serde(rename = "set_theme")]
+    SetTheme { theme: String },
     #[serde(rename = "check_updates_now")]
     CheckUpdatesNow,
     #[serde(rename = "apply_update")]
@@ -375,12 +391,14 @@ struct TabSnapshot {
     hibernated: bool,
     audio_only: bool,
     has_video: bool,
+    translated_lang: String,
 }
 
 #[derive(Clone, Serialize)]
 struct UiStateSnapshot {
     platform: String,
     language: String,
+    theme: String,
     auto_check_updates: bool,
     is_maximized: bool,
     is_msix_store: bool,
@@ -429,6 +447,7 @@ struct TabEntry {
     hibernated: bool,
     audio_only: bool,
     has_video: bool,
+    translated_lang: String,
     last_active: Instant,
     webview: Option<WebView>,
 }
@@ -446,6 +465,8 @@ struct BrowserApp {
     shell_webview: WebView,
     data_dir: PathBuf,
     settings: AppSettings,
+    #[allow(dead_code)]
+    ui_is_en_flag: Arc<AtomicBool>,
     homepage: HomepageManager,
     bookmarks: BookmarkManager,
     detected_browsers: Vec<DetectedBrowserSource>,
@@ -520,6 +541,10 @@ impl BrowserApp {
         } else {
             "banana://newtab".to_string()
         };
+        Self::sync_window_and_menu_theme(&window, &settings.theme);
+        #[cfg(target_os = "windows")]
+        set_webview2_color_scheme(&shell_webview.controller(), &settings.theme);
+        let ui_is_en_flag = Arc::new(AtomicBool::new(settings.is_en()));
         let saved_pins = load_pinned_tabs(&data_dir);
         let mut app = Self {
             window,
@@ -527,6 +552,7 @@ impl BrowserApp {
             shell_webview,
             data_dir,
             settings,
+            ui_is_en_flag,
             homepage,
             bookmarks,
             detected_browsers,
@@ -581,6 +607,7 @@ impl BrowserApp {
                 hibernated: true,
                 audio_only: false,
                 has_video: false,
+                translated_lang: String::new(),
                 last_active: Instant::now(),
                 webview: None,
             });
@@ -588,6 +615,16 @@ impl BrowserApp {
 
         app.create_tab(&init_container, &startup_url, true);
         app
+    }
+
+    fn sync_window_and_menu_theme(window: &Window, theme: &str) {
+        sync_win32_popup_menu_theme(theme);
+        let w_theme = match theme {
+            "light" => Some(WindowTheme::Light),
+            "system" => None,
+            _ => Some(WindowTheme::Dark),
+        };
+        window.set_theme(w_theme);
     }
 
     fn is_en(&self) -> bool {
@@ -876,8 +913,9 @@ impl BrowserApp {
         let allow_hosts_json = serde_json::to_string(&self.settings.popup_allow_hosts)
             .unwrap_or_else(|_| "[]".to_string());
         let lang_init = format!(
-            "window.__bananaLang = {:?};\nwindow.__bananaInitialMuted = {};\nwindow.__bananaPopupMode = {:?};\nwindow.__bananaPopupAllowHosts = {};\n{}",
+            "window.__bananaLang = {:?};\nwindow.__bananaTheme = {:?};\nwindow.__bananaInitialMuted = {};\nwindow.__bananaPopupMode = {:?};\nwindow.__bananaPopupAllowHosts = {};\n{}",
             self.settings.language,
+            self.settings.theme,
             if initial_muted { "true" } else { "false" },
             self.settings.popup_block_mode,
             allow_hosts_json,
@@ -895,6 +933,12 @@ impl BrowserApp {
         let proxy_media_net = self.proxy.clone();
         #[cfg(target_os = "windows")]
         let proxy_audio = self.proxy.clone();
+        #[cfg(target_os = "windows")]
+        let proxy_ctx_trans = self.proxy.clone();
+        #[cfg(target_os = "windows")]
+        let ui_is_en_flag = self.ui_is_en_flag.clone();
+        #[cfg(target_os = "windows")]
+        let tab_theme = self.settings.theme.clone();
         let shield_nav = self.shield.clone();
         #[cfg(not(target_os = "macos"))]
         let cid_owned = container_id.to_string();
@@ -1061,6 +1105,21 @@ impl BrowserApp {
                                 .send_event(AppEvent::TabAudioStateChanged { tab_id, audible });
                         },
                     );
+                    set_webview2_color_scheme(&wv.controller(), &tab_theme);
+                    attach_webview2_translate_context_menu(
+                        &wv.controller(),
+                        ui_is_en_flag,
+                        move |scope, target_lang, text| {
+                            let _ = proxy_ctx_trans.send_event(
+                                AppEvent::TabContextMenuTranslate {
+                                    tab_id,
+                                    scope: scope.to_string(),
+                                    target_lang: target_lang.to_string(),
+                                    text,
+                                },
+                            );
+                        },
+                    );
                 }
                 #[cfg(target_os = "macos")]
                 {
@@ -1145,6 +1204,7 @@ impl BrowserApp {
             hibernated: false,
             audio_only: false,
             has_video: false,
+            translated_lang: String::new(),
             last_active: Instant::now(),
             webview,
         });
@@ -1179,6 +1239,7 @@ impl BrowserApp {
         self.tabs[idx].hibernated = false;
         self.tabs[idx].has_video = false;
         self.tabs[idx].audible = false;
+        self.tabs[idx].translated_lang.clear();
         self.tabs[idx].last_active = Instant::now();
         self.tabs[idx].url = target.clone();
         self.tabs[idx].favicon_url = Self::default_favicon_for_url(&target);
@@ -1412,6 +1473,7 @@ impl BrowserApp {
         self.tabs[idx].audio_only = false;
         self.tabs[idx].has_video = false;
         self.tabs[idx].audible = false;
+        self.tabs[idx].translated_lang.clear();
         let (_, after_mb, _) = trim_all_browser_memory(self.eco_qos_enabled);
         self.relayout();
         self.push_state_to_shell();
@@ -1516,6 +1578,7 @@ impl BrowserApp {
                 tab.audio_only = false;
                 tab.has_video = false;
                 tab.audible = false;
+                tab.translated_lang.clear();
                 count += 1;
             }
         }
@@ -1552,6 +1615,7 @@ impl BrowserApp {
                 tab.webview = None;
                 tab.hibernated = true;
                 tab.audible = false;
+                tab.translated_lang.clear();
                 changed = true;
             }
         }
@@ -1662,6 +1726,7 @@ impl BrowserApp {
         let snapshot = UiStateSnapshot {
             platform: std::env::consts::OS.to_string(),
             language: self.settings.language.clone(),
+            theme: self.settings.theme.clone(),
             auto_check_updates: self.settings.auto_check_updates,
             is_maximized: self.window.is_maximized(),
             is_msix_store: self.is_msix_store,
@@ -1695,6 +1760,7 @@ impl BrowserApp {
                     hibernated: t.hibernated,
                     audio_only: t.audio_only,
                     has_video: t.has_video,
+                    translated_lang: t.translated_lang.clone(),
                 })
                 .collect(),
             active_tab_id: self.active_tab_id,
@@ -1996,6 +2062,7 @@ impl BrowserApp {
                         tab.hibernated = false;
                         tab.audio_only = false;
                         tab.has_video = false;
+                        tab.translated_lang.clear();
                     }
                 }
                 match self.containers.clear_profile_data(&id) {
@@ -2547,6 +2614,22 @@ impl BrowserApp {
                     "Hãy mở một bài viết trước để dịch song ngữ.",
                 );
             }
+            ShellCommand::TriggerTranslateLang { lang } => {
+                let clean = match lang.trim().to_ascii_lowercase().as_str() {
+                    "vi" => "vi",
+                    "en" => "en",
+                    "off" => "off",
+                    _ => "toggle",
+                };
+                let js = format!(
+                    "window.__bananaToggleTranslate && window.__bananaToggleTranslate({clean:?});"
+                );
+                self.eval_on_active_tab(
+                    &js,
+                    "Open an article or webpage first to translate paragraphs inline.",
+                    "Hãy mở một trang web hoặc bài viết trước để dịch.",
+                );
+            }
             ShellCommand::ExtractDigest => {
                 let has_wv = self
                     .tabs
@@ -2577,6 +2660,8 @@ impl BrowserApp {
                 let clean = if lang == "vi" { "vi" } else { "en" };
                 self.settings.language = clean.to_string();
                 self.settings.save(&self.data_dir);
+                self.ui_is_en_flag
+                    .store(clean == "en", Ordering::Relaxed);
                 let new_default_label = self.new_tab_label();
 
                 // Update New Tab labels & sync live child WebViews
@@ -2594,6 +2679,38 @@ impl BrowserApp {
                 } else {
                     "🇻🇳 Đã chuyển giao diện sang Tiếng Việt (đã lưu)"
                 });
+            }
+            ShellCommand::SetTheme { theme } => {
+                let next = match theme.trim().to_ascii_lowercase().as_str() {
+                    "light" => "light",
+                    "system" => "system",
+                    _ => "dark",
+                };
+                self.settings.theme = next.to_string();
+                self.settings.save(&self.data_dir);
+                Self::sync_window_and_menu_theme(&self.window, next);
+                #[cfg(target_os = "windows")]
+                set_webview2_color_scheme(&self.shell_webview.controller(), next);
+
+                let js =
+                    format!("window.__bananaSyncTheme && window.__bananaSyncTheme({next:?});");
+                for tab in &self.tabs {
+                    if let Some(ref wv) = tab.webview {
+                        #[cfg(target_os = "windows")]
+                        set_webview2_color_scheme(&wv.controller(), next);
+                        let _ = wv.evaluate_script(&js);
+                    }
+                }
+                self.push_state_to_shell();
+                let msg = match (next, self.is_en()) {
+                    ("light", true) => "☀️ Light theme enabled",
+                    ("light", false) => "☀️ Đã chuyển sang Giao diện Sáng",
+                    ("system", true) => "💻 Following OS System theme (Light / Dark)",
+                    ("system", false) => "💻 Đã đặt Giao diện Tự động theo Hệ điều hành",
+                    (_, true) => "🌙 Dark theme enabled",
+                    (_, false) => "🌙 Đã chuyển sang Giao diện Tối",
+                };
+                self.show_toast(msg);
             }
             ShellCommand::CheckUpdatesNow => {
                 self.trigger_background_update_check(true);
@@ -3377,6 +3494,20 @@ impl BrowserApp {
                     format!("window.__bananaShowDigest && window.__bananaShowDigest({payload});");
                 let _ = self.shell_webview.evaluate_script(&script);
             }
+            "translate_state" => {
+                let active = val.get("active").and_then(|v| v.as_bool()).unwrap_or(false);
+                let lang = if active {
+                    val.get("lang").and_then(|v| v.as_str()).unwrap_or("vi")
+                } else {
+                    ""
+                };
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    if t.translated_lang != lang {
+                        t.translated_lang = lang.to_string();
+                        self.push_state_to_shell();
+                    }
+                }
+            }
             "favicon_detected" => {
                 let fav = val.get("favicon_url").and_then(|v| v.as_str()).unwrap_or("");
                 if fav.starts_with("http://") || fav.starts_with("https://") || fav.starts_with("data:image/") {
@@ -3995,9 +4126,34 @@ fn run_headless_self_test() -> i32 {
     println!("[18/19] Per-Profile Customizable Homepage (speed_dial.json), Custom Home URL & Persistent Pinned Tabs -> verified=true");
 
     run_popup_shield_self_test(&shield);
-    println!("[19/19] 3-Layer Smart Popup & Anti-Click-Hijack Shield (Smart/Strict/Off, OAuth Pass-Through & Whitelist) -> verified=true");
+    println!("[19/20] 3-Layer Smart Popup & Anti-Click-Hijack Shield (Smart/Strict/Off, OAuth Pass-Through & Whitelist) -> verified=true");
 
-    println!("=== ALL 19 SELF-TESTS PASSED ===");
+    // Stage 20: Light / Dark / System Theme Persistence & Right-Click Context Translate Hooks
+    let tmp_theme_dir = env::temp_dir().join("BananaBrowser_ThemeTranslate_SelfTest");
+    let _ = std::fs::remove_dir_all(&tmp_theme_dir);
+    let mut ts = AppSettings::load(&tmp_theme_dir);
+    assert_eq!(ts.theme, "dark");
+    ts.theme = "light".to_string();
+    ts.save(&tmp_theme_dir);
+    let ts_reloaded = AppSettings::load(&tmp_theme_dir);
+    assert_eq!(ts_reloaded.theme, "light");
+    let _ = std::fs::write(
+        tmp_theme_dir.join("settings.json"),
+        r#"{"theme":"invalid_mode"}"#,
+    );
+    let ts_fallback = AppSettings::load(&tmp_theme_dir);
+    assert_eq!(ts_fallback.theme, "dark");
+    let _ = std::fs::remove_dir_all(&tmp_theme_dir);
+    sync_win32_popup_menu_theme("light");
+    sync_win32_popup_menu_theme("dark");
+    assert!(CONTENT_ENHANCER_JS.contains("__bananaTranslateSelection"));
+    assert!(CONTENT_ENHANCER_JS.contains("__bananaToggleTranslate"));
+    assert!(CONTENT_ENHANCER_JS.contains("translate_state"));
+    assert!(ui_html::SHELL_HTML.contains("body.theme-light"));
+    assert!(ui_html::SHELL_HTML.contains("dl-ring-svg"));
+    println!("[20/20] Light/Dark/System Theme Engine, Right-Click Selection/Page Translate & SVG Download Ring -> verified=true");
+
+    println!("=== ALL 20 SELF-TESTS PASSED ===");
     0
 }
 
@@ -4286,6 +4442,7 @@ fn main() {
                                     t.favicon_url = BrowserApp::default_favicon_for_url(&url);
                                 }
                                 t.url = url;
+                                t.translated_lang.clear();
                                 pinned_dirty = t.pinned;
                             }
                         }
@@ -4300,6 +4457,33 @@ fn main() {
                         if t.audible != audible {
                             t.audible = audible;
                             app.push_state_to_shell();
+                        }
+                    }
+                }
+                AppEvent::TabContextMenuTranslate {
+                    tab_id,
+                    scope,
+                    target_lang,
+                    text,
+                } => {
+                    if let Some(t) = app.tabs.iter().find(|t| t.id == tab_id) {
+                        if let Some(ref wv) = t.webview {
+                            if scope == "selection" {
+                                if let (Ok(l_json), Ok(t_json)) = (
+                                    serde_json::to_string(&target_lang),
+                                    serde_json::to_string(&text),
+                                ) {
+                                    let js = format!(
+                                        "window.__bananaTranslateSelection && window.__bananaTranslateSelection({l_json}, {t_json});"
+                                    );
+                                    let _ = wv.evaluate_script(&js);
+                                }
+                            } else if let Ok(l_json) = serde_json::to_string(&target_lang) {
+                                let js = format!(
+                                    "window.__bananaToggleTranslate && window.__bananaToggleTranslate({l_json});"
+                                );
+                                let _ = wv.evaluate_script(&js);
+                            }
                         }
                     }
                 }

@@ -43,6 +43,9 @@ pub struct AppSettings {
     /// User-whitelisted hostnames allowed to open popups freely (lowercase, without `www.`).
     #[serde(default)]
     pub popup_allow_hosts: Vec<String>,
+    /// Browser UI & website color theme: `"dark"` (default) | `"light"` | `"system"`.
+    #[serde(default = "default_theme")]
+    pub theme: String,
 }
 
 fn default_lang() -> String {
@@ -71,6 +74,10 @@ fn default_search_engine() -> String {
 
 fn default_popup_mode() -> String {
     "smart".to_string()
+}
+
+fn default_theme() -> String {
+    "dark".to_string()
 }
 
 pub fn normalize_host_key(raw: &str) -> String {
@@ -112,6 +119,7 @@ impl Default for AppSettings {
             open_home_on_startup: false,
             popup_block_mode: default_popup_mode(),
             popup_allow_hosts: Vec::new(),
+            theme: default_theme(),
         }
     }
 }
@@ -144,6 +152,9 @@ impl AppSettings {
                     "smart" | "strict" | "off"
                 ) {
                     parsed.popup_block_mode = "smart".to_string();
+                }
+                if !matches!(parsed.theme.as_str(), "dark" | "light" | "system") {
+                    parsed.theme = "dark".to_string();
                 }
                 parsed.popup_allow_hosts = parsed
                     .popup_allow_hosts

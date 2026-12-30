@@ -14,6 +14,7 @@ use url::Url;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 #[cfg(target_os = "windows")]
 use webview2_com::{
+    ContextMenuRequestedEventHandler, CustomItemSelectedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, WebResourceRequestedEventHandler,
 };
 #[cfg(target_os = "windows")]
@@ -767,6 +768,149 @@ pub fn attach_webview2_audio_monitor<F>(
     }
 }
 
+/// Synchronizes WebView2 `ICoreWebView2Profile::SetPreferredColorScheme` (`Light`, `Dark`, or `Auto`)
+/// so websites (`prefers-color-scheme`) and native WebView2 context menus match Bab's active theme!
+#[cfg(target_os = "windows")]
+pub fn set_webview2_color_scheme(controller: &ICoreWebView2Controller, theme: &str) {
+    unsafe {
+        if let Ok(webview) = controller.CoreWebView2() {
+            if let Ok(webview13) = webview.cast::<ICoreWebView2_13>() {
+                if let Ok(profile) = webview13.Profile() {
+                    let scheme = match theme {
+                        "light" => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
+                        "system" => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO,
+                        _ => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
+                    };
+                    let _ = profile.SetPreferredColorScheme(scheme);
+                }
+            }
+        }
+    }
+}
+
+/// Attaches native Right-Click Translate items (`Translate Selection -> VI / EN` or `Translate Page -> VI / EN`)
+/// directly into WebView2's OS context menu (`ICoreWebView2_11::add_ContextMenuRequested`).
+#[cfg(target_os = "windows")]
+pub fn attach_webview2_translate_context_menu<F>(
+    controller: &ICoreWebView2Controller,
+    ui_is_en: Arc<AtomicBool>,
+    on_translate: F,
+) where
+    F: Fn(&str, &str, String) + 'static,
+{
+    let cb = Rc::new(on_translate);
+    unsafe {
+        let Ok(webview) = controller.CoreWebView2() else {
+            return;
+        };
+        let Ok(webview11) = webview.cast::<ICoreWebView2_11>() else {
+            return;
+        };
+        let Ok(webview2) = webview.cast::<ICoreWebView2_2>() else {
+            return;
+        };
+        let Ok(env) = webview2.Environment() else {
+            return;
+        };
+        let Ok(env9) = env.cast::<ICoreWebView2Environment9>() else {
+            return;
+        };
+
+        let mut token = std::mem::zeroed();
+        let _ = webview11.add_ContextMenuRequested(
+            &ContextMenuRequestedEventHandler::create(Box::new(move |_sender, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let Ok(items) = args.MenuItems() else {
+                    return Ok(());
+                };
+                let Ok(target) = args.ContextMenuTarget() else {
+                    return Ok(());
+                };
+
+                let mut has_sel = BOOL::from(false);
+                let _ = target.HasSelection(&mut has_sel);
+                let sel_text = if has_sel.as_bool() {
+                    let mut pw = PWSTR::null();
+                    if target.SelectionText(&mut pw).is_ok() {
+                        pwstr_to_string_and_free(pw)
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    String::new()
+                };
+                let is_selection = !sel_text.trim().is_empty();
+                let is_en = ui_is_en.load(Ordering::Relaxed);
+
+                let mut count = 0u32;
+                let _ = items.Count(&mut count);
+
+                // Append Separator
+                if let Ok(sep) = env9.CreateContextMenuItem(
+                    &HSTRING::from(""),
+                    None,
+                    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
+                ) {
+                    let _ = items.InsertValueAtIndex(count, &sep);
+                    count += 1;
+                }
+
+                let (lbl_vi, lbl_en) = if is_selection {
+                    if is_en {
+                        (
+                            "🌐 Translate Selection → Vietnamese",
+                            "🌐 Translate Selection → English",
+                        )
+                    } else {
+                        (
+                            "🌐 Dịch đoạn đang chọn → Tiếng Việt",
+                            "🌐 Dịch đoạn đang chọn → Tiếng Anh",
+                        )
+                    }
+                } else if is_en {
+                    (
+                        "🌐 Translate Page → Vietnamese",
+                        "🌐 Translate Page → English",
+                    )
+                } else {
+                    (
+                        "🌐 Dịch toàn trang → Tiếng Việt",
+                        "🌐 Dịch toàn trang → Tiếng Anh",
+                    )
+                };
+
+                let scope = if is_selection { "selection" } else { "page" };
+
+                for (label, target_lang) in [(lbl_vi, "vi"), (lbl_en, "en")] {
+                    if let Ok(menu_item) = env9.CreateContextMenuItem(
+                        &HSTRING::from(label),
+                        None,
+                        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+                    ) {
+                        let cb_clone = cb.clone();
+                        let sel_clone = sel_text.clone();
+                        let mut item_tok = std::mem::zeroed();
+                        let _ = menu_item.add_CustomItemSelected(
+                            &CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+                                cb_clone(scope, target_lang, sel_clone.clone());
+                                Ok(())
+                            })),
+                            &mut item_tok,
+                        );
+                        let _ = items.InsertValueAtIndex(count, &menu_item);
+                        count += 1;
+                    }
+                }
+
+                Ok(())
+            })),
+            &mut token,
+        );
+    }
+}
+
 #[cfg(target_os = "windows")]
 unsafe fn pwstr_to_string_and_free(pw: PWSTR) -> String {
     if pw.is_null() {
@@ -933,11 +1077,114 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
         margin-top: 6px;
         padding: 6px 10px;
         border-left: 3px solid #F5C518;
-        background: rgba(245, 197, 24, 0.10);
+        background: rgba(245, 197, 24, 0.12);
         color: inherit;
         font-size: 0.94em;
         border-radius: 0 6px 6px 0;
         line-height: 1.5;
+      }
+      #banana-sel-pill {
+        position: fixed;
+        z-index: 2147483646;
+        display: none;
+        align-items: center;
+        gap: 4px;
+        padding: 3px 8px;
+        border-radius: 999px;
+        background: #202228;
+        color: #F3F4F6;
+        border: 1px solid rgba(245, 197, 24, 0.55);
+        box-shadow: 0 6px 20px rgba(0,0,0,0.42);
+        font: 600 11.5px/1.2 'Segoe UI', system-ui, -apple-system, sans-serif;
+        user-select: none;
+      }
+      #banana-sel-pill.is-light {
+        background: #FFFFFF;
+        color: #202124;
+        border-color: #DADCE0;
+        box-shadow: 0 6px 20px rgba(32,33,36,0.18);
+      }
+      #banana-sel-pill button {
+        all: unset;
+        cursor: pointer;
+        padding: 2px 6px;
+        border-radius: 999px;
+        font-weight: 700;
+        font-size: 11px;
+      }
+      #banana-sel-pill button:hover {
+        background: rgba(245, 197, 24, 0.22);
+      }
+      #banana-sel-card {
+        position: fixed;
+        z-index: 2147483647;
+        display: none;
+        flex-direction: column;
+        gap: 8px;
+        width: min(370px, calc(100vw - 24px));
+        padding: 12px 14px;
+        border-radius: 13px;
+        background: #202228;
+        color: #F3F4F6;
+        border: 1px solid #3C404B;
+        box-shadow: 0 18px 44px rgba(0,0,0,0.52);
+        font: 400 13px/1.5 'Segoe UI', system-ui, -apple-system, sans-serif;
+        user-select: text;
+      }
+      #banana-sel-card.is-light {
+        background: #FFFFFF;
+        color: #202124;
+        border-color: #DADCE0;
+        box-shadow: 0 16px 40px rgba(32,33,36,0.20);
+      }
+      .banana-sc-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        user-select: none;
+      }
+      .banana-sc-tabs {
+        display: inline-flex;
+        gap: 3px;
+        padding: 2px;
+        border-radius: 999px;
+        background: rgba(128,128,128,0.14);
+      }
+      .banana-sc-tab {
+        all: unset;
+        cursor: pointer;
+        padding: 2px 9px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 700;
+        color: inherit;
+        opacity: 0.72;
+      }
+      .banana-sc-tab.active {
+        background: #1A73E8;
+        color: #FFFFFF;
+        opacity: 1;
+      }
+      .banana-sc-btn {
+        all: unset;
+        cursor: pointer;
+        padding: 2px 8px;
+        border-radius: 7px;
+        font-size: 11px;
+        font-weight: 600;
+        background: rgba(128,128,128,0.15);
+      }
+      .banana-sc-btn:hover {
+        background: rgba(128,128,128,0.26);
+      }
+      .banana-sc-body {
+        max-height: 195px;
+        overflow-y: auto;
+        font-size: 13px;
+        line-height: 1.52;
+        white-space: pre-wrap;
+        word-break: break-word;
       }
       #banana-audio-only-banner {
         position: fixed;
@@ -1102,33 +1349,73 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
     }
   };
 
-  // 4. Smart Bidirectional Bilingual Inline Translator (Alt + A or Menu)
-  // Automatically detects Vietnamese vs Foreign/English text so EN pages always translate to VI (and VI pages translate to EN)!
+  // 4. Smart Bidirectional & Explicit Target-Language Translator (Right-Click Selection, Page VI/EN & Alt+A)
   const hasVietnameseChars = (s) => /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i.test(s);
+  let bananaThemePref = window.__bananaTheme || 'dark';
+  const isEffectiveLightTheme = () => {
+    if (bananaThemePref === 'light') return true;
+    if (bananaThemePref === 'dark') return false;
+    return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
+  };
+  window.__bananaSyncTheme = function(nextTheme) {
+    if (nextTheme) bananaThemePref = String(nextTheme).toLowerCase();
+    const light = isEffectiveLightTheme();
+    const pill = document.getElementById('banana-sel-pill');
+    const card = document.getElementById('banana-sel-card');
+    if (pill) pill.classList.toggle('is-light', light);
+    if (card) card.classList.toggle('is-light', light);
+  };
+
   let bilingualEnabled = false;
-  window.__bananaToggleTranslate = async function() {
+  let activePageTransLang = '';
+  let pageTransRunId = 0;
+
+  const notifyTranslateState = (active, lang) => {
+    if (window.ipc && window === window.top) {
+      window.ipc.postMessage(JSON.stringify({
+        type: 'translate_state',
+        active: !!active,
+        lang: active ? (lang || '') : ''
+      }));
+    }
+  };
+
+  const clearInlinePageTranslations = () => {
+    pageTransRunId += 1;
+    document.querySelectorAll('.banana-bilingual-trans').forEach(el => el.remove());
+    document.querySelectorAll('[data-banana-translated]').forEach(el => el.removeAttribute('data-banana-translated'));
+    bilingualEnabled = false;
+    activePageTransLang = '';
+    notifyTranslateState(false, '');
+  };
+
+  window.__bananaToggleTranslate = async function(explicitLang) {
     const isEn = (window.__bananaLang || 'en') !== 'vi';
-    if (bilingualEnabled) {
-      document.querySelectorAll('.banana-bilingual-trans').forEach(el => el.remove());
-      document.querySelectorAll('[data-banana-translated]').forEach(el => el.removeAttribute('data-banana-translated'));
-      bilingualEnabled = false;
+    const req = explicitLang ? String(explicitLang).toLowerCase() : 'toggle';
+
+    if (req === 'off' || (req === 'toggle' && bilingualEnabled)) {
+      clearInlinePageTranslations();
       if (window.ipc) window.ipc.postMessage(JSON.stringify({
         type: 'toast',
-        message: isEn ? 'Inline bilingual translation hidden.' : 'Đã ẩn bản dịch song ngữ.'
+        message: isEn ? 'Inline translation hidden.' : 'Đã ẩn bản dịch trên trang.'
       }));
       return;
     }
-    bilingualEnabled = true;
+
+    // If already translated into the opposite language, clear old spans first so we re-translate cleanly!
+    if (bilingualEnabled) {
+      clearInlinePageTranslations();
+    }
+
     const candidates = Array.from(document.querySelectorAll('article p, main p, p, h1, h2, h3, li'))
       .filter(el => {
         if (el.hasAttribute('data-banana-translated')) return false;
         const txt = (el.innerText || '').trim();
-        return txt.length >= 24 && txt.length <= 700 && el.offsetParent !== null;
+        return txt.length >= 20 && txt.length <= 750 && el.offsetParent !== null;
       })
-      .slice(0, 18);
+      .slice(0, 22);
 
     if (candidates.length === 0) {
-      bilingualEnabled = false;
       if (window.ipc) window.ipc.postMessage(JSON.stringify({
         type: 'toast',
         message: isEn ? 'No readable paragraphs found on this page to translate.' : 'Không tìm thấy đoạn văn bản để dịch.'
@@ -1136,20 +1423,26 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
       return;
     }
 
-    // Decide target language automatically from sample text: if sample is Vietnamese -> translate to English ('en'), else -> translate to Vietnamese ('vi')!
     const sampleText = candidates.slice(0, 4).map(el => el.innerText || '').join(' ');
-    const lang = hasVietnameseChars(sampleText) ? 'en' : 'vi';
+    const lang = (req === 'vi' || req === 'en')
+      ? req
+      : (hasVietnameseChars(sampleText) ? 'en' : 'vi');
     const targetLabel = lang === 'vi' ? (isEn ? 'Vietnamese' : 'Tiếng Việt') : (isEn ? 'English' : 'Tiếng Anh');
+
+    bilingualEnabled = true;
+    activePageTransLang = lang;
+    const myRun = ++pageTransRunId;
+    notifyTranslateState(true, lang);
 
     if (window.ipc) window.ipc.postMessage(JSON.stringify({
       type: 'toast',
       message: isEn
-        ? ('🌐 Translating ' + candidates.length + ' paragraphs inline → ' + targetLabel + '...')
-        : ('🌐 Đang dịch song ngữ ' + candidates.length + ' đoạn → ' + targetLabel + '...')
+        ? ('🌐 Translating ' + candidates.length + ' paragraphs → ' + targetLabel + '...')
+        : ('🌐 Đang dịch ' + candidates.length + ' đoạn trên trang → ' + targetLabel + '...')
     }));
 
     for (const el of candidates) {
-      if (!bilingualEnabled) break;
+      if (!bilingualEnabled || myRun !== pageTransRunId) break;
       const text = (el.innerText || '').trim();
       el.setAttribute('data-banana-translated', '1');
       try {
@@ -1157,7 +1450,7 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
         const res = await fetch(endpoint);
         const data = await res.json();
         const translated = Array.isArray(data?.[0]) ? data[0].map(part => part[0]).join('') : '';
-        if (translated && translated.toLowerCase() !== text.toLowerCase()) {
+        if (bilingualEnabled && myRun === pageTransRunId && translated && translated.toLowerCase() !== text.toLowerCase()) {
           const span = document.createElement('span');
           span.className = 'banana-bilingual-trans';
           span.textContent = '🍌 ' + translated;
@@ -1166,6 +1459,183 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
       } catch (_) {}
     }
   };
+
+  // 4A-2. Floating Selection Translator Card & Quick Selection Pill (Windows Right-Click + macOS WKWebView)
+  if (window === window.top) {
+    let lastAnchorX = Math.round((window.innerWidth || 800) / 2 - 160);
+    let lastAnchorY = 96;
+    let activeSelSourceText = '';
+    let activeSelTargetLang = 'vi';
+    let lastTranslatedOutput = '';
+
+    const clampCardPos = (x, y) => {
+      const vw = window.innerWidth || 800;
+      const vh = window.innerHeight || 600;
+      return {
+        left: Math.max(12, Math.min(x, vw - 384)),
+        top: Math.max(12, Math.min(y, vh - 220))
+      };
+    };
+
+    const ensureSelectionUi = () => {
+      injectCosmeticShield();
+      let pill = document.getElementById('banana-sel-pill');
+      if (!pill && document.body) {
+        pill = document.createElement('div');
+        pill.id = 'banana-sel-pill';
+        pill.className = isEffectiveLightTheme() ? 'is-light' : '';
+        pill.innerHTML = '<span>🍌</span><button type="button" data-tl="vi">→ VI</button><span style="opacity:0.35">|</span><button type="button" data-tl="en">→ EN</button>';
+        pill.addEventListener('mousedown', (ev) => { ev.stopPropagation(); });
+        pill.querySelectorAll('button[data-tl]').forEach(btn => {
+          btn.addEventListener('click', (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            const tl = btn.getAttribute('data-tl') || 'vi';
+            const txt = (window.getSelection && window.getSelection().toString().trim()) || activeSelSourceText;
+            pill.style.display = 'none';
+            if (txt) window.__bananaTranslateSelection(tl, txt);
+          });
+        });
+        document.body.appendChild(pill);
+      }
+
+      let card = document.getElementById('banana-sel-card');
+      if (!card && document.body) {
+        card = document.createElement('div');
+        card.id = 'banana-sel-card';
+        card.className = isEffectiveLightTheme() ? 'is-light' : '';
+        card.innerHTML = `
+          <div class="banana-sc-top">
+            <div class="banana-sc-tabs">
+              <button type="button" class="banana-sc-tab active" data-sc-lang="vi">🇻🇳 Tiếng Việt</button>
+              <button type="button" class="banana-sc-tab" data-sc-lang="en">🇺🇸 English</button>
+            </div>
+            <div style="display:flex;align-items:center;gap:5px">
+              <button type="button" class="banana-sc-btn" id="banana-sc-copy">📋 Copy</button>
+              <button type="button" class="banana-sc-btn" id="banana-sc-close">✕</button>
+            </div>
+          </div>
+          <div class="banana-sc-body" id="banana-sc-body">...</div>
+        `;
+        card.addEventListener('mousedown', (ev) => { ev.stopPropagation(); });
+        card.querySelectorAll('[data-sc-lang]').forEach(tabBtn => {
+          tabBtn.addEventListener('click', () => {
+            const tl = tabBtn.getAttribute('data-sc-lang') || 'vi';
+            if (activeSelSourceText) window.__bananaTranslateSelection(tl, activeSelSourceText);
+          });
+        });
+        card.querySelector('#banana-sc-copy').addEventListener('click', async (ev) => {
+          const btn = ev.currentTarget;
+          if (!lastTranslatedOutput) return;
+          try {
+            await navigator.clipboard.writeText(lastTranslatedOutput);
+            btn.textContent = '✓ Copied';
+            setTimeout(() => { btn.textContent = '📋 Copy'; }, 1400);
+          } catch (_) {}
+        });
+        card.querySelector('#banana-sc-close').addEventListener('click', () => {
+          card.style.display = 'none';
+        });
+        document.body.appendChild(card);
+      }
+      return { pill, card };
+    };
+
+    window.__bananaTranslateSelection = async function(targetLang, explicitText) {
+      const isEn = (window.__bananaLang || 'en') !== 'vi';
+      const rawText = (explicitText || (window.getSelection && window.getSelection().toString()) || activeSelSourceText || '').trim();
+      if (!rawText) {
+        window.__bananaToggleTranslate(targetLang);
+        return;
+      }
+      activeSelSourceText = rawText.slice(0, 1800);
+      activeSelTargetLang = targetLang === 'en' ? 'en' : 'vi';
+
+      const { pill, card } = ensureSelectionUi();
+      if (pill) pill.style.display = 'none';
+      if (!card) return;
+
+      card.classList.toggle('is-light', isEffectiveLightTheme());
+      card.querySelectorAll('[data-sc-lang]').forEach(b => {
+        b.classList.toggle('active', b.getAttribute('data-sc-lang') === activeSelTargetLang);
+      });
+      const bodyEl = card.querySelector('#banana-sc-body');
+      bodyEl.textContent = isEn ? 'Translating selection...' : 'Đang dịch đoạn văn bản...';
+
+      const pos = clampCardPos(lastAnchorX, lastAnchorY);
+      card.style.left = pos.left + 'px';
+      card.style.top = pos.top + 'px';
+      card.style.display = 'flex';
+
+      try {
+        const endpoint = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl='
+          + encodeURIComponent(activeSelTargetLang) + '&dt=t&q=' + encodeURIComponent(activeSelSourceText);
+        const res = await fetch(endpoint);
+        const data = await res.json();
+        const translated = Array.isArray(data?.[0]) ? data[0].map(part => part[0]).join('') : '';
+        lastTranslatedOutput = translated || activeSelSourceText;
+        bodyEl.textContent = lastTranslatedOutput;
+      } catch (err) {
+        bodyEl.textContent = isEn ? 'Translation unavailable offline.' : 'Không thể kết nối máy chủ dịch.';
+      }
+    };
+
+    document.addEventListener('mouseup', (e) => {
+      if (e.button !== 0) return;
+      setTimeout(() => {
+        const sel = window.getSelection ? window.getSelection() : null;
+        const txt = sel ? sel.toString().trim() : '';
+        const pill = document.getElementById('banana-sel-pill');
+        if (!txt || txt.length < 2 || (e.target && e.target.closest && e.target.closest('input, textarea, [contenteditable="true"], #banana-sel-card, #banana-sel-pill'))) {
+          if (pill) pill.style.display = 'none';
+          return;
+        }
+        activeSelSourceText = txt.slice(0, 1800);
+        try {
+          const rect = sel.getRangeAt(0).getBoundingClientRect();
+          lastAnchorX = Math.max(12, Math.round(rect.left));
+          lastAnchorY = Math.round(rect.bottom + 8);
+        } catch (_) {
+          lastAnchorX = e.clientX;
+          lastAnchorY = e.clientY + 14;
+        }
+        const ui = ensureSelectionUi();
+        if (ui.pill) {
+          ui.pill.classList.toggle('is-light', isEffectiveLightTheme());
+          const vw = window.innerWidth || 800;
+          const vh = window.innerHeight || 600;
+          ui.pill.style.left = Math.max(10, Math.min(lastAnchorX, vw - 130)) + 'px';
+          ui.pill.style.top = Math.max(10, Math.min(lastAnchorY, vh - 40)) + 'px';
+          ui.pill.style.display = 'inline-flex';
+        }
+      }, 15);
+    });
+
+    document.addEventListener('contextmenu', (e) => {
+      lastAnchorX = e.clientX;
+      lastAnchorY = e.clientY + 10;
+      const sel = window.getSelection ? window.getSelection().toString().trim() : '';
+      if (sel.length >= 2) activeSelSourceText = sel.slice(0, 1800);
+    }, true);
+
+    document.addEventListener('mousedown', (e) => {
+      const pill = document.getElementById('banana-sel-pill');
+      const card = document.getElementById('banana-sel-card');
+      if (pill && (!e.target || !pill.contains(e.target))) pill.style.display = 'none';
+      if (card && card.style.display !== 'none' && (!e.target || !card.contains(e.target)) && e.button === 0) {
+        card.style.display = 'none';
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        const pill = document.getElementById('banana-sel-pill');
+        const card = document.getElementById('banana-sel-card');
+        if (pill) pill.style.display = 'none';
+        if (card) card.style.display = 'none';
+      }
+    });
+  }
 
   // Keyboard shortcuts inside content tab (Alt+A / Option+A bilingual translate, Ctrl/Cmd+T new tab, Ctrl/Cmd+W close tab, Ctrl/Cmd+L focus Omnibox)
   const IS_MAC_TAB = /Mac|iPhone|iPod|iPad/i.test(navigator.platform || navigator.userAgent || '');

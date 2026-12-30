@@ -2,6 +2,14 @@
 
 All notable changes to **Banana Browser** are documented in this file.
 
+## [0.9.6] - 2026-12-30
+
+### Added
+- **Right-Click Selection & Full-Page Translation (`→ Vietnamese / English`) (`src/shield.rs` + `src/main.rs`)**: Added native OS WebView2 context menu commands (`ICoreWebView2_11::add_ContextMenuRequested` + `ICoreWebView2Environment9::CreateContextMenuItem`) and a cross-platform floating selection quick-pill (`🍌 → VI | → EN`) + floating result card (`[🇻🇳 Tiếng Việt | 🇺🇸 English]` toggle, `📋 Copy`, and `Esc` dismiss) alongside explicit `VI` / `EN` full-page inline translation.
+- **Contextual Zero-Clutter Omnibox Translate Pill (`src/ui_html.rs` + `src/main.rs`)**: Hid the Omnibox translate button by default; it now illuminates only when the active tab has inline page translation enabled (clicking restores the original page in 1 click), paired with quick `→ VI` / `→ EN` action pills in the `⋮` Menu.
+- **Chrome-Style Animated SVG Circular Download Progress Ring (`src/ui_html.rs`)**: Upgraded `#dl-toolbar-btn` with a `28×28px` radial SVG progress ring featuring orbital indeterminate spinning during stream extraction, real-time `0%–100%` `stroke-dashoffset` fill during 4-thread / `yt-dlp` downloads, and a `3.6s` emerald `✓` completion ring flash returning to `0% CPU/GPU` when idle.
+- **Chrome Material You Light / Dark / System (`Auto`) Theme Engine (`src/ui_html.rs` + `src/settings.rs` + `src/bookmarks.rs` + `src/shield.rs`)**: Added a full crisp Light theme (`body.theme-light`), 3-way `🌙 Dark · ☀️ Light · 💻 Auto` selector in `⋮` Menu (`settings.json`), live `prefers-color-scheme` OS listener, native Win32 `uxtheme.dll` popup menu theme sync (`ForceLight` / `ForceDark` / `AllowDark`), `tao::window::Theme` window frame sync, WebView2 `ICoreWebView2Profile::SetPreferredColorScheme` website sync, and `20/20` deterministic self-tests.
+
 ## [0.9.5] - 2026-12-29
 
 ### Added

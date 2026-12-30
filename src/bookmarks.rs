@@ -1501,31 +1501,45 @@ impl BookmarkManager {
     }
 }
 
-/// Enables sleek Windows 10/11 Native Dark Mode on Win32 `CreatePopupMenu` (`uxtheme.dll` ordinals 135 & 136)
-/// so popup menus harmonize with Banana Browser's `#1F2024` Chrome Material Dark UI!
+static WIN32_MENU_THEME_MODE: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(-1);
+
+/// Synchronizes Windows 10/11 Win32 `CreatePopupMenu` theme (`uxtheme.dll` ordinals 135 & 136):
+/// - `"light"` -> `3` (`ForceLight`)
+/// - `"system"` -> `1` (`AllowDark`, follows OS theme)
+/// - `"dark"` -> `2` (`ForceDark`)
 #[cfg(target_os = "windows")]
-fn ensure_win32_dark_popup_menus() {
-    use std::sync::Once;
+pub fn sync_win32_popup_menu_theme(theme: &str) {
+    use std::sync::atomic::Ordering;
     use windows::core::{HSTRING, PCSTR};
     use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
-    static INIT: Once = Once::new();
-    INIT.call_once(|| unsafe {
+    let desired_mode = match theme {
+        "light" => 3,
+        "system" => 1,
+        _ => 2,
+    };
+    if WIN32_MENU_THEME_MODE.swap(desired_mode, Ordering::Relaxed) == desired_mode {
+        return;
+    }
+
+    unsafe {
         let dll = HSTRING::from("uxtheme.dll");
         if let Ok(hmod) = LoadLibraryW(&dll) {
-            // Ordinal 135: `SetPreferredAppMode(2 = ForceDark)` on Windows 10 1903+ & Windows 11
             if let Some(proc_135) = GetProcAddress(hmod, PCSTR::from_raw(135usize as *const u8)) {
                 let set_mode: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(proc_135);
-                let _ = set_mode(2);
+                let _ = set_mode(desired_mode);
             }
-            // Ordinal 136: `FlushMenuThemes()`
             if let Some(proc_136) = GetProcAddress(hmod, PCSTR::from_raw(136usize as *const u8)) {
                 let flush_themes: unsafe extern "system" fn() = std::mem::transmute(proc_136);
                 flush_themes();
             }
         }
-    });
+    }
 }
+
+#[cfg(not(target_os = "windows"))]
+pub fn sync_win32_popup_menu_theme(_theme: &str) {}
 
 #[cfg(target_os = "windows")]
 unsafe fn populate_win32_hmenu(
@@ -1588,7 +1602,6 @@ pub fn show_native_bookmark_popup_menu(
     if entries.is_empty() {
         return None;
     }
-    ensure_win32_dark_popup_menus();
 
     unsafe {
         let menu = CreatePopupMenu().ok()?;

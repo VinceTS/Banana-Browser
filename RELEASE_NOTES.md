@@ -1,4 +1,4 @@
-# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.9.5`)
+# Banana Browser — Release Notes & Complete Version History (`v0.1.0` → `v0.9.6`)
 
 ![Banana Browser Open-Source Rust Engine](docs/media/banana_brand_banner.png)
 
@@ -6,7 +6,22 @@
 
 ---
 
-## `v0.9.5` *(Latest Release — 3-Layer Smart Popup & Anti-Click-Hijack Shield, `Smart / Strict / Off` Modes, OAuth Pass-Through & 1-Click `Open Once`)*
+## `v0.9.6` *(Latest Release — Right-Click Selection & Page Translate `VI / EN`, Zero-Clutter Contextual Omnibox, Chrome SVG Circular Download Ring & `Light / Dark / Auto` Theme)*
+
+- **Cross-Platform Editions**:
+  - **🍎 `BananaBrowser-macOS-Universal.dmg` *(Recommended for all Macs — Apple Silicon M1/M2/M3/M4 & Intel x86_64)***: Drag-and-drop Retina `Banana Browser.app` disk image powered by Apple's OS-shared `WKWebView` engine (`~4.05 MB` download).
+  - **🍎 `BananaBrowser-macOS-AppleSilicon-arm64.dmg` *(Ultra-Light M1/M2/M3/M4 Native Edition)***: Pure `arm64` native build (`~2.48 MB`) for Apple Silicon MacBooks, Mac mini, and Mac Studio.
+  - **🪟 `BananaBrowser-Setup-x64.exe` (`~3.45 MB` — Recommended for Windows 10/11)**: 1-Click Zero-UAC Windows installer (`< 0.25s`), automatically creates **Desktop** & **Start Menu** shortcuts, registers in *Windows Installed Apps*, and registers **Windows Default Browser** capabilities (`HTTP`, `HTTPS`, `.html`, `.pdf`).
+  - **🪟 `BananaBrowser-Portable-x64.exe` (`~3.45 MB`)**: Zero-install standalone Windows executable.
+- **What's New in `v0.9.6` (🇬🇧 English & 🇻🇳 Tiếng Việt)**:
+  1. **Right-Click Selection & Full-Page Translate (`→ Vietnamese / English` — `src/shield.rs` · `src/main.rs`)**: Highlight any text and right-click (or tap the subtle `🍌 → VI | → EN` selection pill) to open an instant floating translation popover with live **`[🇻🇳 Tiếng Việt | 🇺🇸 English]`** switching and 1-click **`📋 Copy`**. Right-clicking anywhere without a text selection offers **`🌐 Translate Page → Vietnamese`** and **`🌐 Translate Page → English`**.
+  2. **Clean Contextual Omnibox Translate Pill (`src/ui_html.rs`)**: The Omnibox translate icon now stays completely hidden during normal browsing to keep the URL bar clean, appearing **only when page translation is active** on the current tab so you can restore the original page in 1 click (with quick `→ VI` / `→ EN` triggers also available in the `⋮` Menu and via `Alt+A` / `⌥+A`).
+  3. **Chrome-Style Circular Download Progress Ring (`src/ui_html.rs`)**: Upgraded the toolbar Downloads button with an animated `28×28px` SVG radial ring—spinning smoothly while `yt-dlp` extracts streams, filling `0% → 100%` in real time during active downloads, flashing an emerald **`✓`** ring for `3.6s` upon completion, and returning to **`0% CPU/GPU`** when idle.
+  4. **Chrome Material You `Light · Dark · Auto` Themes (`src/ui_html.rs` · `src/settings.rs` · `src/bookmarks.rs`)**: Switch effortlessly between **Dark (`🌙`)**, **Light (`☀️`)**, and **System (`Auto`)** right from the `⋮` Menu—synchronizing the tab strip, Pill Omnibox, Speed Dial cards, Win32/macOS native context menus, and website `prefers-color-scheme` (`20/20` deterministic self-tests).
+
+---
+
+## `v0.9.5` *(3-Layer Smart Popup & Anti-Click-Hijack Shield, `Smart / Strict / Off` Modes, OAuth Pass-Through & 1-Click `Open Once`)*
 
 - **Cross-Platform Editions**:
   - **🍎 `BananaBrowser-macOS-Universal.dmg` *(Recommended for all Macs — Apple Silicon M1/M2/M3/M4 & Intel x86_64)***: Drag-and-drop Retina `Banana Browser.app` disk image powered by Apple's OS-shared `WKWebView` engine (`~4.0 MB` download).
