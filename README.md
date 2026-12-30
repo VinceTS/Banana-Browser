@@ -2,15 +2,16 @@
 
 <img src="docs/media/banana_brand_banner.png" alt="Banana Browser — Ultra-Lightweight Rust Web Browser" width="100%" />
 
-# Banana Browser
+# Banana Browser (`Bab` · `v1.0.0`)
 
-**The Open-Source Cross-Platform Rust Desktop Browser (`Windows` & `macOS Universal`) Featuring a Frameless Chrome Material UI + `28px` Bookmarks Bar (`Ctrl+D`), 1-Click Brave / Chrome / Edge Bookmarks & Settings Importer, 1-Click Windows & macOS Default Browser Engine with Single-Instance Tab Forwarding, Minimal RAM (`~71 MB`), Native `adblock-rust` + Secure DNS (`DoH + TLS 1.3 ECH`), Single-Window Multi-Account Isolation with Per-Profile HTTP/SOCKS5 Proxy (`ip:port:user:pass`), and TikTok / YouTube / 4-Thread Media Downloading.**
+**The Open-Source Cross-Platform Rust Desktop Browser (`Windows 10/11` & `macOS Universal`) — `3.83 MB` 1-Click Setup, `36.5 MB` Cold-Start Physical RAM, Frameless Chrome Material You `Light / Dark / Auto` UI, Smart Frecency Omnibox (`vnex → vnexpress.net`) & `Ctrl+H` History, `28px` Per-Profile Bookmarks Bar + Multi-Level Folder CRUD (`📁+`) & 1-Click Brave/Chrome Importer, 24 Isolated Multi-Account Profiles with Per-Profile HTTP/SOCKS5 Proxy, Manifest V3-Immune `adblock-rust` + 3-Layer Smart Popup Shield + 1-Click Secure DNS (`DoH + TLS 1.3 ECH`), CSP-Immune Native Rust Right-Click Translator (`EN ↔ VI`), 4-Thread Media Downloader with SmartScreen `Mark-of-the-Web`, and a Built-In Zero-Node.js `Bab MCP` Server (`--mcp`) with Rust Profile-Scoped AI Firewall.**
 
+[![Version: v1.0.0](https://img.shields.io/badge/Release-v1.0.0-F5C518.svg?style=flat-square)](https://github.com/duongbirken2510/Banana-Browser/releases/tag/v1.0.0)
 [![License: MIT](https://img.shields.io/badge/License-MIT-F5C518.svg?style=flat-square)](LICENSE)
-[![Built with Rust](https://img.shields.io/badge/Engine-Rust%20%2B%20WebView2%20%2F%20WKWebView-0B0D11?style=flat-square&logo=rust)](Cargo.toml)
-[![Adblock Core](https://img.shields.io/badge/Shield-Brave%20adblock--rust%20v0.14-10B981?style=flat-square)](src/shield.rs)
-[![Windows & macOS](https://img.shields.io/badge/Platforms-Windows%20x64%20%C2%B7%20macOS%20Universal-F5C518?style=flat-square)](https://github.com/duongbirken2510/Banana-Browser/releases/latest)
-[![Cold-Start RAM](https://img.shields.io/badge/Cold--Start%20RAM-71.4%20MB-3B82F6?style=flat-square)](src/memory.rs)
+[![Built with Rust](https://img.shields.io/badge/Engine-Rust%20%2B%20Evergreen%20WebView2%20%2F%20WKWebView-0B0D11?style=flat-square&logo=rust)](Cargo.toml)
+[![AI Agent MCP](https://img.shields.io/badge/AI%20Agent-Native%20Rust%20MCP%20(--mcp)-8B5CF6?style=flat-square)](src/mcp.rs)
+[![Adblock Core](https://img.shields.io/badge/Shield-Brave%20adblock--rust%20v0.14%20%2B%20SmartScreen-10B981?style=flat-square)](src/shield.rs)
+[![Cold-Start RAM](https://img.shields.io/badge/Cold--Start%20RAM-36.5%20MB-3B82F6?style=flat-square)](docs/benchmarks/BENCHMARK_REPORT_EN.md)
 
 [**Download Windows 1-Click Setup (`.EXE`)**](https://github.com/duongbirken2510/Banana-Browser/releases/latest/download/BananaBrowser-Setup-x64.exe) · [**Download macOS Universal (`.DMG` — Apple Silicon & Intel)**](https://github.com/duongbirken2510/Banana-Browser/releases/latest/download/BananaBrowser-macOS-Universal.dmg) · [**Windows Portable `.EXE`**](https://github.com/duongbirken2510/Banana-Browser/releases/latest/download/BananaBrowser-Portable-x64.exe) · [**Watch 1080p Promo (English)**](docs/media/banana_browser_promo.mp4) · [**Video Giới Thiệu (Tiếng Việt)**](docs/media/banana_browser_promo_vi.mp4) · [**Technical Whitepaper**](info/Introduce_BananaBrowser.md) · [**Privacy Policy**](PRIVACY.md) · [**Product Page**](https://duongbirken.deta.vn/banana-browser)
 
@@ -33,40 +34,90 @@
 
 ---
 
-## Why Banana Browser?
+## Why Banana Browser (`Bab`)?
 
-Modern web browsers have turned into memory-hungry operating systems—bundling 150+ MB Chromium copies, running persistent background telemetry daemons, displaying sponsored newsfeeds on every New Tab, and crippling extension-based ad blockers through **Manifest V3**. Meanwhile, opening 5 separate work or store accounts in Chrome forces you to launch **5 separate profile windows**, burning **2.5 – 3.8 GB of RAM**.
+Modern web browsers have turned into memory-hungry operating systems—bundling 150–300+ MB Chromium copies, running persistent background update/telemetry daemons, displaying sponsored newsfeeds on every New Tab, and crippling extension-based ad blockers through **Manifest V3**. Meanwhile, opening 5 separate work or store accounts in Chrome forces you to launch **5 separate profile windows** burning **3.5 – 4.0 GB of RAM**, and letting AI Agents control Chrome over CDP exposes your entire personal browser (banking, primary Gmail, private cookies) with zero profile sandboxing.
 
-**Banana Browser** rethinks desktop browsing from first principles in **Rust**:
+**Banana Browser (`Bab` `v1.0.0`)** rethinks desktop & human+AI browsing from first principles in **Rust**:
 
-1. **2.88 MB 1-Click Setup & 71.4 MB Cold-Start RAM**: Uses a `2.40 MB` zero-GC Rust native host paired with the OS-shared WebView2 runtime—delivering full hardware-accelerated 4K60fps video (`AV1`/`VP9`/`HEVC`) at **~75% lower baseline memory** than Chrome.
-2. **Manifest V3-Immune Native Adblocking (`adblock-rust` v0.14) & 1-Click Secure DNS (`DoH + TLS 1.3 ECH`)**: Executes Brave's Zero-Copy FlatBuffers adblock engine directly at the COM network boundary (`ICoreWebView2::WebResourceRequested`) and pairs it with **1-Click Encrypted DNS-over-HTTPS** (`Cloudflare 1.1.1.1`, `AdGuard DNS`, `Google 8.8.8.8`) + **TLS 1.3 Encrypted Client Hello (`ECH`)** using literal-IP bootstrap (`0 MB` extra RAM, zero background WARP daemons, zero ISP UDP/53 DNS poisoning).
-3. **Custom Multi-Account Profile Manager + Per-Profile HTTP & SOCKS5 Proxy in One Window (`Create · Edit · Proxy · Test IP · Clear · Delete`)**: Create up to 24 completely isolated cookie jars, `localStorage`, and `IndexedDB` profiles with custom names, 8 Chrome Avatar Ring colors, and **dedicated per-profile HTTP or SOCKS5 Authenticated Proxies** (`ip:port:user:pass`, `socks5://user:pass@ip:port`, `socks5:ip:port:user:pass`, or `ip:port`)—powered by a zero-popup local Rust relay (`127.0.0.1`), WebRTC IP-leak protection (`disable_non_proxied_udp`), remote SOCKS5 DNS (`ATYP = 0x03`), and a **1-Click Live Exit IP & Latency Tester** right inside the profile drawer.
-4. **True `0-MB` Tab Hibernation & Hard Gaming RAM Cap**: Automatically tears down idle background tab renderers (`0 MB` RAM) while preserving authenticated Container sessions, trims physical memory via Win32 `EmptyWorkingSet`, schedules background processes onto CPU efficiency cores (`EcoQoS`), and enforces hard RAM ceilings (`500 MB` / `800 MB` / `1.2 GB`) while you game or stream.
-5. **Audio-Only `0% GPU` Video Mode & Instant `PiP`**: Listen to YouTube music, podcasts, or lectures in the background with video frame painting suspended (`~0% GPU` load, zero FPS drops in games), or pop any video into an Always-on-Top Picture-in-Picture frame in 1 click.
-6. **Chrome-Grade Frameless Material UI & Smart Bidirectional `Alt + A` Translation**: Merges the Windows titlebar directly into a **frameless connected Material You tab strip** (`— ▢ ✕`, liquid inverted bottom tab fillets, real website favicons, 100% crisp `1.65px` monochrome SVG vector icons with zero emoji clutter, a `999px` full-pill Omnibox without distracting counters, and a right-side Chrome Profile Avatar Ring), paired with **auto-detecting `EN ↔ VI` inline paragraph translation**, **1-Click Offline Article Digest**, **Automatic URL Tracker Stripping** (`fbclid`, `gclid`, `ttclid`, `utm_*`), and an **Offline Sub-Millisecond Anti-Phishing Shield**.
-7. **Zero-Bloat Silent OTA Self-Updater (`WinHTTP` TLS 1.3)**: Checks GitHub Releases silently 5 seconds after boot using native Windows TLS (`0 KB` third-party HTTP crate bloat), pre-stages & verifies PE64 (`MZ`/`PE\0\0`) integrity in `%TEMP%`, illuminates a non-intrusive `⬆️ Update` badge, and applies updates with **1-Click Atomic Hot-Swap & Auto-Restart**.
-8. **1-Click Zero-UAC Windows Setup & Retina Desktop Icon (`BananaBrowser-Setup-x64.exe`)**: Installs cleanly to `%LOCALAPPDATA%\Programs\BananaBrowser\`, automatically creates **Windows Desktop & Start Menu shortcuts** (OneDrive-redirect safe via `SHGetKnownFolderPath`), embeds a 6-layer Retina `.ICO` (`16px → 256px`), and registers a 1-click uninstaller in Windows *Installed Apps*—alongside a zero-install `BananaBrowser-Portable-x64.exe` edition.
-9. **TikTok, YouTube & HTML5 Smart Media Grabber + 4-Thread Turbo Downloader (`src/downloader.rs`)**: Real-time SPA URL synchronization (`pushState`/`replaceState`) + authenticated browser-session TikTok CDN `.mp4` capture (`v16-webapp-prime` / `tiktokcdn`), 1-click YouTube Watch/Shorts & Reels `MP4` / `Audio` extraction (auto-enabling official `yt-dlp.exe` with Node.js EJS runtime support), and **4 parallel `WinHTTP` TLS 1.3 byte-range connections** for open HTML5 `.mp4`, `.mp3`, and `.m3u8` streams—keeping the core MIT repo 100% DMCA-clean and under `3 MB`.
-10. **Chrome-Style `28px` Bookmarks Bar (`Ctrl+D`), 1-Click Brave / Chrome / Edge Importer & Default Browser Engine (`src/bookmarks.rs` · `src/installer.rs`)**: Auto-detects installed **Brave**, **Google Chrome**, **Microsoft Edge**, **Cốc Cốc**, or Netscape `.HTML` exports and migrates **Bookmarks, Folders, Multi-Account Profiles, Brave Shields Custom Adblock Rules, Default Search Engine (`Google` / `Brave` / `DuckDuckGo` / `Bing`), and Secure DNS (`DoH`)** in 1 click—paired with zero-UAC Windows 10/11 & macOS Default Browser registration (`http`, `https`, `.html`, `.pdf`, `.svg`, `.webp`) and `< 5 ms` **Single-Instance Tab Forwarding** from Zalo, Telegram, Messenger, and Office into your already-open window.
+1. **`3.83 MB` 1-Click Setup & `36.5 MB` Cold-Start Physical RAM (`src/memory.rs`)**: Pairs a zero-GC Rust native orchestrator with the OS-shared **Evergreen WebView2** (Windows 10/11) and **Apple `WKWebView`** (macOS Universal) runtime—delivering hardware-accelerated 4K60fps video (`AV1`/`VP9`/`HEVC`) at **`7.6×` lower cold-start RAM** than Chrome (`36.5 MB` vs `277.4 MB`) and **`33.2×` lower sleeping-tab RAM** (`89.4 MB` vs `2,968.9 MB` across 13 background tabs).
+2. **Built-In Zero-Node.js `Bab MCP` Server & Rust Profile-Scoped AI Firewall (`v1.0.0` · `src/mcp.rs`)**: Ships a native Rust **Model Context Protocol (`JSON-RPC 2.0` over `stdio`)** server inside the `3.83 MB` binary (`BananaBrowser.exe --mcp`) for **Claude Desktop, Cursor, Antigravity, and Windsurf**—requiring **0 Node.js / 0 Python / 0 Chromium downloads**. Cuts LLM token usage by **`~85%`** via ad-free **Clean Markdown + numbered interactive `[ref=1..N]` targets**, auto-hibernates finished AI research tabs to **`0 MB` RAM**, and enforces a **Rust Profile AI Firewall** (`Personal` & `Private` locked by default, 256-bit `BCryptGenRandom` bearer token, `HTTP 403` Anti-CSRF/DNS-Rebinding guard, and `file://` block).
+3. **Evergreen OS Zero-Day Security + Windows SmartScreen & `Mark-of-the-Web` (`v1.0.0` · `src/dns.rs` · `src/downloader.rs`)**: Unlike bundled Chromium forks that lag days or weeks behind upstream V8/Blink CVE patches, Bab inherits **automatic OS Evergreen WebView2 & Apple WebKit zero-day security updates** within hours, eliminates third-party extension cookie-stealer attack surfaces, enforces WebView2 SmartScreen reputation checks, and writes privacy-sanitized NTFS **`Zone.Identifier` (`Mark-of-the-Web`)** metadata onto downloaded files so **Windows Defender SmartScreen** verifies executable signatures before launch.
+4. **Smart Frecency Omnibox Autocomplete (`vnex → vnexpress.net`) & Zero-Bloat History (`Ctrl+H` / `⌘+Y`) (`v0.9.8` · `src/history.rs`)**: Instant Chrome-style inline ghost domain completion (`vnex[press.net]`, `face[book.com]`) + a **6-row suggestion dropdown** ranking Open Tabs (`Switch Tab`), Profile Bookmarks, Frecency History (`history.json`, capped at 1,500 deduplicated entries, `~150 KB` RAM, strict `0`-trace Private tab guard, and `1h / 24h / Profile / All` clearing), Speed Dial tiles, and Popular Sites—mirrored over live webpages via a `0 MB` Closed Shadow DOM overlay with `0px` page shift.
+5. **Per-Profile `28px` Bookmarks Bar (`Ctrl+D`), Full Folder CRUD (`📁+`) & 1-Click Brave / Chrome / Edge Importer (`v0.9.0–v0.9.8` · `src/bookmarks.rs`)**: Create top-level & nested subfolders (`Work/Shop 1`), rename or safely delete folders, edit bookmarks via the Chrome `★` Star Folder Picker, browse zero-clipping native dark OS multi-level dropdown menus (**Win32 `TrackPopupMenuEx`** & **macOS `NSMenu`**) with exact-fit `»` overflow and Compact Icon-Only mode, or migrate **Bookmarks, Folders, Extra Profiles (`1:1` Container mapping), Brave Shields rules, Search Engine & DoH** from Brave, Chrome, Edge, Cốc Cốc, or `.HTML` in 1 click.
+6. **CSP-Immune 3-Tier Native Rust Right-Click & Full-Page Translator (`EN ↔ VI`) (`v0.9.6–v0.9.7` · `src/translator.rs`)**: Highlight any text and right-click (or click the floating `🍌 → VI | → EN` pill) for an instant popover card with smart target-language ordering and 1-click `📋 Copy`, or right-click / press `Alt + A` (`⌥ + A`) for 1-request batch inline bilingual paragraph translation—routed natively through Rust TLS 1.3 (`WinHTTP` / `curl` SecureTransport: `clients5` batch `POST` → `gtx` → `MyMemory` with per-profile proxy support), bypassing strict webpage `Content-Security-Policy` blocks 100% of the time.
+7. **Chrome Material You `Light / Dark / System (Auto)` Themes & Elastic Tab Strip (`v0.9.3–v0.9.6` · `src/ui_html.rs` · `src/homepage.rs`)**: Switch live between **Dark 🌙**, **Light ☀️**, and **OS System 💻** themes (synced across UI, native OS popup menus, and website `prefers-color-scheme`); scroll 20+ tabs smoothly with your **mouse wheel**, search all open tabs via **`Ctrl+Shift+A`** (`⌘+Shift+A`), lock **`42px` Pinned Tabs** at `0 MB` startup RAM (`pinned_tabs.json`), and mute noisy tabs in 1 click (`🔊/🔇` or **`Ctrl+M`**).
+8. **3-Layer Smart Popup & Click-Hijack Blocker + Manifest V3-Immune `adblock-rust` & 1-Click Secure DNS (`v0.8.1–v0.9.5` · `src/shield.rs` · `src/dns.rs`)**: Combines Brave's Zero-Copy FlatBuffers `adblock-rust` (`v0.14`) at the COM/WebKit network boundary with a **3-Layer Smart Popup Shield** (`Smart` / `Strict` / `Off` — strips invisible click-trap overlays, blocks synthetic `!e.isTrusted` popunders & cross-domain `window.open` hijacks while passing Google/Apple/GitHub/Zalo OAuth & VNPAY/PayPal/Stripe checkouts) and **1-Click Encrypted DNS (`Cloudflare 1.1.1.1`, `AdGuard`, `Google 8.8.8.8`) + TLS 1.3 `ECH`** (`0 MB` extra RAM, zero background WARP daemons).
+9. **24 Isolated Multi-Account Profiles, Per-Profile HTTP/SOCKS5 Proxy & Custom Homepage (`v0.6.2–v0.9.4` · `src/containers.rs` · `src/proxy.rs` · `src/homepage.rs`)**: Run up to 24 hardware-isolated cookie jars in **one window**, each with its own authenticated `HTTP` or `SOCKS5` proxy (`ip:port:user:pass` / `socks5://...`, WebRTC UDP leak lock, remote DNS & 1-click Exit IP tester) and its own customizable 16-tile **Speed Dial Homepage** (`speed_dial.json`) or custom Home/Startup URL.
+10. **TikTok / YouTube / HTML5 Media Grabber, 4-Thread Turbo Downloader & Chrome SVG Progress Ring (`v0.4.0–v0.9.6` · `src/downloader.rs`)**: Auto-detects TikTok For-You/Permalink streams, YouTube Watch/Shorts, Reels, and open HTML5 `.mp4`/`.mp3`/`.m3u8` streams (`100%` DRM-respecting) with **4-thread parallel `WinHTTP` byte-range acceleration**, an animated **Chrome-style circular SVG download progress ring**, persistent **`downloads_history.json` (`Ctrl+J`)**, and a native OS **Custom Download Folder Picker**.
+11. **True `0-MB` Tab Hibernation, Hard Gaming RAM Cap & `~0% GPU` Audio-Only Video Mode**: Tears down idle background tab renderers to `0 MB`, trims working sets via Win32 `EmptyWorkingSet` + `EcoQoS` / macOS Apple Silicon E-core QoS, enforces `500 MB / 800 MB / 1.2 GB` Hard Gaming RAM Caps, and suspends video frame painting in **Audio-Only Mode** (`~0% GPU` load) alongside 1-click Always-on-Top `PiP`.
+12. **1-Click Default Browser (`< 5 ms` Tab Forwarding) & Zero-Daemon Atomic OTA Updater (`src/installer.rs` · `src/updater.rs`)**: Registers as your Windows 10/11 or macOS Default Browser (`http`, `https`, `.html`, `.pdf`, `.svg`, `.webp`) forwarding external links from chat/Office apps into your running window in `< 5 ms`, and self-updates from GitHub Releases with PE64/Mach-O magic-byte verification and 1-second atomic hot-swap (`0` background services).
+
+---
+
+## 🤖 Bab MCP — Profile-Sandboxed AI Agent Bridge (`v1.0.0`)
+
+Banana Browser `v1.0.0` includes a **zero-dependency, native Rust Model Context Protocol (`MCP`) server** built directly into the browser binary (`BananaBrowser.exe --mcp`). Unlike Playwright MCP (`~450 MB` Node.js + Chromium), Chrome DevTools MCP (which exposes your entire personal browser cookies & banking tabs), or custom headless DOM emulators (which break on modern React/Shopee/Facebook SPAs and lack human-in-the-loop 2FA/QR login), **Bab MCP** lets you and your AI Agent co-browse real 100%-compatible web tabs inside **strictly authorized isolated profiles**.
+
+### 3-Step Quick Setup (`Claude Desktop` · `Cursor` · `Antigravity` · `Windsurf`)
+
+1. Open **Banana Browser (`Bab`)** → click **`⋮` Menu** → **`🤖 Bab AI Agent (MCP)`** and toggle the bridge **ON**.
+2. Under **🛡️ Profile AI Firewall**, verify which workspace profiles AI may access (e.g. `Work` or click **`+ 🤖 AI Worker`**). **`Personal` and `Private` profiles remain locked in Rust by default.**
+3. Click **`📋 Copy MCP JSON`** (or **`📋 Claude CLI`**) and paste into your AI client's MCP configuration:
+
+```json
+{
+  "mcpServers": {
+    "bab-browser": {
+      "command": "C:\\Users\\<YOUR_USER>\\AppData\\Local\\Programs\\BananaBrowser\\BananaBrowser.exe",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+*(macOS path: `"/Applications/Banana Browser.app/Contents/MacOS/banana-browser"` with `"args": ["--mcp"]`, or via CLI: `claude mcp add bab-browser -- "BananaBrowser.exe" --mcp`.)*
+
+### 8 Token-Optimized MCP Tools (`~85%` Lower Token Cost)
+
+| MCP Tool | Purpose & Security Boundary |
+| :--- | :--- |
+| **`bab_list_profiles`** | Lists isolated profiles with `firewall_status` (`ALLOWED` vs `LOCKED_BY_RUST_FIREWALL`) and masked proxy badges. |
+| **`bab_list_tabs`** | Lists open tabs **strictly inside `ai_allowed: true` profiles** (tabs in locked `Personal` / `Private` profiles are invisible). |
+| **`bab_open_url`** | Opens or navigates a URL inside an unlocked AI profile (inheriting its isolated login cookies, `adblock-rust`, and dedicated HTTP/SOCKS5 proxy; blocks `file://` and phishing URLs). |
+| **`bab_read_page`** | Extracts ad-free **Clean Markdown** + numbered interactive element targets (`[ref=1]`, `[ref=2]`, ...), cutting LLM context consumption by **~85%** vs raw HTML/DOM dumps. |
+| **`bab_click`** | Scrolls into view, visually highlights (`#F5C518`), and clicks an element by `ref_id` (from `bab_read_page`) or CSS `selector`. |
+| **`bab_fill`** | Fills inputs, textareas, selects, or React/Vue controlled fields by `ref_id` or CSS `selector`, with optional `press_enter: true` form submission. |
+| **`bab_translate_text`** | Translates text or paragraphs (`EN ↔ VI` or target language) via Bab's native Rust 3-Tier TLS engine at **`0` LLM token cost**. |
+| **`bab_hibernate_tabs`** | Hibernates finished AI research tabs back to **`0 MB` physical RAM** (preserving cookies & URLs) or closes temporary tabs so long AI loops never bloat memory. |
+
+### 5-Layer Browser & AI Security Architecture
+
+1. **OS Evergreen Engine Zero-Day Patching**: Runs directly on Windows **Evergreen WebView2** and macOS **Apple `WKWebView`**, inheriting critical V8/Blink/WebKit zero-day security patches automatically from Microsoft and Apple within hours—without waiting for manual Chromium fork rebuilds.
+2. **Memory-Safe Rust Host & Zero Untrusted Extensions**: `100%` Rust browser shell eliminates C/C++ memory-corruption classes in the host layer while removing third-party browser extensions (the #1 vector for session-cookie theft).
+3. **Network-Layer Malvertising, Phishing & Click-Hijack Filtering**: Brave `adblock-rust` (`v0.14`) + offline banking/e-wallet Anti-Phishing Shield + 3-Layer Smart Popup Blocker terminate malicious ad scripts and transparent click-traps before execution.
+4. **Windows Defender SmartScreen & NTFS `Mark-of-the-Web` (`Zone.Identifier`)**: Enables WebView2 SmartScreen reputation checks and tags every downloaded file with privacy-sanitized `ZoneId=3` metadata so OS antivirus/SmartScreen verifies executable digital signatures prior to launch.
+5. **Opt-In 256-bit Authenticated Loopback & Profile Firewall**: `Bab MCP` defaults to **OFF (`0%` socket)**; when enabled, it binds strictly to `127.0.0.1`, requires a per-session **256-bit OS CSPRNG token** (`BCryptGenRandom` / `/dev/urandom` verified in constant time), rejects all browser HTTP/fetch requests with **`HTTP 403 Forbidden`** (defeating DNS Rebinding & localhost CSRF), blocks `file://` URIs, and isolates locked profiles in Rust.
 
 ---
 
 ## Head-to-Head Comparison
 
-| Benchmark / Capability | **Banana Browser** | **Google Chrome** | **Microsoft Edge** | **Opera GX** | **Brave** |
+| Benchmark / Capability | **Banana Browser (`v1.0.0`)** | **Google Chrome** | **Microsoft Edge** | **Opera GX** | **Brave** |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **1-Click Installer / Binary Size** | **`2.88 MB`** *(Auto Desktop Icon)* | ~130 MB | ~150 MB (OS) | ~145 MB | ~135 MB |
-| **Cold-Start Physical RAM** | **`71.42 MB`** | ~290 – 380 MB | ~260 – 340 MB | ~380 – 490 MB | ~270 – 350 MB |
-| **5 Accounts + 10 Tabs RAM** | **`~680 – 980 MB`** *(1 Window)* | ~2.6 – 3.6 GB *(5 Windows)* | ~2.4 – 3.3 GB *(5 Windows)* | ~2.9+ GB | ~2.3 – 3.1 GB |
-| **Sleeping Tab Renderer RAM** | **`0 MB`** *(Full Teardown)* | ~45 – 110 MB | ~40 – 95 MB | ~60 – 120 MB | ~45 – 100 MB |
-| **YouTube Music Background GPU** | **`~0% GPU`** *(Audio-Only)* | 3% – 8% GPU | 3% – 7% GPU | 4% – 9% GPU | 3% – 7% GPU |
-| **Manifest V3-Immune Adblock** | **Yes (`adblock-rust` COM)** | No (Restricted by MV3) | No | No | Yes (`adblock-rust`) |
-| **Multi-Account Tabs in 1 Window** | **Built-In (Up to 24 Profiles + Per-Profile Proxy)** | No (Separate Windows) | No (Separate Windows) | Workspaces (Shared Cookies) | No (Separate Windows) |
-| **Media Sniffer & 4x Turbo Download** | **Built-In (`4-Thread WinHTTP` + `yt-dlp`)** | None (Single-Stream) | None (Single-Stream) | None | None |
-| **Inline Bilingual Translate (`Alt+A`)** | **Built-In (`0 MB` Ext)** | Requires Extension | Full-Page Only | Requires Extension | Full-Page Only |
-| **Silent Update Architecture** | **Zero-Daemon `WinHTTP` 1-Click OTA** | Persistent `GoogleUpdate` Daemon | Persistent `EdgeUpdate` Daemon | Background Updater | Background Updater |
-| **Telemetry & Sponsored New Tab** | **Zero (100% Clean)** | Heavy Google Telemetry | Heavy MSN News/Ads | Sponsored Tiles/Telemetry | Optional Sponsored Ads |
+| **1-Click Installer / Binary Size** | **`3.83 MB`** *(Auto Desktop Icon)* | ~130 MB | ~150 MB (OS) | ~145 MB | ~135 MB |
+| **Cold-Start Physical RAM (`Win11`)** | **`36.5 MB`** | `277.4 MB` | ~260 – 340 MB | ~380 – 490 MB | ~270 – 350 MB |
+| **5 Profiles + 14 Awake Tabs RAM** | **`1,893.8 MB`** *(1 Window)* | `3,906.5 MB` *(5 Windows)* | ~3.2 – 3.7 GB | ~3.8+ GB | ~3.0 – 3.5 GB |
+| **13 Sleeping BG Tabs Total RAM** | **`89.4 MB`** *(True `0-MB` Teardown)* | `2,968.9 MB` | ~1.8 – 2.4 GB | ~2.5+ GB | ~1.9 – 2.5 GB |
+| **Built-In AI Agent MCP Server** | **Native Rust `--mcp` + Profile Firewall (`~85%` fewer tokens)** | External Node/CDP (Exposes all tabs) | None | None | None |
+| **Multi-Account + Proxy in 1 Window** | **Up to 24 Profiles + Per-Profile HTTP/SOCKS5 Proxy** | Separate Windows (Global OS Proxy) | Separate Windows | Shared Cookies | Separate Windows |
+| **Manifest V3-Immune Ad & Popup Shield** | **Brave `adblock-rust` + 3-Layer Smart Popup Shield** | Restricted by MV3 | Restricted by MV3 | Basic Adblock | `adblock-rust` |
+| **Right-Click & Inline Translate** | **3-Tier Native Rust TLS (`CSP-Immune`, `EN ↔ VI`)** | Full-Page (Selection needs Ext) | Built-In | Needs Extension | Full-Page Only |
+| **Media Sniffer & 4x Turbo Download** | **Built-In (`4-Thread WinHTTP` + SVG Ring + `yt-dlp`)** | Single-Stream Only | Single-Stream Only | None | None |
+| **Omnibox & Bookmarks Bar** | **Frecency Ghost Complete + `Ctrl+H` + Folder CRUD (`📁+`)** | Yes | Yes | Yes | Yes |
+| **Themes (`Light / Dark / System`)** | **Built-In (`0%` Blur GPU Overhead)** | Built-In | Built-In | Built-In | Built-In |
+| **Zero-Day Engine & File Security** | **OS Evergreen + SmartScreen + `Mark-of-the-Web`** | Google Auto-Update + SafeBrowsing | Edge Update + SmartScreen | Chromium Fork Lag | Chromium Fork Lag |
+| **Telemetry & Background Daemons** | **Zero (`0` Daemons · `100%` Local-First)** | Heavy Telemetry + `GoogleUpdate` | Heavy MSN/Telemetry + `EdgeUpdate` | Telemetry + Updater | Optional Rewards + Updater |
 
 ---
 
@@ -128,28 +179,34 @@ Modern web browsers have turned into memory-hungry operating systems—bundling 
 
 ```mermaid
 flowchart LR
-    UI["Zero-Blur 0% GPU Shell\n(src/ui_html.rs)"] <-->|"JSON IPC"| Core["Rust Orchestrator\n(src/main.rs)"]
-    Core --> Containers["Isolated WebContexts + Proxy\n(src/containers.rs · src/proxy.rs)"]
-    Core --> Shield["adblock-rust v0.14 + Anti-Phishing\n(src/shield.rs)"]
-    Core --> Memory["Win32 EmptyWorkingSet + EcoQoS\n(src/memory.rs)"]
-    Core --> Media["Media Sniffer + 4x Range DL\n(src/downloader.rs)"]
-    Core --> OTA["Silent WinHTTP OTA + 1-Click Setup\n(src/updater.rs · src/installer.rs)"]
-    Shield -->|"COM WebResourceRequested\n(HTTP 204 Drop + Media Hook)"| Tabs["Disjoint Child WebViews\n(Hardware GPU Decode)"]
+    UI["Zero-Blur Light/Dark Shell\n(src/ui_html.rs)"] <-->|"JSON IPC"| Core["Rust Orchestrator\n(src/main.rs)"]
+    MCP["AI Agent MCP Client\n(--mcp stdio JSON-RPC)"] <-->|"127.0.0.1 + 256-bit Token\nProfile AI Firewall"| Core
+    Core --> Containers["24 Isolated Profiles + Proxy\n(src/containers.rs · src/proxy.rs)"]
+    Core --> Shield["adblock-rust v0.14 + 3-Layer Popup Shield\n(src/shield.rs · src/dns.rs)"]
+    Core --> NavData["Frecency History + Folder Bookmarks\n(src/history.rs · src/bookmarks.rs)"]
+    Core --> Trans["3-Tier Native Rust TLS Translator\n(src/translator.rs)"]
+    Core --> Memory["Win32 EmptyWorkingSet + 0-MB Sleep\n(src/memory.rs)"]
+    Core --> Media["4x Turbo DL + SmartScreen MotW\n(src/downloader.rs)"]
+    Core --> OTA["Silent TLS 1.3 OTA + 1-Click Setup\n(src/updater.rs · src/installer.rs)"]
+    Shield -->|"COM / WKContentRuleList"| Tabs["Evergreen OS WebViews\n(Hardware 4K60 GPU Decode)"]
 ```
 
-- **[`src/main.rs`](src/main.rs)** — Non-overlapping Win32 child `HWND` layout engine, Chromium zero-telemetry boot flags, hardware `HEVC`/`VP9`/`AV1` GPU video flags, and `0-MB` tab hibernation state machine.
-- **[`src/shield.rs`](src/shield.rs)** — Native COM `ICoreWebView2::WebResourceRequested` interceptor powered by Brave's `adblock-rust` (`v0.14` FlatBuffers), automatic `fbclid`/`utm_*` URL cleaner, offline anti-phishing guard, and `0% GPU` Audio-Only / `PiP` / `Alt+A` bilingual translation scripts.
-- **[`src/memory.rs`](src/memory.rs)** — Real-time Windows process-tree Working Set inspector (`CreateToolhelp32Snapshot`), instant `EmptyWorkingSet` memory trimmer, Windows 11 `EcoQoS` efficiency-core throttling, and Hard Gaming RAM Cap watchdog.
-- **[`src/containers.rs`](src/containers.rs)** — Persistent multi-account profile CRUD manager (`profiles.json` — Create, Rename/Recolor, Per-Profile Proxy assignment, Clear Session, Delete with two-phase directory GC) backed by per-profile `wry::WebContext` / `WKWebsiteDataStore` storage isolation.
-- **[`src/dns.rs`](src/dns.rs)** — Zero-dependency **1-Click Secure DNS (`DoH + TLS 1.3 ECH`)** engine supporting `Cloudflare 1.1.1.1`, `AdGuard DNS`, and `Google 8.8.8.8` via literal-IP RFC 8484 templates (preventing ISP DNS bootstrap poisoning), non-destructive WebView2 `Local State` & unified `--enable-features` configurator, macOS `WKWebsiteDataStore` Direct-DoH TTL cache resolver, and 1-click live DoH latency verifier.
-- **[`src/proxy.rs`](src/proxy.rs)** — Zero-dependency authenticated HTTP Basic & SOCKS5 (RFC 1929 + `ATYP = 0x03` remote DNS) local loopback relay (`127.0.0.1`), live atomic proxy hot-swapping without cookie loss, WebRTC IP-leak protection, dynamic macOS 14+ `Network.framework` `nw_proxy_config_create_http_connect` attachment, and 1-click live exit IP / country / latency tester.
-- **[`src/downloader.rs`](src/downloader.rs)** — Open HTML5 video/audio/HLS stream sniffer (100% DRM-respecting), 4-thread parallel `WinHTTP` byte-range chunked downloader, HLS `.ts` segment merger, and optional external `yt-dlp.exe` bridge.
-- **[`src/updater.rs`](src/updater.rs)** — Zero-dependency `WinHTTP` TLS 1.3 GitHub Releases OTA updater, PE64 magic-byte integrity verifier, 1-click atomic binary hot-swap, and boot-time two-phase update garbage collector.
-- **[`src/homepage.rs`](src/homepage.rs)** — Per-profile customizable Speed Dial store (`speed_dial.json` — Add, Edit, Reorder `‹/›`, Remove, Quick-Pick from Profile Bookmarks, and Reset Defaults at `0 MB` extra RAM), Custom Home & Startup URL configurator, persistent `0-MB` startup Pinned Tabs (`pinned_tabs.json`), and zero-clipping native dark OS Right-Click Tab Context Menu model (`Pin`, `Mute`, `Duplicate`, `Sleep 0 MB`, `Reload`, `Close Others`, `Close to Right`).
-- **[`src/bookmarks.rs`](src/bookmarks.rs)** — Persistent JSON bookmark & folder store (`bookmarks.json`), Omnibox `★` star & `28px` Chrome Material Bookmarks Bar (`Ctrl+D` / `⌘+D`), and 1-click **Brave / Chrome / Edge / Cốc Cốc / Netscape `.HTML`** importer migrating Bookmarks, Profiles, Brave Shields custom adblock filters, Search Engine, and Secure DNS (`DoH`).
-- **[`src/installer.rs`](src/installer.rs)** — Native Win32 1-Click Setup & Uninstaller (`IShellLinkW` COM Desktop/Start Menu `.lnk` creation, `SHGetKnownFolderPath` OneDrive-safe Desktop lookup, `HKCU` Installed Apps, and Windows 10/11 Default Browser `RegisteredApplications` / `BananaURL` / `BananaHTML` registration).
-- **[`src/settings.rs`](src/settings.rs)** — Persistent JSON user configuration (`%LOCALAPPDATA%\BananaBrowser\settings.json`) defaulting to 100% English (`en`) with instant `EN / VI` switching.
-- **[`src/ui_html.rs`](src/ui_html.rs)** — Frameless Chrome Material You Dark UI (`#1F2024` / `#2B2D31`) with connected liquid folder tabs, real website favicons, 100% monochrome SVG vector icons, `999px` Pill Omnibox, zero GPU-draining CSS blur filters, instant `EN / VI` localization, and 5-second auto-hiding tab-close undo.
+- **[`src/main.rs`](src/main.rs)** — Non-overlapping Win32/macOS child WebView layout engine, `< 5 ms` single-instance tab forwarding, `0-MB` tab hibernation state machine, and Profile-Scoped MCP tool dispatcher.
+- **[`src/mcp.rs`](src/mcp.rs)** — Zero-Node.js native Rust **Model Context Protocol (`MCP`)** `stdio` server (`--mcp`, auto-detecting line-delimited & `Content-Length` JSON-RPC 2.0), `127.0.0.1` loopback bridge with 256-bit OS CSPRNG bearer token (`BCryptGenRandom` / `/dev/urandom`), `HTTP 403` Anti-CSRF/DNS-Rebinding guard, and 8 token-optimized AI browser tools.
+- **[`src/shield.rs`](src/shield.rs)** — Native COM `ICoreWebView2::WebResourceRequested` & macOS `WKContentRuleList` ad/tracker interceptor (`adblock-rust` `v0.14` FlatBuffers), 3-Layer Smart Popup & Click-Hijack Blocker, `fbclid`/`utm_*` URL cleaner, offline anti-phishing guard, Closed-Shadow-DOM live Omnibox suggestion mirror, Right-Click native context menu hooks, and `~85%` token-saving Clean Markdown + `[ref=1..N]` DOM extractor.
+- **[`src/translator.rs`](src/translator.rs)** — CSP-immune, zero-dependency **3-Tier Native Rust TLS Translation Engine** (`WinHTTP` TLS 1.3 on Windows & `/usr/bin/curl` SecureTransport on macOS: `clients5` single-request batch `POST` → `gtx` → `MyMemory`) with per-profile proxy routing and smart `VI ↔ EN` direction detection.
+- **[`src/history.rs`](src/history.rs)** — Zero-bloat **Frecency Browsing History** engine (`history.json`, capped at 1,500 deduplicated visits, `~150 KB` RAM, `0%` idle CPU, strict `0`-trace Private tab guard, and `1h / 24h / Profile / All` scoped clearing).
+- **[`src/memory.rs`](src/memory.rs)** — Real-time Windows (`CreateToolhelp32Snapshot`) & macOS (`proc_pid_rusage` `phys_footprint`) process-tree RAM inspector, instant `EmptyWorkingSet` memory trimmer, `EcoQoS` / Apple Silicon E-core throttling, and Hard Gaming RAM Cap watchdog.
+- **[`src/containers.rs`](src/containers.rs)** — Persistent 24-profile multi-account CRUD manager (`profiles.json` — Create, Rename/Recolor, Per-Profile Proxy, **Per-Profile `ai_allowed` MCP Firewall**, Clear Session, Delete with two-phase directory GC) backed by per-profile `wry::WebContext` / 128-bit `WKWebsiteDataStore` cookie isolation.
+- **[`src/dns.rs`](src/dns.rs)** — Zero-dependency **1-Click Secure DNS (`DoH + TLS 1.3 ECH`)** engine (`Cloudflare 1.1.1.1`, `AdGuard DNS`, `Google 8.8.8.8`) via literal-IP RFC 8484 templates, WebView2 SmartScreen Reputation configurator, non-destructive `Local State` merger, and 1-click live DoH latency verifier.
+- **[`src/proxy.rs`](src/proxy.rs)** — Zero-dependency authenticated HTTP Basic & SOCKS5 (RFC 1929 + `ATYP = 0x03` remote DNS) local loopback relay (`127.0.0.1`), live atomic proxy hot-swapping without cookie loss, WebRTC IP-leak protection, macOS 14+ `Network.framework` proxy binding, and 1-click live exit IP / country / latency tester.
+- **[`src/downloader.rs`](src/downloader.rs)** — TikTok / YouTube / Reels / open HTML5 video & audio sniffer (`100%` DRM-respecting), 4-thread parallel `WinHTTP`/Range downloader, HLS `.ts` segment merger, persistent `downloads_history.json` (`Ctrl+J`), native OS Folder Picker, executable risk classifier, privacy-sanitized NTFS **`Mark-of-the-Web` (`Zone.Identifier`)** tagging, and optional external `yt-dlp` bridge.
+- **[`src/updater.rs`](src/updater.rs)** — Zero-dependency TLS 1.3 GitHub Releases OTA updater, PE64 & Mach-O magic-byte integrity verifier, 1-second atomic binary hot-swap, and boot-time two-phase update garbage collector.
+- **[`src/homepage.rs`](src/homepage.rs)** — Per-profile customizable Speed Dial store (`speed_dial.json`), Custom Home & Startup URL configurator, persistent `0-MB` startup Pinned Tabs (`pinned_tabs.json`), and zero-clipping native OS Right-Click Tab Context Menu model (`Pin`, `Mute`, `Duplicate`, `Sleep 0 MB`, `Reload`, `Close Others`, `Close to Right`).
+- **[`src/bookmarks.rs`](src/bookmarks.rs)** — Per-profile isolated `bookmarks.json` & `BookmarkFolderRecord` store, Omnibox `★` star & `28px` Chrome Material Bookmarks Bar (`Ctrl+D` / `⌘+D`), full top-level & nested subfolder CRUD (`📁+`, Rename, Safe Delete), native dark OS multi-level folder dropdowns with exact-fit `»` overflow, and 1-click `1:1` **Brave / Chrome / Edge / Cốc Cốc / `.HTML`** importer.
+- **[`src/installer.rs`](src/installer.rs)** — Native Win32 1-Click Setup & Uninstaller (`IShellLinkW` Desktop/Start Menu `.lnk` creation, OneDrive-safe `SHGetKnownFolderPath`, `HKCU` Installed Apps, and Windows 10/11 & macOS Default Browser registration).
+- **[`src/settings.rs`](src/settings.rs)** — Persistent JSON user configuration (`settings.json`) for `EN / VI` language, `Dark / Light / System` theme, Gaming RAM Cap, Popup Shield mode & whitelist, Custom Download/Home preferences, SmartScreen Guard, and opt-in `Bab MCP` state.
+- **[`src/ui_html.rs`](src/ui_html.rs)** — Zero-blur (`0%` idle GPU) Chrome Material You **Dark & Light** UI shell featuring connected folder tabs with mouse-wheel scroll & `Ctrl+Shift+A` Tab Search, `999px` Pill Omnibox with inline ghost autocomplete, animated SVG circular download ring, `368px` right-docked Chrome Side Panels (including `#pane-mcp` & `#pane-history`), and 5-second auto-hiding tab-close undo.
 
 ---
 
@@ -216,7 +273,7 @@ Banana Shield automatically compiles your custom rules into its FlatBuffers netw
 
 - [**Live Windows 11 Kernel Benchmark Report (`EN` / `VI` + Raw CSV)**](docs/benchmarks/BENCHMARK_REPORT_EN.md)
 - [**10-Chapter Product & Technical Whitepaper**](info/Introduce_BananaBrowser.md)
-- [**Full Release Notes & Version History (`v0.1.0` – `v0.9.8`)**](RELEASE_NOTES.md)
+- [**Full Release Notes & Version History (`v0.1.0` – `v1.0.0`)**](RELEASE_NOTES.md)
 - [**Changelog (`CHANGELOG.md`)**](CHANGELOG.md)
 
 ---
