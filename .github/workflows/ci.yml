@@ -25,7 +25,10 @@ jobs:
       - name: Cache Cargo registry & build artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Run Deterministic Engine & Security Self-Test (Windows)
+      - name: Run Automated Security & E2E Test Scenarios (cargo test)
+        run: cargo test -- --nocapture
+
+      - name: Run Deterministic 33-Stage Engine & Security Self-Test (Windows)
         run: cargo run -- --self-test
 
       - name: Build LTO-Optimized Windows Release & 1-Click Setup

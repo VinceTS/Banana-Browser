@@ -12,7 +12,7 @@
 [![Platform: Windows 10/11 x64](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-16A34A?style=flat-square&labelColor=0D1510)](Cargo.toml)
 [![Engine: Rust + WebView2](https://img.shields.io/badge/Engine-Rust%20%2B%20Evergreen%20WebView2-22C55E?style=flat-square&labelColor=0D1510&logo=rust)](Cargo.toml)
 [![Security: Audited & Hardened](https://img.shields.io/badge/Security-P0%20%2B%20P1%20%2B%20P2%20Hardened-10B981?style=flat-square&labelColor=0D1510)](src/shield.rs)
-[![Self-Tests: 32/32 Pass](https://img.shields.io/badge/Self--Tests-32%2F32%20Passing-4ADE80?style=flat-square&labelColor=0D1510)](.github/workflows/ci.yml)
+[![Self-Tests: 33/33 Pass](https://img.shields.io/badge/Self--Tests-33%2F33%20Passing-4ADE80?style=flat-square&labelColor=0D1510)](.github/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22C55E?style=flat-square&labelColor=0D1510)](LICENSE)
 
 </div>
@@ -109,10 +109,13 @@ flowchart LR
 ### Build & Run Self-Tests
 
 ```bash
-# 1. Run the 32-stage deterministic engine & security self-test suite
+# 1. Run all 12 automated security & E2E attack-simulation scenarios
+cargo test
+
+# 2. Run the 33-stage deterministic engine & security self-test suite
 cargo run -- --self-test
 
-# 2. Build the LTO-optimized Windows release binary
+# 3. Build the LTO-optimized Windows release binary
 cargo build --release
 ```
 

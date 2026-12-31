@@ -21,4 +21,4 @@ All notable changes to **Shawn** are documented in this file.
   - 1-Click Microsoft Edge (Stable/Beta/Dev/Canary + `Bookmarks.bak` fallback + EN/VI folder roots), Chrome, Brave, Cốc Cốc, and HTML bookmark import.
   - Native Rust TLS Translator (`EN ↔ VI`) and 4-Thread Turbo Media Downloader.
   - Built-in zero-Node.js Rust MCP Server (`--mcp`) with Profile AI Firewall, 256-bit CSPRNG token, HTTP 403 Anti-CSRF/DNS-Rebinding guard, and strict web URL allowlist.
-- **Verification**: All **32/32** deterministic headless self-test stages passing.
+- **Verification**: All **12/12** automated `cargo test` security/E2E scenarios and **33/33** deterministic headless self-test stages passing.

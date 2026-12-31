@@ -31,4 +31,5 @@
 
 ## Verification
 - Windows target typecheck (`x86_64-pc-windows-gnu`): **PASS (0 errors)**
-- Headless Engine & Security Self-Test (`shawn --self-test`): **32/32 stages PASS**
+- Automated Security & E2E Scenarios (`cargo test`): **12/12 scenarios PASS**
+- Headless Engine & Security Self-Test (`shawn --self-test`): **33/33 stages PASS**

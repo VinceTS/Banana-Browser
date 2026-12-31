@@ -1084,29 +1084,32 @@ impl BrowserApp {
         {
             return true;
         }
+        const SAFE_LOCAL_DOC_EXTS: &[&str] = &[
+            ".html", ".htm", ".pdf", ".txt", ".svg", ".png", ".jpg", ".jpeg", ".webp",
+        ];
+        // Check Windows drive paths (`C:\...`, `D:/...`) & Unix absolute paths BEFORE `Url::parse`,
+        // because `Url::parse("C:\\...")` treats single-letter drive prefixes as custom URL scheme `"c"`.
+        let bytes = trimmed.as_bytes();
+        let is_win_drive_path = bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes[2] == b'\\' || bytes[2] == b'/');
+        let is_unix_abs_path = trimmed.starts_with('/') && !trimmed.starts_with("//");
+        if is_win_drive_path || is_unix_abs_path {
+            let lower = trimmed.to_ascii_lowercase();
+            return SAFE_LOCAL_DOC_EXTS.iter().any(|ext| lower.ends_with(ext));
+        }
         if let Ok(parsed) = Url::parse(trimmed) {
             return match parsed.scheme() {
                 "http" | "https" => parsed.host_str().map_or(false, |h| !h.is_empty()),
                 "file" => {
                     let p_lower = parsed.path().to_ascii_lowercase();
-                    [".html", ".htm", ".pdf", ".txt", ".svg", ".png", ".jpg", ".jpeg", ".webp"]
-                        .iter()
-                        .any(|ext| p_lower.ends_with(ext))
+                    SAFE_LOCAL_DOC_EXTS.iter().any(|ext| p_lower.ends_with(ext))
                 }
                 _ => false,
             };
         }
-        // Allow plain OS filesystem paths only for safe viewable document extensions
-        let lower = trimmed.to_ascii_lowercase();
-        let looks_like_path = trimmed.starts_with('/')
-            || (trimmed.len() >= 3
-                && trimmed.as_bytes()[0].is_ascii_alphabetic()
-                && trimmed.as_bytes()[1] == b':'
-                && (trimmed.as_bytes()[2] == b'\\' || trimmed.as_bytes()[2] == b'/'));
-        looks_like_path
-            && [".html", ".htm", ".pdf", ".txt", ".svg", ".png", ".jpg", ".jpeg", ".webp"]
-                .iter()
-                .any(|ext| lower.ends_with(ext))
+        false
     }
 
     fn sync_popup_config_to_live_tabs(&self) {
@@ -5905,9 +5908,10 @@ fn run_headless_self_test() -> i32 {
     );
     println!("[23/27] Option A Privileged Omnibox Dropdown (Zero Webpage DOM Exposure) & Bookmark Folder CRUD -> verified=true");
 
-    // Stage 24 & 25: Bab AI MCP Server (256-bit Token, Anti-DNS-Rebinding, Profile Firewall, Stdio Pipe) & SmartScreen MotW Hardening
+    // Stage 24 & 25: Shawn AI MCP Server (256-bit Token, Anti-DNS-Rebinding, Profile Firewall, Stdio Pipe) & SmartScreen MotW Hardening
     run_mcp_engine_self_test();
-    // Verify real Windows SUBSYSTEM:WINDOWS child-process `--mcp` stdio JSON-RPC 2.0 pipe handshake!
+    // Verify real child-process `--mcp` stdio JSON-RPC 2.0 pipe handshake when running the `shawn` binary directly!
+    #[cfg(not(test))]
     {
         use std::io::{BufRead, BufReader, Write};
         use std::process::{Command, Stdio};
@@ -6596,9 +6600,43 @@ fn run_headless_self_test() -> i32 {
     }
     let _ = std::fs::remove_dir_all(&tmp_p2_sec);
 
-    println!("[32/32] P2 Defense-in-Depth (uxtheme System32 DLL Guard, Ephemeral Relay RAII, Full-Profile Panic Wipe, Frozen JS Bridges, High-Risk Extensions & 0600 Atomic Stores) -> verified=true");
+    println!("[32/33] P2 Defense-in-Depth (uxtheme System32 DLL Guard, Ephemeral Relay RAII, Full-Profile Panic Wipe, Frozen JS Bridges, High-Risk Extensions & 0600 Atomic Stores) -> verified=true");
 
-    println!("=== ALL 32 SELF-TESTS PASSED ===");
+    // Stage 33: Shawn v1.0.0 Brand Assets (Hellgreen S-Snake) & Symlink-Escape Containment Check
+    assert_eq!(CURRENT_VERSION, "1.0.0", "Release version must be 1.0.0");
+    assert!(
+        ui_html::SHELL_HTML.contains("#39FF14"),
+        "Shell UI must use the Hellgreen (#39FF14) S-snake brand accent"
+    );
+    let icon_rgba = include_bytes!("../assets/icon_64.rgba");
+    let hellgreen_pixels = icon_rgba
+        .chunks_exact(4)
+        .filter(|px| px[3] > 180 && px[1] >= 150 && px[1] > px[0].saturating_add(25) && px[1] > px[2].saturating_add(25))
+        .count();
+    assert!(
+        hellgreen_pixels >= 120,
+        "Embedded 64x64 RGBA app icon must render the Hellgreen S-snake logo (found {hellgreen_pixels} green pixels)"
+    );
+    #[cfg(unix)]
+    {
+        let tmp_sym_root = env::temp_dir().join("Shawn_Stage33_SymlinkEscape_SelfTest");
+        let _ = std::fs::remove_dir_all(&tmp_sym_root);
+        let dl_sub = tmp_sym_root.join("downloads");
+        let secret_outside = tmp_sym_root.join("outside_secret.txt");
+        let _ = std::fs::create_dir_all(&dl_sub);
+        std::fs::write(&secret_outside, b"sensitive").expect("write outside_secret");
+        let evil_link = dl_sub.join("sneaky.mp4");
+        std::os::unix::fs::symlink(&secret_outside, &evil_link).expect("create test symlink");
+        assert!(
+            downloader::validate_path_within_dir(&evil_link, &dl_sub).is_none(),
+            "Symlink inside downloads pointing outside must be blocked by validate_path_within_dir"
+        );
+        let _ = std::fs::remove_dir_all(&tmp_sym_root);
+    }
+
+    println!("[33/33] Shawn v1.0.0 Release Verification (Hellgreen S-Snake Assets, Version 1.0.0 & Symlink-Escape Guard) -> verified=true");
+
+    println!("=== ALL 33 SELF-TESTS PASSED ===");
     0
 }
 
@@ -7255,4 +7293,628 @@ fn main() {
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod security_and_e2e_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::{IpAddr, TcpListener, TcpStream};
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!(
+            "Shawn_Test_{label}_{}_{}",
+            std::process::id(),
+            generate_256bit_hex_token().chars().take(10).collect::<String>()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create unique test dir");
+        dir
+    }
+
+    #[test]
+    fn scenario_01_v1_branding_hellgreen_snake_icons_and_clean_docs() {
+        assert_eq!(CURRENT_VERSION, "1.0.0");
+
+        // Verify 64x64 RGBA embedded window icon has vivid Hellgreen pixels
+        let rgba = include_bytes!("../assets/icon_64.rgba");
+        assert_eq!(rgba.len(), 64 * 64 * 4);
+        let green_count = rgba
+            .chunks_exact(4)
+            .filter(|px| {
+                px[3] > 180
+                    && px[1] >= 150
+                    && px[1] > px[0].saturating_add(25)
+                    && px[1] > px[2].saturating_add(25)
+            })
+            .count();
+        assert!(green_count >= 120, "Expected >=120 vivid hellgreen pixels, got {green_count}");
+
+        // Verify PNG & multi-resolution ICO headers on disk
+        let png_bytes = std::fs::read("assets/shawn_icon_256.png").expect("read shawn_icon_256.png");
+        assert_eq!(&png_bytes[..8], b"\x89PNG\r\n\x1a\n", "Invalid PNG magic");
+        let ico_bytes = std::fs::read("assets/shawn.ico").expect("read shawn.ico");
+        assert_eq!(&ico_bytes[..4], &[0, 0, 1, 0], "Invalid Windows ICO header");
+        let ico_frames = u16::from_le_bytes([ico_bytes[4], ico_bytes[5]]);
+        assert!(ico_frames >= 6, "Expected >=6 icon resolutions in shawn.ico, got {ico_frames}");
+
+        // Verify inline Shell SVG logo uses Hellgreen accent
+        assert!(ui_html::SHELL_HTML.contains("id=\"shawn-logo-svg\""));
+        assert!(ui_html::SHELL_HTML.contains("#39FF14"));
+
+        // Verify zero legacy Banana Browser text in public docs & Cargo.toml
+        for doc in ["README.md", "CHANGELOG.md", "RELEASE_NOTES.md", "PRIVACY.md", "Cargo.toml"] {
+            let content = std::fs::read_to_string(doc).expect(doc);
+            assert!(
+                !content.to_ascii_lowercase().contains("banana"),
+                "Public document {doc} must not contain legacy Banana Browser references"
+            );
+        }
+    }
+
+    #[test]
+    fn scenario_02_shell_csp_favicon_isolation_and_frozen_js_bridges() {
+        // Strict zero-network Shell CSP
+        assert!(ui_html::SHELL_HTML.contains("default-src 'none';"));
+        assert!(ui_html::SHELL_HTML.contains("img-src data:;"));
+        assert!(ui_html::SHELL_HTML.contains("connect-src 'none';"));
+        assert!(!ui_html::SHELL_HTML.contains("img-src https:"));
+        assert!(!ui_html::SHELL_HTML.contains("google.com/s2/favicons"));
+
+        // Favicon anti-SSRF / anti-IP-leak / anti-SVG guard
+        assert!(BrowserApp::default_favicon_for_url("https://bank.example.com").is_empty());
+        assert!(BrowserApp::is_safe_raster_favicon_data_uri(
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"
+        ));
+        assert!(BrowserApp::is_safe_raster_favicon_data_uri(
+            "data:image/x-icon;base64,AAABAAEAEBAAAA=="
+        ));
+        for bad in [
+            "https://evil.example/track.ico",
+            "http://127.0.0.1:8080/internal",
+            "http://169.254.169.254/latest/meta-data/",
+            "data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+PC9zdmc+",
+            "data:text/html;base64,PHNjcmlwdD4=",
+            "javascript:alert(1)",
+        ] {
+            assert!(
+                !BrowserApp::is_safe_raster_favicon_data_uri(bad),
+                "Unsafe favicon URI must be rejected: {bad}"
+            );
+        }
+        let oversized = format!("data:image/png;base64,{}", "A".repeat(40_000));
+        assert!(!BrowserApp::is_safe_raster_favicon_data_uri(&oversized));
+
+        // All 6 privileged Rust->JS bridge entrypoints must be frozen non-writable/non-configurable
+        for marker in [
+            "const __bananaJsonStringify = JSON.stringify;",
+            "const __bananaObjAssign = Object.assign;",
+            "const __bananaDefineProp = Object.defineProperty;",
+            "__bananaFreezeGlobal('__bananaMcpExec'",
+            "__bananaFreezeGlobal('__bananaToggleTranslate'",
+            "__bananaFreezeGlobal('__bananaTranslateSelection'",
+            "__bananaFreezeGlobal('__bananaOnTranslateResponse'",
+            "__bananaFreezeGlobal('__bananaSyncPopupConfig'",
+            "__bananaFreezeGlobal('__bananaFetchDownload'",
+            "credentials: 'omit'",
+        ] {
+            assert!(
+                CONTENT_ENHANCER_JS.contains(marker),
+                "CONTENT_ENHANCER_JS missing tamper-resistance guard: {marker}"
+            );
+        }
+    }
+
+    #[test]
+    fn scenario_03_live_proxy_relay_hotswap_teardown_and_fail_closed() {
+        // Full end-to-end RFC 1929 SOCKS5 + fail-closed 502 + teardown + EphemeralRelayGuard RAII
+        run_proxy_engine_self_test();
+
+        // Additional hot-swap test: swap profile upstream from Proxy A to Proxy B on same port
+        let mgr = ProxyRelayManager::new();
+        let port_a = mgr
+            .sync_profile_proxy("hotswap_prof", "http://user1:pass1@127.0.0.1:1")
+            .expect("sync A")
+            .expect("relay port A");
+        let port_b = mgr
+            .sync_profile_proxy("hotswap_prof", "socks5://user2:pass2@127.0.0.1:2")
+            .expect("sync B")
+            .expect("relay port B");
+        assert_eq!(port_a, port_b, "Hot-swapping proxy must reuse the active loopback port");
+
+        // Reject silent https:// proxy downgrade to plaintext HTTP
+        assert!(proxy::parse_proxy_spec("https://u:p@proxy.example:443").is_err());
+
+        // Clearing tears down the listener cleanly
+        assert_eq!(mgr.sync_profile_proxy("hotswap_prof", "").unwrap(), None);
+        let mut closed = false;
+        for _ in 0..20 {
+            if TcpStream::connect(("127.0.0.1", port_a)).is_err() {
+                closed = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(closed, "Cleared relay listener must close cleanly");
+    }
+
+    #[test]
+    fn scenario_04_live_mcp_bridge_attack_matrix_and_url_firewall() {
+        let dir = unique_temp_dir("mcp_attack");
+        let bridge = McpLoopbackBridge::new(dir.clone());
+        let port = bridge
+            .start(|dispatch| {
+                let _ = dispatch.reply_tx.send(Ok(serde_json::json!({
+                    "echo_tool": dispatch.tool
+                })));
+            })
+            .expect("MCP bridge must bind 127.0.0.1");
+
+        // Verify lockfile exists with 0600 permissions on Unix
+        let lock_path = dir.join(mcp::MCP_BRIDGE_LOCK_FILE);
+        assert!(lock_path.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&lock_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "mcp_bridge.json must be 0600");
+        }
+        let ep: mcp::McpBridgeEndpoint =
+            serde_json::from_str(&std::fs::read_to_string(&lock_path).unwrap()).unwrap();
+        assert_eq!(ep.port, port);
+        assert_eq!(ep.token.len(), 64);
+
+        // Attack 1: Browser HTTP CSRF / DNS-Rebinding across multiple verbs -> 403 Forbidden
+        for verb in ["GET", "POST", "PUT", "DELETE", "OPTIONS"] {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            s.write_all(format!("{verb} / HTTP/1.1\r\nHost: evil.rebind\r\n\r\n").as_bytes())
+                .unwrap();
+            let mut resp = String::new();
+            let _ = s.read_to_string(&mut resp);
+            assert!(
+                resp.starts_with("HTTP/1.1 403 Forbidden"),
+                "{verb} HTTP browser probe must receive HTTP 403, got: {resp}"
+            );
+        }
+
+        // Attack 2: Oversized >512 KB wire frame DoS -> dropped cleanly without crash
+        {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
+            let huge = format!("{{\"pad\":\"{}\"}}\n", "X".repeat(600 * 1024));
+            let _ = s.write_all(huge.as_bytes());
+        }
+
+        // Attack 3: Forged 256-bit token -> Unauthorized
+        let forged = mcp::McpBridgeEndpoint {
+            port,
+            token: "f".repeat(64),
+            pid: ep.pid,
+            version: ep.version.clone(),
+        };
+        let err = mcp::call_bridge_endpoint(&forged, "bab_list_tabs", serde_json::json!({}))
+            .expect_err("Forged token must be rejected");
+        assert!(err.contains("Unauthorized"));
+
+        // Legitimate call with real 256-bit token still succeeds after all attacks!
+        let ok = mcp::call_bridge_endpoint(&ep, "bab_list_profiles", serde_json::json!({}))
+            .expect("Valid token must succeed after attack probes");
+        assert_eq!(ok["echo_tool"], "bab_list_profiles");
+        assert!(bridge.snapshot(true).blocked_unauthorized >= 6);
+
+        // Attack 4: MCP bab_open_url firewall matrix
+        assert!(BrowserApp::is_allowed_mcp_open_url("https://docs.rs/"));
+        for blocked_url in [
+            "file:///etc/passwd",
+            "FILE:///C:/Windows/win.ini",
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "vbscript:msgbox(1)",
+            "blob:https://example.com/123",
+            "ms-msdt:/id PCWDiagnostic",
+            "banana://settings",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "http://[::ffff:169.254.169.254]/",
+            "http://0.0.0.0/",
+        ] {
+            assert!(
+                !BrowserApp::is_allowed_mcp_open_url(blocked_url),
+                "MCP AI firewall must block URL: {blocked_url}"
+            );
+        }
+
+        // Clean stop closes port and removes lockfile
+        bridge.stop();
+        assert!(!lock_path.exists());
+        let mut closed = false;
+        for _ in 0..20 {
+            if TcpStream::connect(("127.0.0.1", port)).is_err() {
+                closed = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(closed, "MCP loopback listener must close after stop()");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scenario_05_live_single_instance_ipc_auth_and_cli_url_guard() {
+        let dir = unique_temp_dir("single_instance");
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        start_single_instance_listener(&dir, move |u| {
+            let _ = tx.send(u);
+        });
+
+        let lock_path = dir.join(SINGLE_INSTANCE_LOCK_FILE);
+        assert!(lock_path.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&lock_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "instance.lock must be 0600");
+        }
+        let raw_lock = std::fs::read_to_string(&lock_path).unwrap();
+        let port: u16 = raw_lock.split('|').next().unwrap().parse().unwrap();
+
+        // Attack 1: Wrong nonce must be ignored and receive no OK
+        {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let _ = s.set_read_timeout(Some(Duration::from_millis(300)));
+            s.write_all(b"BANANA_OPEN|wrong_nonce_0000|https://evil.example\n")
+                .unwrap();
+            let mut ack = [0u8; 2];
+            assert!(s.read_exact(&mut ack).is_err(), "Forged nonce must not receive OK");
+        }
+        assert!(rx.recv_timeout(Duration::from_millis(120)).is_err());
+
+        // Attack 2: Browser HTTP request must be ignored
+        {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let _ = s.set_read_timeout(Some(Duration::from_millis(300)));
+            s.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+            let mut ack = [0u8; 2];
+            assert!(s.read_exact(&mut ack).is_err());
+        }
+
+        // Legitimate forward succeeds
+        assert!(try_forward_to_running_instance(&dir, Some("https://rust-lang.org")));
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).ok().as_deref(),
+            Some("https://rust-lang.org")
+        );
+
+        // External CLI URL allowlist validation
+        assert!(BrowserApp::is_allowed_external_cli_url("https://example.com"));
+        assert!(BrowserApp::is_allowed_external_cli_url("shawn://newtab"));
+        assert!(BrowserApp::is_allowed_external_cli_url("file:///C:/Users/demo/invoice.pdf"));
+        assert!(BrowserApp::is_allowed_external_cli_url("C:\\Users\\demo\\page.html"));
+        for bad in [
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "ms-msdt:/id PCWDiagnostic",
+            "search-ms:query=passwords",
+            "file:///C:/Windows/System32/cmd.exe",
+            "C:\\Users\\demo\\dropper.exe",
+        ] {
+            assert!(
+                !BrowserApp::is_allowed_external_cli_url(bad),
+                "External CLI URL guard must block: {bad}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scenario_06_ssrf_ip_guard_live_loopback_block_and_allowlist_isolation() {
+        // Comprehensive SSRF non-public IP block matrix
+        for ip_s in [
+            "0.0.0.0",
+            "10.0.0.1",
+            "100.64.0.1",
+            "127.0.0.1",
+            "127.255.255.254",
+            "169.254.169.254",
+            "172.16.0.1",
+            "192.168.1.1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::",
+            "::1",
+            "fc00::1",
+            "fd12:3456::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
+            "::ffff:169.254.169.254",
+            "::ffff:192.168.0.5",
+        ] {
+            let ip: IpAddr = ip_s.parse().expect("valid IP");
+            assert!(!downloader::is_safe_public_ip(ip), "Must block non-public IP {ip_s}");
+        }
+        for pub_ip in ["1.1.1.1", "8.8.8.8", "93.184.216.34", "2606:4700:4700::1111"] {
+            let ip: IpAddr = pub_ip.parse().expect("valid public IP");
+            assert!(downloader::is_safe_public_ip(ip), "Must allow public IP {pub_ip}");
+        }
+
+        // Live loopback server must be blocked by resolved SSRF guard BEFORE any request hits it
+        let srv = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = srv.local_addr().unwrap().port();
+        assert!(!downloader::is_safe_public_http_url_resolved(&format!(
+            "http://127.0.0.1:{port}/secret"
+        )));
+        assert!(!downloader::is_safe_public_http_url_resolved(&format!(
+            "http://localhost:{port}/secret"
+        )));
+        assert!(!downloader::is_safe_public_http_url_resolved("http://[::1]:8080/"));
+
+        // Strict cross-domain allowlist isolation across OTA, Threat Feed, DoH, and Translator
+        for feed in shield::PHISHING_FEED_SOURCES {
+            assert!(updater::is_https_url_in_hosts(feed, shield::ALLOWED_THREAT_FEED_HOSTS));
+            assert!(!is_trusted_update_url(feed));
+        }
+        assert!(updater::http_get_bytes_with_allowlist(
+            &format!("http://127.0.0.1:{port}/payload"),
+            shield::ALLOWED_THREAT_FEED_HOSTS,
+            1024
+        )
+        .is_err());
+        assert!(!updater::is_https_url_in_hosts(
+            "https://github.com/VinceTS/Banana-Browser",
+            dns::ALLOWED_DOH_HOSTS
+        ));
+        assert!(!updater::is_https_url_in_hosts(
+            "https://1.1.1.1/dns-query",
+            translator::ALLOWED_TRANSLATE_HOSTS
+        ));
+    }
+
+    #[test]
+    fn scenario_07_path_containment_symlink_escape_rlo_and_high_risk_downloads() {
+        let root = unique_temp_dir("path_guard");
+        let dl_dir = root.join("downloads");
+        std::fs::create_dir_all(&dl_dir).unwrap();
+        let inside = dl_dir.join("clip.mp4");
+        let outside = root.join("system_secret.exe");
+        std::fs::write(&inside, b"ok").unwrap();
+        std::fs::write(&outside, b"nope").unwrap();
+
+        assert!(downloader::validate_path_within_dir(&inside, &dl_dir).is_some());
+        assert!(downloader::validate_path_within_dir(&outside, &dl_dir).is_none());
+        assert!(downloader::validate_path_within_dir(&dl_dir.join("../system_secret.exe"), &dl_dir).is_none());
+
+        #[cfg(unix)]
+        {
+            let sym = dl_dir.join("escape_link.mp4");
+            std::os::unix::fs::symlink(&outside, &sym).unwrap();
+            assert!(
+                downloader::validate_path_within_dir(&sym, &dl_dir).is_none(),
+                "Symlink pointing outside dl_dir must be rejected"
+            );
+        }
+
+        // BiDi/RLO spoofing, path traversal & Windows reserved device filename sanitization
+        assert_eq!(
+            downloader::sanitize_download_filename("receipt_\u{202E}fdp.exe"),
+            "receipt_fdp.exe"
+        );
+        assert!(!downloader::sanitize_download_filename("../../evil.bat").contains('/'));
+        assert!(downloader::sanitize_download_filename("CON.exe").starts_with("file_"));
+        assert!(downloader::sanitize_download_filename("NUL").starts_with("file_"));
+        assert!(downloader::sanitize_download_filename("COM1.txt").starts_with("file_"));
+
+        let uniq = unique_destination_path(&dl_dir, "doc_\u{202E}fdp.exe");
+        assert!(!uniq.to_string_lossy().contains('\u{202E}'));
+
+        // High-risk extension matrix
+        for risky in [
+            "a.exe", "b.msi", "c.ps1", "d.lnk", "e.url", "f.iso", "g.vhd", "h.svg",
+            "i.docm", "j.xlsm", "k.pptm", "l.appref-ms", "m.diagcab", "n.search-ms",
+            "o.library-ms", "p.jnlp", "q.sct", "r.pyw",
+        ] {
+            assert!(is_high_risk_executable_path(Path::new(risky)), "Must block {risky}");
+        }
+        for safe in ["movie.mp4", "song.mp3", "report.pdf", "photo.png", "notes.txt"] {
+            assert!(!is_high_risk_executable_path(Path::new(safe)), "Must allow {safe}");
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scenario_08_ota_sha256_pe_authenticode_and_staging_confinement() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let manifest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  Shawn-Windows-x64.exe\n";
+        assert_eq!(
+            parse_sha256_manifest_for(manifest, "Shawn-Windows-x64.exe").as_deref(),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+        assert!(!verify_windows_pe_executable(b"<html>not a PE binary</html>"));
+
+        // Authenticode anti-downgrade & tamper policy
+        assert!(enforce_authenticode_policy(AuthenticodeStatus::ValidSigned, AuthenticodeStatus::ValidSigned).is_ok());
+        assert!(enforce_authenticode_policy(AuthenticodeStatus::ValidSigned, AuthenticodeStatus::Unsigned).is_err());
+        assert!(enforce_authenticode_policy(AuthenticodeStatus::Unsigned, AuthenticodeStatus::InvalidOrUntrusted).is_err());
+
+        // Staging confinement + SHA-256 mismatch rejection
+        let root = unique_temp_dir("ota_guard");
+        let _ = std::fs::create_dir_all(updates_staging_dir(&root));
+        let outside = root.join("rogue.exe");
+        std::fs::write(&outside, b"MZfake").unwrap();
+        assert!(apply_staged_update_and_restart(
+            &root,
+            &outside,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        )
+        .is_err());
+
+        let tampered = updates_staging_dir(&root).join("Shawn-v9.9.9.exe");
+        std::fs::write(&tampered, b"tampered").unwrap();
+        assert!(apply_staged_update_and_restart(
+            &root,
+            &tampered,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        )
+        .is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scenario_09_privacy_incognito_redaction_and_atomic_0600_stores() {
+        let dir = unique_temp_dir("privacy_stores");
+
+        // Zero-trace incognito history
+        let mut hist = HistoryManager::load(&dir);
+        hist.record_visit("personal", false, "https://rust-lang.org", "Rust");
+        hist.record_visit("private", true, "https://secret-incognito.example", "Secret");
+        assert_eq!(hist.items.len(), 1);
+        assert!(!hist.items.iter().any(|h| h.url.contains("secret-incognito")));
+
+        // Pinned tabs never persist private profile records
+        save_pinned_tabs(
+            &dir,
+            &[
+                PinnedTabRecord {
+                    container_id: "personal".to_string(),
+                    url: "https://example.com".to_string(),
+                    title: "Example".to_string(),
+                    muted: false,
+                },
+                PinnedTabRecord {
+                    container_id: "private".to_string(),
+                    url: "https://incognito.example".to_string(),
+                    title: "Private".to_string(),
+                    muted: false,
+                },
+            ],
+        );
+        let reloaded_pins = load_pinned_tabs(&dir);
+        assert_eq!(reloaded_pins.len(), 1);
+        assert_eq!(reloaded_pins[0].container_id, "personal");
+
+        // Proxy credential redaction in Shell UI state
+        let mut cm = ContainerManager::new(dir.clone());
+        let created = cm
+            .create_profile("Vault", "#39FF14", "socks5://alice:UltraSecret99@198.51.100.4:1080")
+            .unwrap();
+        let redacted = cm.redacted_profiles_for_ui();
+        let ui_p = redacted.iter().find(|p| p.id == created.id).unwrap();
+        assert!(ui_p.proxy_url.is_empty());
+        assert!(!ui_p.proxy_badge.contains("UltraSecret99"));
+
+        // Save all remaining stores and check 0600 permissions on Unix
+        AppSettings::default().save(&dir);
+        BookmarkManager::load(&dir).save();
+        HomepageManager::load(&dir).save();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for f in [
+                "profiles.json",
+                "settings.json",
+                "history.json",
+                "bookmarks.json",
+                "speed_dial.json",
+                "pinned_tabs.json",
+            ] {
+                let mode = std::fs::metadata(dir.join(f)).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600, "{f} must be 0600, got {:o}", mode);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scenario_10_shield_adblock_phishing_idn_and_https_first() {
+        let dir = unique_temp_dir("shield_suite");
+        let shield = ShieldEngine::new(&dir);
+        assert!(shield.should_block_request(
+            "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+            "https://example.com",
+            "script"
+        ));
+        assert!(!shield.should_block_request(
+            "https://example.com/app.js",
+            "https://example.com",
+            "script"
+        ));
+        assert_eq!(
+            shield
+                .clean_tracking_url("https://news.example/article?fbclid=xyz&page=2&utm_source=fb")
+                .as_deref(),
+            Some("https://news.example/article?page=2")
+        );
+        assert!(ShieldEngine::is_suspicious_idn_homograph_host("xn--vietcombnk-67a.com"));
+        assert!(shield.is_phishing_url("https://xn--pypal-4ve.com/signin"));
+        assert!(!shield.is_phishing_url("https://www.rust-lang.org/"));
+
+        // HTTPS-First upgrades public HTTP, skips localhost/LAN/exemptions
+        let mut cfg = AppSettings::default();
+        assert_eq!(
+            cfg.maybe_upgrade_http_url("http://example.com/a").as_deref(),
+            Some("https://example.com/a")
+        );
+        assert!(cfg.maybe_upgrade_http_url("http://localhost:8080/").is_none());
+        assert!(cfg.maybe_upgrade_http_url("http://192.168.1.1/").is_none());
+        let _ = cfg.toggle_http_allow_host("http://legacy.example.org");
+        assert!(cfg.maybe_upgrade_http_url("http://legacy.example.org/").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scenario_11_edge_import_xss_bookmarklet_stripping_and_nav_firewall() {
+        assert!(!BrowserApp::is_allowed_tab_navigation_url("javascript:alert(1)", false));
+        assert!(!BrowserApp::is_allowed_tab_navigation_url("data:text/html,<script>alert(1)</script>", false));
+        assert!(!BrowserApp::is_allowed_tab_navigation_url("ms-msdt:/id PCWDiagnostic", false));
+        assert!(!BrowserApp::is_allowed_tab_navigation_url("file:///C:/Windows/win.ini", false));
+        assert!(BrowserApp::is_allowed_tab_navigation_url("https://example.com", false));
+
+        // Same-origin SPA anti-URL-spoofing
+        assert!(BrowserApp::is_same_origin_spa_url(
+            "https://app.example.com/a",
+            "https://app.example.com/b?x=1"
+        ));
+        assert!(!BrowserApp::is_same_origin_spa_url(
+            "https://evil.example/a",
+            "https://bank.example.com/login"
+        ));
+
+        // Chromium/Edge importer strips javascript: / data: bookmarklets
+        let root = unique_temp_dir("edge_xss");
+        let mock_edge = root.join("Edge");
+        let shawn_data = root.join("Shawn");
+        std::fs::create_dir_all(mock_edge.join("Default")).unwrap();
+        std::fs::create_dir_all(&shawn_data).unwrap();
+        std::fs::write(
+            mock_edge.join("Default").join("Bookmarks.bak"),
+            r#"{"roots":{"bookmark_bar":{"type":"folder","name":"Thanh mục yêu thích","children":[
+                {"type":"url","name":"Safe","url":"https://docs.rs/"},
+                {"type":"url","name":"XSS1","url":"javascript:alert(1)"},
+                {"type":"url","name":"XSS2","url":"data:text/html,<svg onload=alert(1)>"}
+            ]}}}"#,
+        )
+        .unwrap();
+        let mut bm = BookmarkManager::load(&shawn_data);
+        let rep = bookmarks::import_from_chromium_dir(
+            "Microsoft Edge",
+            &mock_edge,
+            &shawn_data,
+            "personal",
+            &mut bm,
+            &mut |_, _| None,
+        );
+        assert!(rep.ok);
+        assert_eq!(rep.bookmarks_added, 1);
+        assert!(bm.is_bookmarked_in("personal", "https://docs.rs/"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scenario_12_full_33_stage_headless_self_test_e2e() {
+        assert_eq!(run_headless_self_test(), 0);
+    }
 }
