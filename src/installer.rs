@@ -28,8 +28,9 @@ mod win_impl {
         GetCurrentProcessId, OpenProcess, TerminateProcess, PROCESS_TERMINATE,
     };
     use windows::Win32::UI::Shell::{
-        FOLDERID_Desktop, FOLDERID_Downloads, FOLDERID_Programs, IShellLinkW, SHChangeNotify,
-        SHGetKnownFolderPath, ShellLink, KNOWN_FOLDER_FLAG, SHCNE_ASSOCCHANGED, SHCNF_IDLIST,
+        FOLDERID_Desktop, FOLDERID_Downloads, FOLDERID_Programs, FOLDERID_System, FOLDERID_Windows,
+        IShellLinkW, SHChangeNotify, SHGetKnownFolderPath, ShellLink, KNOWN_FOLDER_FLAG,
+        SHCNE_ASSOCCHANGED, SHCNF_IDLIST,
     };
     use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK};
 
@@ -90,6 +91,22 @@ mod win_impl {
 
     pub fn start_menu_shortcut_path() -> Option<PathBuf> {
         resolve_known_folder(&FOLDERID_Programs).map(|d| d.join("Shawn.lnk"))
+    }
+
+    /// Resolves an immutable absolute path under `%SystemRoot%\System32` via OS `FOLDERID_System`
+    /// so spawning system binaries (`cmd.exe`, `curl.exe`, `where.exe`) is immune to CWD/Downloads binary planting (CWE-427).
+    pub fn windows_system32_exe(exe_name: &str) -> PathBuf {
+        resolve_known_folder(&FOLDERID_System)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows\System32"))
+            .join(exe_name)
+    }
+
+    /// Resolves an immutable absolute path under `%SystemRoot%` via OS `FOLDERID_Windows`
+    /// (e.g. `C:\Windows\explorer.exe`), preventing CWD/Downloads binary planting (CWE-427).
+    pub fn windows_root_exe(exe_name: &str) -> PathBuf {
+        resolve_known_folder(&FOLDERID_Windows)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+            .join(exe_name)
     }
 
     pub fn create_windows_shortcut(
@@ -317,7 +334,7 @@ mod win_impl {
         } else {
             "ms-settings:defaultapps?registeredAppUser=Shawn"
         };
-        Command::new("cmd.exe")
+        Command::new(windows_system32_exe("cmd.exe"))
             .args(["/C", "start", "", uri])
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
@@ -480,7 +497,7 @@ mod win_impl {
         let install_dir = default_install_dir();
         if install_dir.exists() {
             // Avoid cmd.exe string injection from LOCALAPPDATA: pass install_dir via env var.
-            let _ = Command::new("cmd.exe")
+            let _ = Command::new(windows_system32_exe("cmd.exe"))
                 .env("SHAWN_CLEANUP_DIR", &install_dir)
                 .args(["/C", "ping 127.0.0.1 -n 2 > nul & rmdir /s /q \"%SHAWN_CLEANUP_DIR%\""])
                 .creation_flags(CREATE_NO_WINDOW)
@@ -694,5 +711,28 @@ pub fn run_uninstall(silent: bool) -> i32 {
     #[cfg(not(target_os = "windows"))]
     {
         unix_impl::run_uninstall(silent)
+    }
+}
+
+pub fn windows_system32_exe(exe_name: &str) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        win_impl::windows_system32_exe(exe_name)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        PathBuf::from(exe_name)
+    }
+}
+
+#[allow(dead_code)]
+pub fn windows_root_exe(exe_name: &str) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        win_impl::windows_root_exe(exe_name)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        PathBuf::from(exe_name)
     }
 }

@@ -233,9 +233,16 @@ impl BookmarkManager {
         if let Ok(json) = serde_json::to_string_pretty(&disk) {
             let final_path = self.data_dir.join("bookmarks.json");
             let tmp_path = self.data_dir.join("bookmarks.json.tmp");
-            if fs::write(&tmp_path, &json).is_ok() && fs::rename(&tmp_path, &final_path).is_err() {
-                let _ = fs::write(&final_path, &json);
-                let _ = fs::remove_file(&tmp_path);
+            if fs::write(&tmp_path, &json).is_ok() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+                }
+                if fs::rename(&tmp_path, &final_path).is_err() {
+                    let _ = fs::remove_file(&final_path);
+                    let _ = fs::rename(&tmp_path, &final_path);
+                }
             }
         }
     }
@@ -1975,8 +1982,10 @@ static WIN32_MENU_THEME_MODE: std::sync::atomic::AtomicI32 =
 #[cfg(target_os = "windows")]
 pub fn sync_win32_popup_menu_theme(theme: &str) {
     use std::sync::atomic::Ordering;
-    use windows::core::{HSTRING, PCSTR};
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::core::{HSTRING, PCSTR, PCWSTR};
+    use windows::Win32::System::LibraryLoader::{
+        GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
 
     let desired_mode = match theme {
         "light" => 3,
@@ -1989,7 +1998,9 @@ pub fn sync_win32_popup_menu_theme(theme: &str) {
 
     unsafe {
         let dll = HSTRING::from("uxtheme.dll");
-        if let Ok(hmod) = LoadLibraryW(&dll) {
+        if let Ok(hmod) =
+            LoadLibraryExW(PCWSTR(dll.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+        {
             if let Some(proc_135) = GetProcAddress(hmod, PCSTR::from_raw(135usize as *const u8)) {
                 let set_mode: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(proc_135);
                 let _ = set_mode(desired_mode);

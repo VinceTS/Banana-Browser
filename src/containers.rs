@@ -211,28 +211,38 @@ impl ContainerManager {
     }
 
     fn save(&self) {
-        let protected_profiles: Vec<ContainerProfile> = self
-            .profiles
-            .iter()
-            .map(|p| {
-                let mut copy = p.clone();
-                if !copy.proxy_url.is_empty() {
-                    copy.proxy_url = protect_proxy_secret(&copy.proxy_url);
+        let mut protected_profiles = Vec::with_capacity(self.profiles.len());
+        for p in &self.profiles {
+            let mut copy = p.clone();
+            if !copy.proxy_url.is_empty() {
+                match protect_proxy_secret(&copy.proxy_url) {
+                    Ok(sealed) => copy.proxy_url = sealed,
+                    Err(_) => {
+                        // Fail-closed: NEVER persist plaintext proxy credentials on Windows if DPAPI fails.
+                        return;
+                    }
                 }
-                copy
-            })
-            .collect();
+            }
+            protected_profiles.push(copy);
+        }
         let store = PersistedProfilesStore {
             profiles: protected_profiles,
             pending_wipe_ids: self.pending_wipe_ids.clone(),
         };
         let path = self.base_dir.join(PROFILES_FILE);
+        let tmp_path = self.base_dir.join(format!("{PROFILES_FILE}.tmp"));
         if let Ok(json) = serde_json::to_string_pretty(&store) {
-            let _ = fs::write(&path, json);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+            let _ = fs::create_dir_all(&self.base_dir);
+            if fs::write(&tmp_path, json).is_ok() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+                }
+                if fs::rename(&tmp_path, &path).is_err() {
+                    let _ = fs::remove_file(&path);
+                    let _ = fs::rename(&tmp_path, &path);
+                }
             }
         }
     }
@@ -510,6 +520,16 @@ fn spawn_async_dir_wiper(dir: PathBuf) {
 
 const DPAPI_PREFIX: &str = "dpapi_v1:";
 
+fn zeroize_bytes(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        unsafe {
+            std::ptr::write_volatile(b, 0);
+        }
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(target_os = "windows")]
 fn bytes_to_hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {
@@ -534,9 +554,10 @@ fn hex_to_bytes(hex: &str) -> Option<Vec<u8>> {
 
 /// Encrypts profile proxy credentials with Windows DPAPI (`CryptProtectData`, current-user scope)
 /// so `profiles.json` on disk never stores plaintext proxy passwords.
-fn protect_proxy_secret(raw_proxy: &str) -> String {
+/// On Windows this function is strictly fail-closed: it returns `Err` instead of falling back to plaintext.
+fn protect_proxy_secret(raw_proxy: &str) -> Result<String, String> {
     if raw_proxy.is_empty() || raw_proxy.starts_with(DPAPI_PREFIX) {
-        return raw_proxy.to_string();
+        return Ok(raw_proxy.to_string());
     }
     #[cfg(target_os = "windows")]
     {
@@ -550,7 +571,7 @@ fn protect_proxy_secret(raw_proxy: &str) -> String {
             pbData: in_bytes.as_mut_ptr(),
         };
         let mut out_blob = CRYPT_INTEGER_BLOB::default();
-        unsafe {
+        let result = unsafe {
             if CryptProtectData(
                 &in_blob,
                 None,
@@ -569,11 +590,18 @@ fn protect_proxy_secret(raw_proxy: &str) -> String {
                 let _ = LocalFree(windows::Win32::Foundation::HLOCAL(
                     out_blob.pbData as *mut core::ffi::c_void,
                 ));
-                return encoded;
+                Ok(encoded)
+            } else {
+                Err("Windows DPAPI CryptProtectData failed; refusing to store plaintext proxy credentials.".to_string())
             }
-        }
+        };
+        zeroize_bytes(&mut in_bytes);
+        result
     }
-    raw_proxy.to_string()
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(raw_proxy.to_string())
+    }
 }
 
 /// Decrypts Windows DPAPI-protected proxy strings loaded from `profiles.json`
@@ -582,7 +610,6 @@ fn unprotect_proxy_secret(stored: &str) -> String {
     let Some(hex_body) = stored.strip_prefix(DPAPI_PREFIX) else {
         return stored.to_string();
     };
-    #[allow(unused_mut)]
     let Some(mut cipher) = hex_to_bytes(hex_body) else {
         return String::new();
     };
@@ -597,7 +624,7 @@ fn unprotect_proxy_secret(stored: &str) -> String {
             pbData: cipher.as_mut_ptr(),
         };
         let mut out_blob = CRYPT_INTEGER_BLOB::default();
-        unsafe {
+        let decoded = unsafe {
             if CryptUnprotectData(
                 &in_blob,
                 None,
@@ -611,17 +638,26 @@ fn unprotect_proxy_secret(stored: &str) -> String {
                 && !out_blob.pbData.is_null()
                 && out_blob.cbData > 0
             {
-                let plain = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize);
-                let decoded = String::from_utf8_lossy(plain).into_owned();
+                let plain_mut =
+                    std::slice::from_raw_parts_mut(out_blob.pbData, out_blob.cbData as usize);
+                let s = String::from_utf8_lossy(plain_mut).into_owned();
+                zeroize_bytes(plain_mut);
                 let _ = LocalFree(windows::Win32::Foundation::HLOCAL(
                     out_blob.pbData as *mut core::ffi::c_void,
                 ));
-                return decoded;
+                s
+            } else {
+                String::new()
             }
-        }
+        };
+        zeroize_bytes(&mut cipher);
+        return decoded;
     }
-    let _ = cipher;
-    String::new()
+    #[cfg(not(target_os = "windows"))]
+    {
+        zeroize_bytes(&mut cipher);
+        String::new()
+    }
 }
 
 fn is_safe_container_id(id: &str) -> bool {

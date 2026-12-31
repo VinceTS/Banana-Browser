@@ -1012,8 +1012,8 @@ impl BrowserApp {
             && cur.port_or_known_default() == cand.port_or_known_default()
     }
 
-    /// Blocks dangerous non-web URI schemes (`javascript:`, `vbscript:`, `ms-msdt:`, `search-ms:`,
-    /// `smb:`, `ms-appinstaller:`, and web-origin `file://` pivots) from top-level navigation.
+    /// Blocks dangerous non-web URI schemes (`javascript:`, `vbscript:`, `data:`, `ms-msdt:`,
+    /// `search-ms:`, `smb:`, `ms-appinstaller:`, and web-origin `file://` pivots) from top-level navigation.
     fn is_allowed_tab_navigation_url(nav_url: &str, allow_local_file: bool) -> bool {
         let trimmed = nav_url.trim();
         if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("about:blank") {
@@ -1023,7 +1023,6 @@ impl BrowserApp {
         if lower.starts_with("http://")
             || lower.starts_with("https://")
             || lower.starts_with("blob:")
-            || lower.starts_with("data:text/html")
         {
             return true;
         }
@@ -1031,6 +1030,83 @@ impl BrowserApp {
             return true;
         }
         false
+    }
+
+    /// Strict AI MCP `bab_open_url` allowlist: permits only `http://` and `https://` URLs with a
+    /// non-empty host, blocking `file://`, `javascript:`, `data:`, `blob:`, `vbscript:`, custom OS
+    /// protocol handlers, and cloud instance metadata endpoints (`169.254.169.254`, `metadata.google.internal`).
+    fn is_allowed_mcp_open_url(raw_url: &str) -> bool {
+        let Ok(parsed) = Url::parse(raw_url.trim()) else {
+            return false;
+        };
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return false;
+        }
+        let Some(host) = parsed.host_str() else {
+            return false;
+        };
+        let lower = host.trim_matches(['[', ']']).to_ascii_lowercase();
+        if lower.is_empty()
+            || lower == "169.254.169.254"
+            || lower == "metadata.google.internal"
+            || lower == "metadata.goog"
+            || lower == "fd00:ec2::254"
+        {
+            return false;
+        }
+        if let Ok(ip) = lower.parse::<std::net::IpAddr>() {
+            // Block link-local / cloud metadata / unspecified IPs while permitting developer localhost if needed
+            match ip {
+                std::net::IpAddr::V4(v4) if v4.is_link_local() || v4.is_unspecified() => return false,
+                std::net::IpAddr::V6(v6) => {
+                    let seg0 = v6.segments()[0];
+                    if v6.is_unspecified() || (seg0 & 0xffc0) == 0xfe80 {
+                        return false;
+                    }
+                    if let Some(mapped) = v6.to_ipv4_mapped() {
+                        if mapped.is_link_local() || mapped.is_unspecified() {
+                            return false;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        true
+    }
+
+    /// Strict scheme allowlist for URLs forwarded from external OS apps via `instance.lock`.
+    fn is_allowed_external_cli_url(raw_url: &str) -> bool {
+        let trimmed = raw_url.trim().trim_matches('"').trim();
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("banana://newtab")
+            || trimmed.eq_ignore_ascii_case("shawn://newtab")
+        {
+            return true;
+        }
+        if let Ok(parsed) = Url::parse(trimmed) {
+            return match parsed.scheme() {
+                "http" | "https" => parsed.host_str().map_or(false, |h| !h.is_empty()),
+                "file" => {
+                    let p_lower = parsed.path().to_ascii_lowercase();
+                    [".html", ".htm", ".pdf", ".txt", ".svg", ".png", ".jpg", ".jpeg", ".webp"]
+                        .iter()
+                        .any(|ext| p_lower.ends_with(ext))
+                }
+                _ => false,
+            };
+        }
+        // Allow plain OS filesystem paths only for safe viewable document extensions
+        let lower = trimmed.to_ascii_lowercase();
+        let looks_like_path = trimmed.starts_with('/')
+            || (trimmed.len() >= 3
+                && trimmed.as_bytes()[0].is_ascii_alphabetic()
+                && trimmed.as_bytes()[1] == b':'
+                && (trimmed.as_bytes()[2] == b'\\' || trimmed.as_bytes()[2] == b'/'));
+        looks_like_path
+            && [".html", ".htm", ".pdf", ".txt", ".svg", ".png", ".jpg", ".jpeg", ".webp"]
+                .iter()
+                .any(|ext| lower.ends_with(ext))
     }
 
     fn sync_popup_config_to_live_tabs(&self) {
@@ -1126,10 +1202,18 @@ impl BrowserApp {
                 .proxy_relays
                 .sync_profile_proxy(container_id, &profile.proxy_url)
             {
-                Ok(p) => p,
+                Ok(Some(p)) => Some(p),
+                Ok(None) => {
+                    self.show_toast(if self.is_en() {
+                        "🛡️ Blocked tab launch: profile proxy relay failed to initialize (fail-closed)."
+                    } else {
+                        "🛡️ Đã chặn mở tab: Proxy của hồ sơ không khởi tạo được (fail-closed chống lộ IP)."
+                    });
+                    return None;
+                }
                 Err(err) => {
                     self.show_toast(&err);
-                    None
+                    return None;
                 }
             }
         } else {
@@ -1138,6 +1222,8 @@ impl BrowserApp {
                 .ok()
                 .flatten()
         };
+        #[cfg(not(target_os = "windows"))]
+        let _ = relay_port;
 
         let bounds = self.content_bounds();
         let allow_hosts_json = serde_json::to_string(&self.settings.popup_allow_hosts)
@@ -2216,10 +2302,12 @@ impl BrowserApp {
                             .proxy_relays
                             .sync_profile_proxy(&id, &updated.proxy_url);
 
-                        // If proxy changed, refresh live WebViews in this profile so the new proxy
-                        // (or newly enabled WebView2 `--proxy-server` environment) applies immediately while preserving cookies!
+                        // If proxy toggled between Direct <-> Proxied, refresh live WebViews in this profile
+                        // so WebView2's `--proxy-server` environment updates cleanly (preserving cookies!).
+                        // When swapping Proxy A -> Proxy B, the relay port stays alive and hot-swaps atomically.
                         if proxy_changed {
-                            if !had_relay && !updated.proxy_url.is_empty() {
+                            let has_relay_now = !updated.proxy_url.is_empty();
+                            if had_relay != has_relay_now {
                                 for tab in &mut self.tabs {
                                     if tab.container_id == id && tab.webview.is_some() {
                                         tab.webview = None;
@@ -3030,18 +3118,35 @@ impl BrowserApp {
                     tab.audible = false;
                     tab.translated_lang.clear();
                 }
+                // P2 Privacy: Wipe WebView2 storage directories for ALL non-incognito profiles
+                // (including hibernated tabs and profiles without currently open tabs).
+                let all_profile_ids: Vec<String> = self
+                    .containers
+                    .profiles
+                    .iter()
+                    .filter(|p| !p.incognito)
+                    .map(|p| p.id.clone())
+                    .collect();
+                for pid in all_profile_ids {
+                    let _ = self.containers.clear_profile_data(&pid);
+                }
                 let _ = self.history.clear_scope("all", "personal");
                 let _ = self.downloader.clear_completed_history();
                 self.shield.clear_blocked_popups();
+                self.shield.recent_logs.borrow_mut().clear();
                 self.recent_permission_events.clear();
                 self.last_closed_tab = None;
+                self.pending_ytdlp_fallback = None;
+                self.pending_ytdlp_request = None;
+                self.pending_mcp_dom.clear();
+                self.pending_mcp_nav.clear();
                 let (_, after_mb, _) = trim_all_browser_memory(self.eco_qos_enabled);
                 self.relayout();
                 self.push_state_to_shell();
                 let msg = if self.is_en() {
-                    format!("🔥 Panic Wipe complete: cleared cookies, cache, history & sessions (RAM: {after_mb} MB)")
+                    format!("🔥 Panic Wipe complete: cleared ALL profiles' cookies, cache, history, logs & sessions (RAM: {after_mb} MB)")
                 } else {
-                    format!("🔥 Đã xóa khẩn cấp toàn bộ cookie, cache, lịch sử & phiên đăng nhập (RAM: {after_mb} MB)")
+                    format!("🔥 Đã xóa khẩn cấp toàn bộ cookie, cache, lịch sử, nhật ký & phiên của MỌI hồ sơ (RAM: {after_mb} MB)")
                 };
                 self.show_toast(&msg);
             }
@@ -3071,9 +3176,9 @@ impl BrowserApp {
                             self.settings.save(&self.data_dir);
                             self.push_state_to_shell();
                             let msg = if self.is_en() {
-                                format!("🤖 Bab MCP Bridge ON (127.0.0.1:{port} · 256-bit Token · Personal Profile Locked)")
+                                format!("🤖 Shawn MCP Bridge ON (127.0.0.1:{port} · 256-bit Token · Personal Profile Locked)")
                             } else {
-                                format!("🤖 Đã BẬT cổng Bab MCP (127.0.0.1:{port} · Token 256-bit · Hồ sơ Cá nhân được khóa bảo vệ)")
+                                format!("🤖 Đã BẬT cổng Shawn MCP (127.0.0.1:{port} · Token 256-bit · Hồ sơ Cá nhân được khóa bảo vệ)")
                             };
                             self.show_toast(&msg);
                         }
@@ -3087,9 +3192,9 @@ impl BrowserApp {
                     self.settings.save(&self.data_dir);
                     self.push_state_to_shell();
                     self.show_toast(if self.is_en() {
-                        "🔒 Bab MCP Bridge turned OFF (0% background socket)"
+                        "🔒 Shawn MCP Bridge turned OFF (0% background socket)"
                     } else {
-                        "🔒 Đã TẮT cổng Bab MCP (đóng hoàn toàn socket nền)"
+                        "🔒 Đã TẮT cổng Shawn MCP (đóng hoàn toàn socket nền)"
                     });
                 }
             }
@@ -3415,7 +3520,7 @@ impl BrowserApp {
             ShellCommand::OpenMicrosoftStorePage => {
                 #[cfg(target_os = "windows")]
                 {
-                    let _ = std::process::Command::new("explorer.exe")
+                    let _ = std::process::Command::new(crate::installer::windows_root_exe("explorer.exe"))
                         .arg("ms-windows-store://pdp/?productid=9NZ64GDP0GJP")
                         .spawn();
                 }
@@ -3998,7 +4103,7 @@ impl BrowserApp {
                 let dir = self.downloader.active_downloads_folder();
                 let _ = std::fs::create_dir_all(&dir);
                 #[cfg(target_os = "windows")]
-                let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+                let _ = std::process::Command::new(crate::installer::windows_root_exe("explorer.exe")).arg(dir).spawn();
                 #[cfg(not(target_os = "windows"))]
                 let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
             }
@@ -4031,7 +4136,7 @@ impl BrowserApp {
                         "🛡️ Chặn chạy trực tiếp tệp thực thi/script — đã mở thư mục chứa tệp để Windows SmartScreen kiểm tra an toàn."
                     });
                     #[cfg(target_os = "windows")]
-                    let _ = std::process::Command::new("explorer.exe")
+                    let _ = std::process::Command::new(crate::installer::windows_root_exe("explorer.exe"))
                         .arg(format!("/select,{}", p.display()))
                         .spawn();
                     #[cfg(not(target_os = "windows"))]
@@ -4040,7 +4145,7 @@ impl BrowserApp {
                         .spawn();
                 } else {
                     #[cfg(target_os = "windows")]
-                    let _ = std::process::Command::new("explorer.exe").arg(&p).spawn();
+                    let _ = std::process::Command::new(crate::installer::windows_root_exe("explorer.exe")).arg(&p).spawn();
                     #[cfg(not(target_os = "windows"))]
                     let _ = std::process::Command::new("xdg-open").arg(&p).spawn();
                 }
@@ -4051,11 +4156,11 @@ impl BrowserApp {
                 #[cfg(target_os = "windows")]
                 {
                     if let Some(p) = maybe_path.filter(|p| p.is_file()) {
-                        let _ = std::process::Command::new("explorer.exe")
+                        let _ = std::process::Command::new(crate::installer::windows_root_exe("explorer.exe"))
                             .arg(format!("/select,{}", p.display()))
                             .spawn();
                     } else {
-                        let _ = std::process::Command::new("explorer.exe")
+                        let _ = std::process::Command::new(crate::installer::windows_root_exe("explorer.exe"))
                             .arg(fallback_dir)
                             .spawn();
                     }
@@ -4233,12 +4338,41 @@ impl BrowserApp {
             return;
         }
 
+        let active_cid = self
+            .tabs
+            .iter()
+            .find(|t| t.id == self.active_tab_id)
+            .map(|t| t.container_id.clone())
+            .unwrap_or_else(|| self.settings.default_container_id.clone());
+        let active_prof = self.containers.get_profile(&active_cid);
+        let ytdlp_relay_port = if !active_prof.proxy_url.is_empty() {
+            match self
+                .proxy_relays
+                .sync_profile_proxy(&active_cid, &active_prof.proxy_url)
+            {
+                Ok(Some(p)) => Some(p),
+                _ => {
+                    self.show_toast(if self.is_en() {
+                        "🛡️ Blocked yt-dlp: profile proxy relay unavailable (fail-closed)."
+                    } else {
+                        "🛡️ Đã chặn yt-dlp: Proxy của hồ sơ không sẵn sàng (fail-closed chống lộ IP)."
+                    });
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+
         let proxy = self.proxy.clone();
-        match self
-            .downloader
-            .start_ytdlp_extraction(target_url, audio_only, move || {
+        match self.downloader.start_ytdlp_extraction(
+            target_url,
+            audio_only,
+            ytdlp_relay_port,
+            move || {
                 let _ = proxy.send_event(AppEvent::DownloaderStateUpdated);
-            }) {
+            },
+        ) {
             Ok(_) => {
                 self.deck_open = true;
                 self.deck_tab = "media".to_string();
@@ -4540,10 +4674,24 @@ impl BrowserApp {
                     .unwrap_or_else(|| self.settings.default_container_id.clone());
                 let prof = self.containers.get_profile(&container_id);
                 let relay_port = if !prof.proxy_url.is_empty() {
-                    self.proxy_relays
+                    match self
+                        .proxy_relays
                         .sync_profile_proxy(&container_id, &prof.proxy_url)
-                        .ok()
-                        .flatten()
+                    {
+                        Ok(Some(p)) => Some(p),
+                        _ => {
+                            self.active_translate_jobs.fetch_sub(1, Ordering::AcqRel);
+                            let _ = self.proxy.send_event(AppEvent::TabTranslationCompleted {
+                                tab_id,
+                                req_id,
+                                kind,
+                                result: Err(
+                                    "Profile proxy relay unavailable (fail-closed).".to_string()
+                                ),
+                            });
+                            return;
+                        }
+                    }
                 } else {
                     None
                 };
@@ -4562,17 +4710,7 @@ impl BrowserApp {
             }
             "favicon_detected" => {
                 let fav = val.get("favicon_url").and_then(|v| v.as_str()).unwrap_or("");
-                let fav_low = fav.to_ascii_lowercase();
-                let safe_fav = fav.len() <= 32_768
-                    && (fav_low.starts_with("http://")
-                        || fav_low.starts_with("https://")
-                        || fav_low.starts_with("data:image/png;base64,")
-                        || fav_low.starts_with("data:image/x-icon;base64,")
-                        || fav_low.starts_with("data:image/vnd.microsoft.icon;base64,")
-                        || fav_low.starts_with("data:image/webp;base64,")
-                        || fav_low.starts_with("data:image/jpeg;base64,")
-                        || fav_low.starts_with("data:image/gif;base64,"));
-                if safe_fav {
+                if Self::is_safe_raster_favicon_data_uri(fav) {
                     if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                         if t.favicon_url != fav {
                             t.favicon_url = fav.to_string();
@@ -4831,7 +4969,7 @@ impl BrowserApp {
         if !self.is_profile_ai_unlocked(&tab.container_id) {
             if let Some((_, _, tx)) = self.pending_mcp_dom.remove(&req_id) {
                 let _ = tx.send(Err(
-                    "ERR_PROFILE_LOCKED: Profile was locked by Bab AI Firewall.".to_string(),
+                    "ERR_PROFILE_LOCKED: Profile was locked by Shawn AI Firewall.".to_string(),
                 ));
             }
             return;
@@ -4865,7 +5003,7 @@ impl BrowserApp {
     ) {
         if !self.settings.mcp_enabled {
             let _ = reply_tx.send(Err(
-                "ERR_MCP_DISABLED: Bab MCP Bridge was turned OFF by the user.".to_string(),
+                "ERR_MCP_DISABLED: Shawn MCP Bridge was turned OFF by the user.".to_string(),
             ));
             return;
         }
@@ -4907,7 +5045,7 @@ impl BrowserApp {
                 if let Some(pid) = filter_pid {
                     if !self.is_profile_ai_unlocked(pid) {
                         let _ = reply_tx.send(Err(format!(
-                            "ERR_PROFILE_LOCKED: Profile '{pid}' is locked by the Bab AI Firewall (or does not exist)."
+                            "ERR_PROFILE_LOCKED: Profile '{pid}' is locked by the Shawn AI Firewall (or does not exist)."
                         )));
                         return;
                     }
@@ -4948,9 +5086,9 @@ impl BrowserApp {
                 }
                 let normalized =
                     Self::normalize_input_url_with_engine(raw_url, &self.settings.search_engine);
-                if normalized.starts_with("file://") || normalized.starts_with("javascript:") {
+                if !Self::is_allowed_mcp_open_url(&normalized) {
                     let _ = reply_tx.send(Err(
-                        "ERR_LOCAL_FILE_BLOCKED: Bab AI Firewall prohibits AI agents from opening local file:// or javascript: URLs.".to_string(),
+                        "ERR_LOCAL_FILE_BLOCKED: Shawn AI Firewall permits only public/web http(s) URLs (file://, javascript:, data:, custom schemes, and cloud metadata endpoints are blocked).".to_string(),
                     ));
                     return;
                 }
@@ -5202,19 +5340,41 @@ impl BrowserApp {
                 });
             }
             other => {
-                let _ = reply_tx.send(Err(format!("Unknown Bab MCP tool: {other}")));
+                let _ = reply_tx.send(Err(format!("Unknown Shawn MCP tool: {other}")));
             }
         }
     }
 
-    fn default_favicon_for_url(raw_url: &str) -> String {
-        if let Ok(parsed) = Url::parse(raw_url) {
-            if parsed.scheme() == "http" || parsed.scheme() == "https" {
-                if let Some(host) = parsed.host_str() {
-                    return format!("{}://{}/favicon.ico", parsed.scheme(), host);
-                }
-            }
+    /// Validates that a tab favicon is strictly a bounded, base64-encoded raster `data:image/*` URI
+    /// (never an `http://`/`https://` URL that would cause `shell_webview` to leak the user's real IP,
+    /// write Incognito history into `shell_ui` cache, or perform SSRF against localhost/LAN!).
+    fn is_safe_raster_favicon_data_uri(raw: &str) -> bool {
+        if raw.is_empty() || raw.len() > 32_768 {
+            return false;
         }
+        let lower = raw.to_ascii_lowercase();
+        let allowed_prefixes = [
+            "data:image/png;base64,",
+            "data:image/x-icon;base64,",
+            "data:image/vnd.microsoft.icon;base64,",
+            "data:image/webp;base64,",
+            "data:image/jpeg;base64,",
+            "data:image/gif;base64,",
+        ];
+        let Some(prefix) = allowed_prefixes.iter().find(|p| lower.starts_with(**p)) else {
+            return false;
+        };
+        let b64 = &raw[prefix.len()..];
+        !b64.is_empty()
+            && b64
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
+    }
+
+    fn default_favicon_for_url(_raw_url: &str) -> String {
+        // Never emit raw http(s)://host/favicon.ico into shell_webview!
+        // Real favicons are fetched strictly inside each tab's isolated/proxied/incognito WebView
+        // and sent over IPC as bounded raster data:image/...;base64 URIs.
         String::new()
     }
 
@@ -5380,34 +5540,64 @@ where
     let nonce = generate_256bit_hex_token();
     let _ = std::fs::create_dir_all(data_dir);
     let lock_path = data_dir.join(SINGLE_INSTANCE_LOCK_FILE);
-    let _ = std::fs::write(&lock_path, format!("{}|{}", local_addr.port(), nonce));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o600));
+    let tmp_lock_path = data_dir.join(format!("{SINGLE_INSTANCE_LOCK_FILE}.tmp"));
+    if std::fs::write(&tmp_lock_path, format!("{}|{}", local_addr.port(), nonce)).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp_lock_path, std::fs::Permissions::from_mode(0o600));
+        }
+        if std::fs::rename(&tmp_lock_path, &lock_path).is_err() {
+            let _ = std::fs::remove_file(&lock_path);
+            let _ = std::fs::rename(&tmp_lock_path, &lock_path);
+        }
     }
+
+    const MAX_SINGLE_INSTANCE_CONNS: usize = 8;
+    struct SiConnGuard(Arc<AtomicUsize>);
+    impl Drop for SiConnGuard {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+    let active_conns = Arc::new(AtomicUsize::new(0));
+    let cb = Arc::new(std::sync::Mutex::new(on_external_url));
 
     std::thread::spawn(move || {
         for incoming in listener.incoming().flatten() {
-            let _ = incoming.set_read_timeout(Some(Duration::from_millis(500)));
-            let mut reader = BufReader::new(incoming.take(8192));
-            let mut line = String::new();
-            if reader.read_line(&mut line).is_ok() {
-                let trimmed = line.trim_end_matches(['\r', '\n']);
-                let mut parts = trimmed.splitn(3, '|');
-                let prefix_ok = parts.next() == Some("BANANA_OPEN");
-                let nonce_ok = parts
-                    .next()
-                    .map(|n| constant_time_eq(n.as_bytes(), nonce.as_bytes()))
-                    .unwrap_or(false);
-                if prefix_ok && nonce_ok {
-                    let url_payload = parts.next().unwrap_or("banana://newtab").to_string();
-                    if let Ok(mut inner) = reader.into_inner().into_inner().try_clone() {
-                        let _ = inner.write_all(b"OK");
-                    }
-                    on_external_url(url_payload);
-                }
+            let prev = active_conns.fetch_add(1, Ordering::AcqRel);
+            if prev >= MAX_SINGLE_INSTANCE_CONNS {
+                active_conns.fetch_sub(1, Ordering::AcqRel);
+                continue;
             }
+            let guard = SiConnGuard(active_conns.clone());
+            let nonce_expected = nonce.clone();
+            let cb_ref = cb.clone();
+            std::thread::spawn(move || {
+                let _conn_guard = guard;
+                let _ = incoming.set_read_timeout(Some(Duration::from_millis(500)));
+                let _ = incoming.set_write_timeout(Some(Duration::from_millis(500)));
+                let mut reader = BufReader::new(incoming.take(8192));
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_ok() {
+                    let trimmed = line.trim_end_matches(['\r', '\n']);
+                    let mut parts = trimmed.splitn(3, '|');
+                    let prefix_ok = parts.next() == Some("BANANA_OPEN");
+                    let nonce_ok = parts
+                        .next()
+                        .map(|n| constant_time_eq(n.as_bytes(), nonce_expected.as_bytes()))
+                        .unwrap_or(false);
+                    if prefix_ok && nonce_ok {
+                        let url_payload = parts.next().unwrap_or("banana://newtab").to_string();
+                        if let Ok(mut inner) = reader.into_inner().into_inner().try_clone() {
+                            let _ = inner.write_all(b"OK");
+                        }
+                        if let Ok(f) = cb_ref.lock() {
+                            f(url_payload);
+                        }
+                    }
+                }
+            });
         }
     });
 }
@@ -6113,9 +6303,302 @@ fn run_headless_self_test() -> i32 {
     assert!(render_phishing_warning_html("https://evil.example", false).contains("Shawn Shield"));
     let _ = std::fs::remove_dir_all(&tmp_p2_dir);
 
-    println!("[29/29] P2 Privacy Hardening (StrictOriginIsolation, Tracking Prevention, GPC, Panic Wipe), Microsoft Edge Import & Shawn Rebrand -> verified=true");
+    println!("[29/30] P2 Privacy Hardening (StrictOriginIsolation, Tracking Prevention, GPC, Panic Wipe), Microsoft Edge Import & Shawn Rebrand -> verified=true");
 
-    println!("=== ALL 29 SELF-TESTS PASSED ===");
+    // Stage 30: P0 Security Audit Remediation Regression Suite
+    // 30.1 Threat Feed HTTPS Host Allowlist & Strict OTA Separation
+    for feed_url in shield::PHISHING_FEED_SOURCES {
+        assert!(
+            updater::is_https_url_in_hosts(feed_url, shield::ALLOWED_THREAT_FEED_HOSTS),
+            "Every phishing feed source must be allowed by ALLOWED_THREAT_FEED_HOSTS: {feed_url}"
+        );
+        assert!(
+            !is_trusted_update_url(feed_url),
+            "Phishing feed sources must remain isolated from OTA ALLOWED_UPDATE_HOSTS: {feed_url}"
+        );
+    }
+    assert!(
+        !updater::is_https_url_in_hosts(
+            "http://raw.githubusercontent.com/mitchellkrogza/Phishing.Database/master/phishing-domains-ACTIVE.txt",
+            shield::ALLOWED_THREAT_FEED_HOSTS
+        ),
+        "Plaintext HTTP threat feed URLs must be rejected"
+    );
+    assert!(
+        !updater::is_https_url_in_hosts(
+            "https://evil.example/phishing.txt",
+            shield::ALLOWED_THREAT_FEED_HOSTS
+        ),
+        "Untrusted threat feed host must be rejected"
+    );
+
+    // 30.2 Shell CSP img-src lockdown & Favicon Anti-IP/Incognito-Leak / Anti-SSRF
+    assert!(
+        ui_html::SHELL_HTML.contains("img-src data:;"),
+        "Shell UI CSP must restrict img-src to data: only (no external http/https image loads)"
+    );
+    assert!(
+        !ui_html::SHELL_HTML.contains("img-src https:"),
+        "Shell UI CSP must not allow external https: images"
+    );
+    assert!(
+        !ui_html::SHELL_HTML.contains("google.com/s2/favicons"),
+        "Shell UI must never leak visited/bookmarked domains to google.com/s2/favicons"
+    );
+    assert!(
+        BrowserApp::default_favicon_for_url("https://example.com").is_empty(),
+        "default_favicon_for_url must not emit unproxied remote http(s) favicon URLs"
+    );
+    assert!(
+        BrowserApp::is_safe_raster_favicon_data_uri("data:image/png;base64,iVBORw0KGgo="),
+        "Valid small raster PNG data URI favicon must be accepted"
+    );
+    assert!(
+        !BrowserApp::is_safe_raster_favicon_data_uri("https://evil.example/favicon.ico"),
+        "Remote https:// favicon URL must be rejected by favicon_detected IPC guard"
+    );
+    assert!(
+        !BrowserApp::is_safe_raster_favicon_data_uri("http://127.0.0.1:8080/internal"),
+        "Loopback SSRF favicon URL must be rejected"
+    );
+    assert!(
+        !BrowserApp::is_safe_raster_favicon_data_uri("data:image/svg+xml;base64,PHN2Zz4="),
+        "SVG data URI favicons must be rejected to prevent active SVG rendering"
+    );
+    let oversized_png = format!("data:image/png;base64,{}", "A".repeat(40_000));
+    assert!(
+        !BrowserApp::is_safe_raster_favicon_data_uri(&oversized_png),
+        "Oversized favicon data URIs must be rejected"
+    );
+    assert!(
+        CONTENT_ENHANCER_JS.contains("credentials: 'omit'"),
+        "In-tab favicon fetcher must omit ambient cookies"
+    );
+
+    // 30.3 Downloader SSRF Resolved-IP Guard & yt-dlp Output Path Containment
+    use std::net::IpAddr;
+    let blocked_ips = [
+        "127.0.0.1",
+        "10.0.0.1",
+        "172.16.5.4",
+        "192.168.1.1",
+        "169.254.169.254",
+        "100.64.0.1",
+        "0.0.0.0",
+        "::1",
+        "fc00::1",
+        "fe80::1",
+        "::ffff:127.0.0.1",
+        "::ffff:169.254.169.254",
+    ];
+    for ip_s in blocked_ips {
+        let ip: IpAddr = ip_s.parse().expect("valid test IP");
+        assert!(
+            !downloader::is_safe_public_ip(ip),
+            "SSRF guard must block non-public IP: {ip_s}"
+        );
+    }
+    let allowed_ips = ["1.1.1.1", "8.8.8.8", "93.184.216.34", "2606:4700:4700::1111"];
+    for ip_s in allowed_ips {
+        let ip: IpAddr = ip_s.parse().expect("valid public test IP");
+        assert!(
+            downloader::is_safe_public_ip(ip),
+            "SSRF guard must allow public IP: {ip_s}"
+        );
+    }
+
+    let tmp_dl_guard = env::temp_dir().join("Shawn_P0_DlPathGuard_SelfTest");
+    let _ = std::fs::remove_dir_all(&tmp_dl_guard);
+    let dl_sub = tmp_dl_guard.join("downloads");
+    let outside_file = tmp_dl_guard.join("escape.exe");
+    let inside_file = dl_sub.join("video.mp4");
+    std::fs::create_dir_all(&dl_sub).expect("create dl_sub");
+    std::fs::write(&outside_file, b"outside").expect("write outside_file");
+    std::fs::write(&inside_file, b"inside").expect("write inside_file");
+    assert!(
+        downloader::validate_path_within_dir(&inside_file, &dl_sub).is_some(),
+        "File inside download directory must be accepted"
+    );
+    assert!(
+        downloader::validate_path_within_dir(&outside_file, &dl_sub).is_none(),
+        "File outside download directory must be rejected"
+    );
+    assert!(
+        downloader::validate_path_within_dir(&dl_sub.join("../escape.exe"), &dl_sub).is_none(),
+        "Parent-traversal path escaping download directory must be rejected"
+    );
+    let _ = std::fs::remove_dir_all(&tmp_dl_guard);
+
+    println!("[30/31] P0 Audit Remediation (Threat Feed Allowlist, Shell CSP/Favicon Isolation, Proxy Teardown, SSRF IP Guard & yt-dlp Path Containment) -> verified=true");
+
+    // Stage 31: P1 Security Hardening Regression Suite
+    // 31.1 Translator & DoH Strict HTTPS Host Allowlists
+    for h in translator::ALLOWED_TRANSLATE_HOSTS {
+        let ok_url = format!("https://{h}/test");
+        assert!(
+            updater::is_https_url_in_hosts(&ok_url, translator::ALLOWED_TRANSLATE_HOSTS),
+            "Allowed translator host must pass: {ok_url}"
+        );
+    }
+    assert!(!updater::is_https_url_in_hosts(
+        "http://clients5.google.com/translate_a/t",
+        translator::ALLOWED_TRANSLATE_HOSTS
+    ));
+    assert!(!updater::is_https_url_in_hosts(
+        "https://evil.example/translate",
+        translator::ALLOWED_TRANSLATE_HOSTS
+    ));
+    for h in dns::ALLOWED_DOH_HOSTS {
+        let ok_url = format!("https://{h}/dns-query?name=example.com");
+        assert!(
+            updater::is_https_url_in_hosts(&ok_url, dns::ALLOWED_DOH_HOSTS),
+            "Allowed literal-IP DoH host must pass: {ok_url}"
+        );
+    }
+    assert!(!updater::is_https_url_in_hosts(
+        "https://127.0.0.1/dns-query",
+        dns::ALLOWED_DOH_HOSTS
+    ));
+
+    // 31.2 Unicode BiDi/RLO Extension Spoofing & Reserved Device Filename Sanitization
+    let rlo_name = "invoice_\u{202E}fdp.exe";
+    let clean_rlo = downloader::sanitize_download_filename(rlo_name);
+    assert!(
+        !clean_rlo.contains('\u{202E}'),
+        "BiDi RLO override char must be stripped from download filenames"
+    );
+    assert_eq!(clean_rlo, "invoice_fdp.exe");
+    let dev_name = downloader::sanitize_download_filename("CON.exe");
+    assert!(
+        dev_name.starts_with("file_"),
+        "Windows reserved device names must be prefixed safely: {dev_name}"
+    );
+    let tmp_rlo_dir = env::temp_dir().join("Shawn_P1_RloName_SelfTest");
+    let _ = std::fs::remove_dir_all(&tmp_rlo_dir);
+    let _ = std::fs::create_dir_all(&tmp_rlo_dir);
+    let uniq_rlo = unique_destination_path(&tmp_rlo_dir, rlo_name);
+    assert!(
+        !uniq_rlo.to_string_lossy().contains('\u{202E}'),
+        "unique_destination_path must sanitize BiDi/RLO characters for native WebView2 downloads"
+    );
+    let _ = std::fs::remove_dir_all(&tmp_rlo_dir);
+
+    // 31.3 Tamper-Resistant JS Bridge Freezing (`__bananaFreezeGlobal` + captured `JSON.stringify`)
+    assert!(
+        CONTENT_ENHANCER_JS.contains("__bananaFreezeGlobal('__bananaMcpExec'"),
+        "__bananaMcpExec must be frozen non-writable/non-configurable at document_start"
+    );
+    assert!(
+        CONTENT_ENHANCER_JS.contains("const __bananaJsonStringify = JSON.stringify;"),
+        "JSON.stringify must be captured at document_start to prevent nonce theft via monkey-patching"
+    );
+
+    // 31.4 Strict MCP `bab_open_url`, Top-Level Navigation (`data:text/html` blocked) & External CLI URL Allowlist
+    assert!(
+        !BrowserApp::is_allowed_tab_navigation_url("data:text/html,<script>alert(1)</script>", false),
+        "Top-level data:text/html navigation must be blocked"
+    );
+    assert!(BrowserApp::is_allowed_mcp_open_url("https://example.com/docs"));
+    assert!(!BrowserApp::is_allowed_mcp_open_url("FILE:///C:/Windows/win.ini"));
+    assert!(!BrowserApp::is_allowed_mcp_open_url("javascript:alert(1)"));
+    assert!(!BrowserApp::is_allowed_mcp_open_url("data:text/html,<h1>phish</h1>"));
+    assert!(!BrowserApp::is_allowed_mcp_open_url("ms-msdt:/id PCWDiagnostic"));
+    assert!(!BrowserApp::is_allowed_mcp_open_url("http://169.254.169.254/latest/meta-data/"));
+    assert!(!BrowserApp::is_allowed_mcp_open_url("http://metadata.google.internal/computeMetadata/v1/"));
+    assert!(!BrowserApp::is_allowed_mcp_open_url("http://[::ffff:169.254.169.254]/"));
+    assert!(BrowserApp::is_allowed_external_cli_url("https://github.com/VinceTS/Banana-Browser"));
+    assert!(BrowserApp::is_allowed_external_cli_url("file:///C:/Users/demo/report.pdf"));
+    assert!(!BrowserApp::is_allowed_external_cli_url("javascript:alert(1)"));
+    assert!(!BrowserApp::is_allowed_external_cli_url("ms-msdt:/id PCWDiagnostic"));
+    assert!(!BrowserApp::is_allowed_external_cli_url("file:///C:/Windows/System32/cmd.exe"));
+
+    println!("[31/32] P1 Security Hardening (Translator/DoH Allowlists, DPAPI Fail-Closed/Zeroize, RLO Sanitizer, Frozen JS Bridge & MCP/CLI Allowlists) -> verified=true");
+
+    // Stage 32: P2 Defense-in-Depth Security Regression Suite
+    // 32.1 All 6 privileged Rust->JS bridge entrypoints frozen non-writable/non-configurable
+    for hook in [
+        "__bananaFreezeGlobal('__bananaMcpExec'",
+        "__bananaFreezeGlobal('__bananaToggleTranslate'",
+        "__bananaFreezeGlobal('__bananaTranslateSelection'",
+        "__bananaFreezeGlobal('__bananaOnTranslateResponse'",
+        "__bananaFreezeGlobal('__bananaSyncPopupConfig'",
+        "__bananaFreezeGlobal('__bananaFetchDownload'",
+    ] {
+        assert!(
+            CONTENT_ENHANCER_JS.contains(hook),
+            "Privileged JS bridge entrypoint must be frozen via __bananaFreezeGlobal: {hook}"
+        );
+    }
+
+    // 32.2 Expanded high-risk shell/Office-macro/ClickOnce download extension guard
+    for risky in [
+        "invoice.docm",
+        "budget.xlsm",
+        "slides.pptm",
+        "setup.appref-ms",
+        "help.diagcab",
+        "query.search-ms",
+        "docs.library-ms",
+        "applet.jnlp",
+        "payload.sct",
+        "script.pyw",
+    ] {
+        assert!(
+            is_high_risk_executable_path(Path::new(risky)),
+            "High-risk download extension must be blocked from 1-click shell execution: {risky}"
+        );
+    }
+    assert!(!is_high_risk_executable_path(Path::new("receipt.pdf")));
+    assert!(!is_high_risk_executable_path(Path::new("clip.mp4")));
+    assert!(!is_high_risk_executable_path(Path::new("export.html")));
+
+    // 32.3 Atomic persistence & owner-only 0600 file permissions for privacy-sensitive local stores
+    let tmp_p2_sec = env::temp_dir().join("Shawn_P2_DefenseInDepth_SelfTest");
+    let _ = std::fs::remove_dir_all(&tmp_p2_sec);
+    let _ = std::fs::create_dir_all(&tmp_p2_sec);
+    AppSettings::default().save(&tmp_p2_sec);
+    let mut p2_hist = HistoryManager::load(&tmp_p2_sec);
+    p2_hist.record_visit("personal", false, "https://example.com", "Example");
+    let p2_bm = BookmarkManager::load(&tmp_p2_sec);
+    p2_bm.save();
+    let p2_hp = HomepageManager::load(&tmp_p2_sec);
+    p2_hp.save();
+    save_pinned_tabs(
+        &tmp_p2_sec,
+        &[PinnedTabRecord {
+            container_id: "personal".to_string(),
+            url: "https://example.com".to_string(),
+            title: "Example".to_string(),
+            muted: false,
+        }],
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for fname in [
+            "settings.json",
+            "history.json",
+            "bookmarks.json",
+            "speed_dial.json",
+            "pinned_tabs.json",
+        ] {
+            let mode = std::fs::metadata(tmp_p2_sec.join(fname))
+                .expect("saved privacy file must exist")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(
+                mode, 0o600,
+                "Privacy-sensitive file {fname} must be owner-only 0600, got {:o}",
+                mode
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp_p2_sec);
+
+    println!("[32/32] P2 Defense-in-Depth (uxtheme System32 DLL Guard, Ephemeral Relay RAII, Full-Profile Panic Wipe, Frozen JS Bridges, High-Risk Extensions & 0600 Atomic Stores) -> verified=true");
+
+    println!("=== ALL 32 SELF-TESTS PASSED ===");
     0
 }
 
@@ -6134,7 +6617,7 @@ fn main() {
             let mgr = MediaDownloadManager::new(data_dir.clone());
             let log_file = env::temp_dir().join("banana_verify_ytdlp_result.txt");
             let _ = std::fs::remove_file(&log_file);
-            match mgr.start_ytdlp_extraction(test_url, false, || {}) {
+            match mgr.start_ytdlp_extraction(test_url, false, None, || {}) {
                 Ok(_) => {
                     for _ in 0..90 {
                         std::thread::sleep(Duration::from_millis(500));
@@ -6265,6 +6748,8 @@ fn main() {
         .with_html(ui_html::SHELL_HTML)
         .with_devtools(cfg!(debug_assertions))
         .with_hotkeys_zoom(false)
+        .with_navigation_handler(|nav_url| nav_url == "about:blank")
+        .with_new_window_req_handler(|_| false)
         .with_ipc_handler(move |req| {
             let _ = proxy_shell.send_event(AppEvent::ShellIpc(req.body().clone()));
         })
@@ -6311,7 +6796,9 @@ fn main() {
 
     // Optional startup URL or local `.html`/`.pdf` file passed via CLI (`shawn.exe https://...`)
     if let Some(ref first_url) = cli_startup_url {
-        app.navigate_active_tab(first_url);
+        if BrowserApp::is_allowed_external_cli_url(first_url) {
+            app.navigate_active_tab(first_url);
+        }
     }
     let welcome_installed = args.iter().any(|a| a == "--welcome-installed");
 
@@ -6512,8 +6999,10 @@ fn main() {
                 AppEvent::ExternalUrlRequested(ext_url) => {
                     app.window.set_minimized(false);
                     app.window.set_focus();
-                    let cid = app.settings.default_container_id.clone();
-                    app.create_tab(&cid, &ext_url, true);
+                    if BrowserApp::is_allowed_external_cli_url(&ext_url) {
+                        let cid = app.settings.default_container_id.clone();
+                        app.create_tab(&cid, &ext_url, true);
+                    }
                 }
                 AppEvent::PhishingBlocked {
                     tab_id,

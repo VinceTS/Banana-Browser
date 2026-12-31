@@ -7,11 +7,11 @@ use std::collections::HashMap;
 #[cfg(target_os = "windows")]
 use std::ffi::c_void;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::IpAddr;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, ToSocketAddrs};
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -23,9 +23,10 @@ use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
+    WinHttpSetOption, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
+    WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
     WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_CONTENT_RANGE, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_STATUS_CODE,
+    WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
 };
 
 #[cfg(target_os = "windows")]
@@ -676,7 +677,8 @@ impl MediaDownloadManager {
     }
 
     /// Downloads official open-source `yt-dlp.exe` from GitHub Releases on explicit user consent
-    /// and verifies BOTH PE64 executable structure AND official `SHA2-256SUMS` cryptographic digest.
+    /// via strict GitHub HTTPS host allowlist (`ALLOWED_UPDATE_HOSTS`) and verifies BOTH binary
+    /// structure AND official `SHA2-256SUMS` cryptographic digest in memory (zero TOCTOU).
     pub fn install_external_ytdlp<F>(self: &Arc<Self>, on_done: F)
     where
         F: Fn(Result<(), String>) + Send + 'static,
@@ -686,22 +688,24 @@ impl MediaDownloadManager {
             if let Some(parent) = target.parent() {
                 let _ = fs::create_dir_all(parent);
             }
-            // 1. Fetch official SHA2-256SUMS manifest from GitHub first
-            let sums_part = target.with_extension("sha256.tmp");
-            let sum_counter = AtomicU64::new(0);
-            if let Err(e) = stream_url_to_file(
-                OFFICIAL_YTDLP_SHA256_URL,
-                None,
-                &sums_part,
-                &sum_counter,
-                None,
-            ) {
-                let _ = fs::remove_file(&sums_part);
-                on_done(Err(format!("Could not fetch official yt-dlp SHA2-256SUMS: {e}")));
+            // 1. Fetch official SHA2-256SUMS manifest strictly from allowlisted GitHub HTTPS hosts
+            let (sum_status, sum_bytes) =
+                match crate::updater::http_get_bytes(OFFICIAL_YTDLP_SHA256_URL, 512 * 1024) {
+                    Ok(res) => res,
+                    Err(e) => {
+                        on_done(Err(format!(
+                            "Could not fetch official yt-dlp SHA2-256SUMS: {e}"
+                        )));
+                        return;
+                    }
+                };
+            if sum_status != 200 {
+                on_done(Err(format!(
+                    "Official yt-dlp SHA2-256SUMS returned HTTP {sum_status}"
+                )));
                 return;
             }
-            let manifest_txt = fs::read_to_string(&sums_part).unwrap_or_default();
-            let _ = fs::remove_file(&sums_part);
+            let manifest_txt = String::from_utf8_lossy(&sum_bytes);
             let Some(expected_hash) =
                 parse_sha256_manifest_for(&manifest_txt, OFFICIAL_YTDLP_ASSET_NAME)
             else {
@@ -712,68 +716,64 @@ impl MediaDownloadManager {
                 return;
             };
 
-            let part = target.with_extension("part");
-            let dl_counter = AtomicU64::new(0);
-            let tot_counter = AtomicU64::new(0);
-            let res = stream_url_to_file(
-                OFFICIAL_YTDLP_RELEASE_URL,
-                None,
-                &part,
-                &dl_counter,
-                Some(&tot_counter),
-            );
-            match res {
-                Ok(_) => {
-                    let bytes = match fs::read(&part) {
-                        Ok(b) => b,
-                        Err(e) => {
-                            let _ = fs::remove_file(&part);
-                            on_done(Err(format!("Could not read downloaded yt-dlp: {e}")));
-                            return;
-                        }
-                    };
-                    let struct_ok = {
-                        #[cfg(target_os = "windows")]
-                        {
-                            verify_windows_pe_executable(&bytes)
-                        }
-                        #[cfg(not(target_os = "windows"))]
-                        {
-                            bytes.len() >= 1_000_000
-                                && (bytes.starts_with(b"\x7FELF")
-                                    || bytes.starts_with(b"#!/")
-                                    || bytes.starts_with(b"PK\x03\x04"))
-                        }
-                    };
-                    let actual_hash = sha256_hex(&bytes);
-                    let hash_ok = crate::mcp::constant_time_eq(
-                        actual_hash.as_bytes(),
-                        expected_hash.as_bytes(),
-                    );
-                    if !struct_ok || !hash_ok {
-                        let _ = fs::remove_file(&part);
-                        on_done(Err(
-                            "Downloaded yt-dlp binary failed SHA-256 cryptographic verification."
-                                .to_string(),
-                        ));
+            // 2. Fetch yt-dlp binary strictly from allowlisted GitHub HTTPS hosts & verify in memory
+            let (dl_status, bytes) =
+                match crate::updater::http_get_bytes(OFFICIAL_YTDLP_RELEASE_URL, 60 * 1024 * 1024)
+                {
+                    Ok(res) => res,
+                    Err(e) => {
+                        on_done(Err(e));
                         return;
                     }
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        let _ = fs::set_permissions(&part, fs::Permissions::from_mode(0o755));
-                    }
-                    let _ = fs::remove_file(&target);
-                    if let Err(e) = fs::rename(&part, &target) {
-                        on_done(Err(format!("Could not finalize yt-dlp binary: {e}")));
-                    } else {
-                        on_done(Ok(()));
-                    }
+                };
+            if dl_status != 200 {
+                on_done(Err(format!("Official yt-dlp release returned HTTP {dl_status}")));
+                return;
+            }
+            let struct_ok = {
+                #[cfg(target_os = "windows")]
+                {
+                    verify_windows_pe_executable(&bytes)
                 }
-                Err(e) => {
-                    let _ = fs::remove_file(&part);
-                    on_done(Err(e));
+                #[cfg(not(target_os = "windows"))]
+                {
+                    bytes.len() >= 1_000_000
+                        && (bytes.starts_with(b"\x7FELF")
+                            || bytes.starts_with(b"#!/")
+                            || bytes.starts_with(b"PK\x03\x04"))
                 }
+            };
+            let actual_hash = sha256_hex(&bytes);
+            let hash_ok = crate::mcp::constant_time_eq(
+                actual_hash.as_bytes(),
+                expected_hash.as_bytes(),
+            );
+            if !struct_ok || !hash_ok {
+                on_done(Err(
+                    "Downloaded yt-dlp binary failed SHA-256 cryptographic verification."
+                        .to_string(),
+                ));
+                return;
+            }
+
+            // 3. Write verified in-memory bytes atomically via `.part` -> rename (zero TOCTOU)
+            let part = target.with_extension("part");
+            let _ = fs::remove_file(&part);
+            if let Err(e) = fs::write(&part, &bytes) {
+                on_done(Err(format!("Could not stage verified yt-dlp binary: {e}")));
+                return;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&part, fs::Permissions::from_mode(0o755));
+            }
+            let _ = fs::remove_file(&target);
+            if let Err(e) = fs::rename(&part, &target) {
+                let _ = fs::remove_file(&part);
+                on_done(Err(format!("Could not finalize yt-dlp binary: {e}")));
+            } else {
+                on_done(Ok(()));
             }
         });
     }
@@ -784,12 +784,13 @@ impl MediaDownloadManager {
         self: &Arc<Self>,
         page_url: String,
         audio_only: bool,
+        relay_port: Option<u16>,
         on_notify: F,
     ) -> Result<u64, String>
     where
         F: Fn() + Send + Sync + 'static,
     {
-        if !is_safe_public_http_url(&page_url) {
+        if !is_safe_public_http_url_resolved(&page_url) {
             return Err("Blocked invalid, non-HTTP(S), or local/private URL for yt-dlp.".to_string());
         }
         let ytdlp_exe = self
@@ -797,7 +798,7 @@ impl MediaDownloadManager {
             .ok_or_else(|| "External yt-dlp.exe is not installed yet.".to_string())?;
 
         let clean_page_url = normalize_social_video_url(&page_url);
-        if !is_safe_public_http_url(&clean_page_url) || clean_page_url.starts_with('-') {
+        if !is_safe_public_http_url_resolved(&clean_page_url) || clean_page_url.starts_with('-') {
             return Err("Blocked unsafe URL for yt-dlp extraction.".to_string());
         }
         let dl_dir = self.active_downloads_folder();
@@ -839,14 +840,15 @@ impl MediaDownloadManager {
 
             #[cfg(target_os = "windows")]
             let (has_node, has_ffmpeg, enriched_path) = {
-                let n = Command::new("where.exe")
+                let where_exe = crate::installer::windows_system32_exe("where.exe");
+                let n = Command::new(&where_exe)
                     .arg("node.exe")
                     .stdin(Stdio::null())
                     .creation_flags(CREATE_NO_WINDOW)
                     .output()
                     .map(|o| o.status.success())
                     .unwrap_or(false);
-                let f = Command::new("where.exe")
+                let f = Command::new(&where_exe)
                     .arg("ffmpeg.exe")
                     .stdin(Stdio::null())
                     .creation_flags(CREATE_NO_WINDOW)
@@ -902,8 +904,13 @@ impl MediaDownloadManager {
                 &out_str,
             ]);
 
+            if let Some(rp) = relay_port {
+                cmd.args(["--proxy", &format!("http://127.0.0.1:{rp}")]);
+            }
+
+            // P0 Security: Never pass `--remote-components ejs:github` (blocks remote JS code execution).
             if has_node {
-                cmd.args(["--js-runtimes", "node", "--remote-components", "ejs:github"]);
+                cmd.args(["--js-runtimes", "node"]);
             }
 
             if clean_page_url.to_ascii_lowercase().contains("tiktok.com") {
@@ -965,16 +972,21 @@ impl MediaDownloadManager {
                                 .trim_end_matches(&['\r', '\n'][..])
                                 .to_string();
                             raw_buf.clear();
-                            if let Some(p) = parse_ytdlp_destination_path(&line) {
-                                if let Ok(mut list) = jobs_ref.lock() {
-                                    if let Some(j) = list.iter_mut().find(|x| x.id == job_id) {
-                                        if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
-                                            j.filename = name.to_string();
+                            if let Some(raw_p) = parse_ytdlp_destination_path(&line) {
+                                // P0 Security: Strictly confine yt-dlp reported destination paths inside `dl_dir`!
+                                if let Some(safe_p) = validate_path_within_dir(&raw_p, &dl_dir) {
+                                    if let Ok(mut list) = jobs_ref.lock() {
+                                        if let Some(j) = list.iter_mut().find(|x| x.id == job_id) {
+                                            if let Some(name) =
+                                                safe_p.file_name().and_then(|s| s.to_str())
+                                            {
+                                                j.filename = name.to_string();
+                                            }
+                                            j.save_path = safe_p;
                                         }
-                                        j.save_path = p;
                                     }
+                                    on_notify();
                                 }
-                                on_notify();
                             } else if let Some((pct, opt_total_bytes)) = parse_ytdlp_progress(&line) {
                                 if let Ok(mut list) = jobs_ref.lock() {
                                     if let Some(j) = list.iter_mut().find(|x| x.id == job_id) {
@@ -1140,259 +1152,69 @@ pub fn classify_open_media_url(raw_url: &str, is_media_ctx: bool) -> Option<(Str
     None
 }
 
-/// Probes whether the remote HTTP/HTTPS server supports `206 Partial Content` byte ranges
-/// and determines exact total file size.
-#[cfg(target_os = "windows")]
-fn probe_range_support(raw_url: &str) -> Result<(bool, u64), String> {
-    let parsed = Url::parse(raw_url).map_err(|e| format!("Invalid URL: {e}"))?;
-    let host = parsed.host_str().ok_or("Missing URL host")?;
-    let is_https = parsed.scheme() == "https";
-    let port = parsed
-        .port_or_known_default()
-        .unwrap_or(if is_https { 443 } else { 80 });
-    let mut pq = parsed.path().to_string();
-    if let Some(q) = parsed.query() {
-        pq.push('?');
-        pq.push_str(q);
-    }
+const MAX_DOWNLOAD_REDIRECTS: usize = 5;
 
-    unsafe {
-        let agent = HSTRING::from("BananaBrowser/0.4 (Windows NT 10.0; Win64; x64)");
-        let h_session = WinHttpHandle(WinHttpOpen(
-            &agent,
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        ));
-        if h_session.0.is_null() {
-            return Err("WinHttpOpen failed".into());
-        }
-        let host_w = HSTRING::from(host);
-        let h_conn = WinHttpHandle(WinHttpConnect(h_session.0, &host_w, port, 0));
-        if h_conn.0.is_null() {
-            return Err("WinHttpConnect failed".into());
-        }
-        let verb = HSTRING::from("GET");
-        let obj = HSTRING::from(pq);
-        let flags = if is_https {
-            WINHTTP_FLAG_SECURE
-        } else {
-            WINHTTP_OPEN_REQUEST_FLAGS(0)
-        };
-        let h_req = WinHttpHandle(WinHttpOpenRequest(
-            h_conn.0,
-            &verb,
-            &obj,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            std::ptr::null(),
-            flags,
-        ));
-        if h_req.0.is_null() {
-            return Err("WinHttpOpenRequest failed".into());
-        }
-
-        let hdr: Vec<u16> = "Range: bytes=0-0\r\n".encode_utf16().collect();
-        WinHttpSendRequest(h_req.0, Some(&hdr), None, 0, 0, 0)
-            .map_err(|e| format!("SendRequest failed: {e}"))?;
-        WinHttpReceiveResponse(h_req.0, std::ptr::null_mut())
-            .map_err(|e| format!("ReceiveResponse failed: {e}"))?;
-
-        let mut status: u32 = 0;
-        let mut len = std::mem::size_of::<u32>() as u32;
-        let mut idx: u32 = 0;
-        WinHttpQueryHeaders(
-            h_req.0,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            PCWSTR::null(),
-            Some(&mut status as *mut _ as *mut c_void),
-            &mut len,
-            &mut idx,
-        )
-        .map_err(|e| format!("Status query failed: {e}"))?;
-
-        if status == 206 {
-            if let Some(cr) = query_winhttp_string_header(h_req.0, WINHTTP_QUERY_CONTENT_RANGE) {
-                // Format: `bytes 0-0/15728640`
-                if let Some(total_str) = cr.split('/').nth(1) {
-                    if let Ok(total) = total_str.trim().parse::<u64>() {
-                        if total > 0 {
-                            return Ok((true, total));
-                        }
-                    }
-                }
-            }
-        }
-
-        if status == 200 || status == 206 {
-            let total = query_winhttp_string_header(h_req.0, WINHTTP_QUERY_CONTENT_LENGTH)
-                .and_then(|s| s.trim().parse::<u64>().ok())
-                .unwrap_or(0);
-            return Ok((false, total));
-        }
-
-        Err(format!("Server returned HTTP {status}"))
-    }
-}
-
-#[cfg(target_os = "windows")]
-unsafe fn query_winhttp_string_header(h_req: *mut c_void, query_id: u32) -> Option<String> {
-    let mut byte_len: u32 = 0;
-    let mut idx: u32 = 0;
-    let _ = WinHttpQueryHeaders(h_req, query_id, PCWSTR::null(), None, &mut byte_len, &mut idx);
-    if byte_len == 0 {
+/// Verifies that `candidate` resides strictly inside `allowed_dir` (blocking `..` traversal,
+/// arbitrary absolute paths from untrusted subprocess output, or symlink escapes).
+pub fn validate_path_within_dir(candidate: &Path, allowed_dir: &Path) -> Option<PathBuf> {
+    if candidate.as_os_str().is_empty() {
         return None;
     }
-    let mut buf = vec![0u16; (byte_len as usize / 2) + 2];
-    idx = 0;
-    WinHttpQueryHeaders(
-        h_req,
-        query_id,
-        PCWSTR::null(),
-        Some(buf.as_mut_ptr() as *mut c_void),
-        &mut byte_len,
-        &mut idx,
-    )
-    .ok()?;
-    let char_len = buf.iter().take_while(|&&c| c != 0).count();
-    Some(String::from_utf16_lossy(&buf[..char_len]))
+    if candidate
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return None;
+    }
+    let canon_dir = allowed_dir.canonicalize().ok()?;
+    if candidate.exists() {
+        let canon_cand = candidate.canonicalize().ok()?;
+        if canon_cand.starts_with(&canon_dir) && canon_cand != canon_dir {
+            return Some(canon_cand);
+        }
+        return None;
+    }
+    let parent = candidate.parent()?;
+    let fname = candidate.file_name()?;
+    let canon_parent = parent.canonicalize().ok()?;
+    if canon_parent.starts_with(&canon_dir) {
+        Some(canon_parent.join(fname))
+    } else {
+        None
+    }
 }
 
-/// Streams a URL (optionally with a `Range: bytes=start-end` header) directly to a file on disk.
-#[cfg(target_os = "windows")]
-fn stream_url_to_file(
-    raw_url: &str,
-    byte_range: Option<(u64, u64)>,
-    dest_file: &Path,
-    progress_counter: &AtomicU64,
-    total_out: Option<&AtomicU64>,
-) -> Result<u64, String> {
-    let parsed = Url::parse(raw_url).map_err(|e| format!("Invalid URL: {e}"))?;
-    let host = parsed.host_str().ok_or("Missing URL host")?;
-    let is_https = parsed.scheme() == "https";
-    let port = parsed
-        .port_or_known_default()
-        .unwrap_or(if is_https { 443 } else { 80 });
-    let mut pq = parsed.path().to_string();
-    if let Some(q) = parsed.query() {
-        pq.push('?');
-        pq.push_str(q);
-    }
-
-    unsafe {
-        let agent = HSTRING::from("BananaBrowser/0.4 (Windows NT 10.0; Win64; x64)");
-        let h_session = WinHttpHandle(WinHttpOpen(
-            &agent,
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        ));
-        if h_session.0.is_null() {
-            return Err("WinHttpOpen failed".into());
+/// Returns `true` strictly when `ip` is a globally routable public IP address (never loopback,
+/// RFC 1918 private, CGNAT `100.64.0.0/10`, link-local / cloud metadata `169.254.0.0/16`,
+/// ULA `fc00::/7`, IPv6 link-local `fe80::/10`, unspecified, broadcast, or multicast).
+pub fn is_safe_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            !(v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 64))
         }
-        let host_w = HSTRING::from(host);
-        let h_conn = WinHttpHandle(WinHttpConnect(h_session.0, &host_w, port, 0));
-        if h_conn.0.is_null() {
-            return Err("WinHttpConnect failed".into());
-        }
-        let verb = HSTRING::from("GET");
-        let obj = HSTRING::from(pq);
-        let flags = if is_https {
-            WINHTTP_FLAG_SECURE
-        } else {
-            WINHTTP_OPEN_REQUEST_FLAGS(0)
-        };
-        let h_req = WinHttpHandle(WinHttpOpenRequest(
-            h_conn.0,
-            &verb,
-            &obj,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            std::ptr::null(),
-            flags,
-        ));
-        if h_req.0.is_null() {
-            return Err("WinHttpOpenRequest failed".into());
-        }
-
-        let header_str = if let Some((start, end)) = byte_range {
-            format!("Range: bytes={start}-{end}\r\n")
-        } else {
-            "Accept: */*\r\n".to_string()
-        };
-        let hdr_w: Vec<u16> = header_str.encode_utf16().collect();
-
-        WinHttpSendRequest(h_req.0, Some(&hdr_w), None, 0, 0, 0)
-            .map_err(|e| format!("SendRequest failed: {e}"))?;
-        WinHttpReceiveResponse(h_req.0, std::ptr::null_mut())
-            .map_err(|e| format!("ReceiveResponse failed: {e}"))?;
-
-        let mut status: u32 = 0;
-        let mut len = std::mem::size_of::<u32>() as u32;
-        let mut idx: u32 = 0;
-        WinHttpQueryHeaders(
-            h_req.0,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            PCWSTR::null(),
-            Some(&mut status as *mut _ as *mut c_void),
-            &mut len,
-            &mut idx,
-        )
-        .map_err(|e| format!("Status query failed: {e}"))?;
-
-        if let Some((start, _)) = byte_range {
-            if status != 206 && !(start == 0 && status == 200) {
-                return Err(format!("Range request returned HTTP {status}"));
+        IpAddr::V6(v6) => {
+            let segs = v6.segments();
+            let is_unique_local = (segs[0] & 0xFE00) == 0xFC00;
+            let is_link_local = (segs[0] & 0xFFC0) == 0xFE80;
+            if v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || is_unique_local
+                || is_link_local
+            {
+                return false;
             }
-        } else if !(200..300).contains(&status) {
-            return Err(format!("Download returned HTTP {status}"));
-        }
-
-        if let Some(tot_atomic) = total_out {
-            if tot_atomic.load(Ordering::Relaxed) == 0 {
-                if let Some(cl) =
-                    query_winhttp_string_header(h_req.0, WINHTTP_QUERY_CONTENT_LENGTH)
-                        .and_then(|s| s.trim().parse::<u64>().ok())
-                {
-                    tot_atomic.store(cl, Ordering::Relaxed);
-                }
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_safe_public_ip(IpAddr::V4(mapped));
             }
+            true
         }
-
-        let mut out_file =
-            File::create(dest_file).map_err(|e| format!("Cannot write file: {e}"))?;
-        let mut written_total = 0u64;
-        let mut chunk = vec![0u8; 65_536];
-
-        loop {
-            let mut avail: u32 = 0;
-            WinHttpQueryDataAvailable(h_req.0, &mut avail)
-                .map_err(|e| format!("QueryDataAvailable failed: {e}"))?;
-            if avail == 0 {
-                break;
-            }
-            let to_read = avail.min(chunk.len() as u32);
-            let mut read: u32 = 0;
-            WinHttpReadData(
-                h_req.0,
-                chunk.as_mut_ptr() as *mut c_void,
-                to_read,
-                &mut read,
-            )
-            .map_err(|e| format!("ReadData failed: {e}"))?;
-            if read == 0 {
-                break;
-            }
-            out_file
-                .write_all(&chunk[..read as usize])
-                .map_err(|e| format!("Disk write error: {e}"))?;
-            written_total += read as u64;
-            progress_counter.fetch_add(read as u64, Ordering::Relaxed);
-        }
-        out_file.flush().ok();
-        Ok(written_total)
     }
 }
 
@@ -1423,104 +1245,462 @@ pub fn is_safe_public_http_url(raw_url: &str) -> bool {
         return false;
     }
     if let Ok(ip) = clean.parse::<IpAddr>() {
-        match ip {
-            IpAddr::V4(v4) => {
-                if v4.is_loopback()
-                    || v4.is_private()
-                    || v4.is_link_local()
-                    || v4.is_unspecified()
-                    || v4.is_broadcast()
-                    || v4.is_multicast()
-                    || (v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 64)
-                {
-                    return false;
-                }
+        return is_safe_public_ip(ip);
+    }
+    true
+}
+
+/// Extends `is_safe_public_http_url` with DNS resolution verification so public hostnames
+/// pointing to `127.0.0.1`, `192.168.x.x`, or `169.254.169.254` (DNS rebinding / nip.io SSRF)
+/// are rejected before any outbound download socket opens.
+pub fn is_safe_public_http_url_resolved(raw_url: &str) -> bool {
+    if !is_safe_public_http_url(raw_url) {
+        return false;
+    }
+    let Ok(parsed) = Url::parse(raw_url.trim()) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let clean = host.trim_matches(['[', ']']);
+    if clean.parse::<IpAddr>().is_ok() {
+        return true;
+    }
+    let port = parsed
+        .port_or_known_default()
+        .unwrap_or(if parsed.scheme() == "https" { 443 } else { 80 });
+    if let Ok(addrs) = (clean, port).to_socket_addrs() {
+        let mut saw_any = false;
+        for addr in addrs {
+            saw_any = true;
+            if !is_safe_public_ip(addr.ip()) {
+                return false;
             }
-            IpAddr::V6(v6) => {
-                let segs = v6.segments();
-                let is_unique_local = (segs[0] & 0xFE00) == 0xFC00;
-                let is_link_local = (segs[0] & 0xFFC0) == 0xFE80;
-                if v6.is_loopback()
-                    || v6.is_unspecified()
-                    || v6.is_multicast()
-                    || is_unique_local
-                    || is_link_local
-                {
-                    return false;
-                }
-                if let Some(mapped) = v6.to_ipv4_mapped() {
-                    if mapped.is_loopback() || mapped.is_private() || mapped.is_link_local() {
-                        return false;
-                    }
-                }
-            }
+        }
+        if !saw_any {
+            return false;
         }
     }
     true
 }
 
-#[cfg(not(target_os = "windows"))]
+/// Probes whether the remote HTTP/HTTPS server supports `206 Partial Content` byte ranges
+/// and determines exact total file size (with per-hop SSRF & redirect validation).
+#[cfg(target_os = "windows")]
 fn probe_range_support(raw_url: &str) -> Result<(bool, u64), String> {
-    if !is_safe_public_http_url(raw_url) {
-        return Err("Blocked unsafe, non-HTTP(S), or local/private download URL.".to_string());
-    }
-    let output = Command::new("/usr/bin/curl")
-        .args([
-            "-sSL",
-            "--proto",
-            "=http,https",
-            "--proto-redir",
-            "=http,https",
-            "--max-time",
-            "15",
-            "-A",
-            "BananaBrowser/1.0 (Windows NT 10.0; Win64; x64)",
-            "-r",
-            "0-0",
-            "-D",
-            "-",
-            "-o",
-            "/dev/null",
-            "--",
-            raw_url,
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("curl probe failed: {e}"))?;
+    let mut current_url = raw_url.trim().to_string();
+    for _hop in 0..=MAX_DOWNLOAD_REDIRECTS {
+        if !is_safe_public_http_url_resolved(&current_url) {
+            return Err("Blocked unsafe, non-HTTP(S), or local/private download URL.".into());
+        }
+        let parsed = Url::parse(&current_url).map_err(|e| format!("Invalid URL: {e}"))?;
+        let host = parsed.host_str().ok_or("Missing URL host")?;
+        let is_https = parsed.scheme() == "https";
+        let port = parsed
+            .port_or_known_default()
+            .unwrap_or(if is_https { 443 } else { 80 });
+        let mut pq = parsed.path().to_string();
+        if let Some(q) = parsed.query() {
+            pq.push('?');
+            pq.push_str(q);
+        }
 
-    let headers_raw = String::from_utf8_lossy(&output.stdout);
-    let mut last_status: u32 = 0;
-    let mut content_range_total: Option<u64> = None;
-    let mut content_length: u64 = 0;
-
-    for line in headers_raw.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("HTTP/") {
-            if let Some(code_tok) = rest.split_whitespace().nth(1) {
-                if let Ok(code) = code_tok.parse::<u32>() {
-                    last_status = code;
-                    content_range_total = None;
-                    content_length = 0;
-                }
+        unsafe {
+            let agent = HSTRING::from("Shawn/1.0 (Windows NT 10.0; Win64; x64)");
+            let h_session = WinHttpHandle(WinHttpOpen(
+                &agent,
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            ));
+            if h_session.0.is_null() {
+                return Err("WinHttpOpen failed".into());
             }
-        } else {
-            let lower = trimmed.to_ascii_lowercase();
-            if let Some(val) = lower.strip_prefix("content-range:") {
-                if let Some(tot_s) = val.split('/').nth(1) {
-                    if let Ok(tot) = tot_s.trim().parse::<u64>() {
-                        if tot > 0 {
-                            content_range_total = Some(tot);
+            let _ = WinHttpSetTimeouts(h_session.0, 5000, 10000, 15000, 20000);
+
+            let host_w = HSTRING::from(host);
+            let h_conn = WinHttpHandle(WinHttpConnect(h_session.0, &host_w, port, 0));
+            if h_conn.0.is_null() {
+                return Err("WinHttpConnect failed".into());
+            }
+            let verb = HSTRING::from("GET");
+            let obj = HSTRING::from(pq);
+            let flags = if is_https {
+                WINHTTP_FLAG_SECURE
+            } else {
+                WINHTTP_OPEN_REQUEST_FLAGS(0)
+            };
+            let h_req = WinHttpHandle(WinHttpOpenRequest(
+                h_conn.0,
+                &verb,
+                &obj,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                std::ptr::null(),
+                flags,
+            ));
+            if h_req.0.is_null() {
+                return Err("WinHttpOpenRequest failed".into());
+            }
+
+            let no_redir: u32 = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+            WinHttpSetOption(
+                Some(h_req.0),
+                WINHTTP_OPTION_REDIRECT_POLICY,
+                Some(&no_redir.to_ne_bytes()),
+            )
+            .map_err(|e| format!("Failed to disable automatic HTTP redirects: {e}"))?;
+
+            let hdr: Vec<u16> = "Range: bytes=0-0\r\n".encode_utf16().collect();
+            WinHttpSendRequest(h_req.0, Some(&hdr), None, 0, 0, 0)
+                .map_err(|e| format!("SendRequest failed: {e}"))?;
+            WinHttpReceiveResponse(h_req.0, std::ptr::null_mut())
+                .map_err(|e| format!("ReceiveResponse failed: {e}"))?;
+
+            let mut status: u32 = 0;
+            let mut len = std::mem::size_of::<u32>() as u32;
+            let mut idx: u32 = 0;
+            WinHttpQueryHeaders(
+                h_req.0,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some(&mut status as *mut _ as *mut c_void),
+                &mut len,
+                &mut idx,
+            )
+            .map_err(|e| format!("Status query failed: {e}"))?;
+
+            if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                let Some(loc) = query_winhttp_string_header(h_req.0, WINHTTP_QUERY_LOCATION) else {
+                    return Err(format!("Redirect HTTP {status} missing Location header"));
+                };
+                let next = parsed
+                    .join(loc.trim())
+                    .map_err(|e| format!("Invalid redirect URL: {e}"))?;
+                current_url = next.into();
+                continue;
+            }
+
+            if status == 206 {
+                if let Some(cr) = query_winhttp_string_header(h_req.0, WINHTTP_QUERY_CONTENT_RANGE) {
+                    // Format: `bytes 0-0/15728640`
+                    if let Some(total_str) = cr.split('/').nth(1) {
+                        if let Ok(total) = total_str.trim().parse::<u64>() {
+                            if total > 0 {
+                                return Ok((true, total));
+                            }
                         }
                     }
                 }
-            } else if let Some(val) = lower.strip_prefix("content-length:") {
-                if let Ok(cl) = val.trim().parse::<u64>() {
-                    content_length = cl;
+            }
+
+            if status == 200 || status == 206 {
+                let total = query_winhttp_string_header(h_req.0, WINHTTP_QUERY_CONTENT_LENGTH)
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .unwrap_or(0);
+                return Ok((false, total));
+            }
+
+            return Err(format!("Server returned HTTP {status}"));
+        }
+    }
+    Err("Too many redirects while probing download.".into())
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn query_winhttp_string_header(h_req: *mut c_void, query_id: u32) -> Option<String> {
+    let mut byte_len: u32 = 0;
+    let mut idx: u32 = 0;
+    let _ = WinHttpQueryHeaders(h_req, query_id, PCWSTR::null(), None, &mut byte_len, &mut idx);
+    if byte_len == 0 || byte_len > 32_768 {
+        return None;
+    }
+    let mut buf = vec![0u16; (byte_len as usize / 2) + 2];
+    idx = 0;
+    WinHttpQueryHeaders(
+        h_req,
+        query_id,
+        PCWSTR::null(),
+        Some(buf.as_mut_ptr() as *mut c_void),
+        &mut byte_len,
+        &mut idx,
+    )
+    .ok()?;
+    let char_len = buf.iter().take_while(|&&c| c != 0).count();
+    Some(String::from_utf16_lossy(&buf[..char_len]))
+}
+
+/// Streams a URL (optionally with a `Range: bytes=start-end` header and `max_bytes` cap) directly
+/// to a file on disk, validating every redirect hop against `is_safe_public_http_url_resolved`.
+#[cfg(target_os = "windows")]
+fn stream_url_to_file(
+    raw_url: &str,
+    byte_range: Option<(u64, u64)>,
+    dest_file: &Path,
+    progress_counter: &AtomicU64,
+    total_out: Option<&AtomicU64>,
+    max_bytes: Option<u64>,
+) -> Result<u64, String> {
+    let mut current_url = raw_url.trim().to_string();
+    for _hop in 0..=MAX_DOWNLOAD_REDIRECTS {
+        if !is_safe_public_http_url_resolved(&current_url) {
+            return Err("Blocked unsafe, non-HTTP(S), or local/private download URL.".into());
+        }
+        let parsed = Url::parse(&current_url).map_err(|e| format!("Invalid URL: {e}"))?;
+        let host = parsed.host_str().ok_or("Missing URL host")?;
+        let is_https = parsed.scheme() == "https";
+        let port = parsed
+            .port_or_known_default()
+            .unwrap_or(if is_https { 443 } else { 80 });
+        let mut pq = parsed.path().to_string();
+        if let Some(q) = parsed.query() {
+            pq.push('?');
+            pq.push_str(q);
+        }
+
+        unsafe {
+            let agent = HSTRING::from("Shawn/1.0 (Windows NT 10.0; Win64; x64)");
+            let h_session = WinHttpHandle(WinHttpOpen(
+                &agent,
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            ));
+            if h_session.0.is_null() {
+                return Err("WinHttpOpen failed".into());
+            }
+            let _ = WinHttpSetTimeouts(h_session.0, 5000, 10000, 15000, 30000);
+
+            let host_w = HSTRING::from(host);
+            let h_conn = WinHttpHandle(WinHttpConnect(h_session.0, &host_w, port, 0));
+            if h_conn.0.is_null() {
+                return Err("WinHttpConnect failed".into());
+            }
+            let verb = HSTRING::from("GET");
+            let obj = HSTRING::from(pq);
+            let flags = if is_https {
+                WINHTTP_FLAG_SECURE
+            } else {
+                WINHTTP_OPEN_REQUEST_FLAGS(0)
+            };
+            let h_req = WinHttpHandle(WinHttpOpenRequest(
+                h_conn.0,
+                &verb,
+                &obj,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                std::ptr::null(),
+                flags,
+            ));
+            if h_req.0.is_null() {
+                return Err("WinHttpOpenRequest failed".into());
+            }
+
+            let no_redir: u32 = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+            WinHttpSetOption(
+                Some(h_req.0),
+                WINHTTP_OPTION_REDIRECT_POLICY,
+                Some(&no_redir.to_ne_bytes()),
+            )
+            .map_err(|e| format!("Failed to disable automatic HTTP redirects: {e}"))?;
+
+            let header_str = if let Some((start, end)) = byte_range {
+                format!("Range: bytes={start}-{end}\r\n")
+            } else {
+                "Accept: */*\r\n".to_string()
+            };
+            let hdr_w: Vec<u16> = header_str.encode_utf16().collect();
+
+            WinHttpSendRequest(h_req.0, Some(&hdr_w), None, 0, 0, 0)
+                .map_err(|e| format!("SendRequest failed: {e}"))?;
+            WinHttpReceiveResponse(h_req.0, std::ptr::null_mut())
+                .map_err(|e| format!("ReceiveResponse failed: {e}"))?;
+
+            let mut status: u32 = 0;
+            let mut len = std::mem::size_of::<u32>() as u32;
+            let mut idx: u32 = 0;
+            WinHttpQueryHeaders(
+                h_req.0,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some(&mut status as *mut _ as *mut c_void),
+                &mut len,
+                &mut idx,
+            )
+            .map_err(|e| format!("Status query failed: {e}"))?;
+
+            if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                let Some(loc) = query_winhttp_string_header(h_req.0, WINHTTP_QUERY_LOCATION) else {
+                    return Err(format!("Redirect HTTP {status} missing Location header"));
+                };
+                let next = parsed
+                    .join(loc.trim())
+                    .map_err(|e| format!("Invalid redirect URL: {e}"))?;
+                current_url = next.into();
+                continue;
+            }
+
+            if let Some((start, _)) = byte_range {
+                if status != 206 && !(start == 0 && status == 200) {
+                    return Err(format!("Range request returned HTTP {status}"));
+                }
+            } else if !(200..300).contains(&status) {
+                return Err(format!("Download returned HTTP {status}"));
+            }
+
+            if let Some(tot_atomic) = total_out {
+                if tot_atomic.load(Ordering::Relaxed) == 0 {
+                    if let Some(cl) =
+                        query_winhttp_string_header(h_req.0, WINHTTP_QUERY_CONTENT_LENGTH)
+                            .and_then(|s| s.trim().parse::<u64>().ok())
+                    {
+                        if let Some(limit) = max_bytes {
+                            if cl > limit {
+                                return Err("Download exceeded maximum safety size limit.".into());
+                            }
+                        }
+                        tot_atomic.store(cl, Ordering::Relaxed);
+                    }
+                }
+            }
+
+            let mut out_file =
+                File::create(dest_file).map_err(|e| format!("Cannot write file: {e}"))?;
+            let mut written_total = 0u64;
+            let mut chunk = vec![0u8; 65_536];
+
+            loop {
+                let mut avail: u32 = 0;
+                WinHttpQueryDataAvailable(h_req.0, &mut avail)
+                    .map_err(|e| format!("QueryDataAvailable failed: {e}"))?;
+                if avail == 0 {
+                    break;
+                }
+                let to_read = avail.min(chunk.len() as u32);
+                let mut read: u32 = 0;
+                WinHttpReadData(
+                    h_req.0,
+                    chunk.as_mut_ptr() as *mut c_void,
+                    to_read,
+                    &mut read,
+                )
+                .map_err(|e| format!("ReadData failed: {e}"))?;
+                if read == 0 {
+                    break;
+                }
+                written_total += read as u64;
+                if let Some(limit) = max_bytes {
+                    if written_total > limit {
+                        drop(out_file);
+                        let _ = fs::remove_file(dest_file);
+                        return Err("Download exceeded maximum safety size limit.".into());
+                    }
+                }
+                out_file
+                    .write_all(&chunk[..read as usize])
+                    .map_err(|e| format!("Disk write error: {e}"))?;
+                progress_counter.fetch_add(read as u64, Ordering::Relaxed);
+            }
+            out_file.flush().ok();
+            return Ok(written_total);
+        }
+    }
+    Err("Too many redirects while downloading.".into())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn resolve_safe_redirect_url_unix(raw_url: &str) -> Result<(String, u32, Option<u64>, u64), String> {
+    let mut current_url = raw_url.trim().to_string();
+    for _hop in 0..=MAX_DOWNLOAD_REDIRECTS {
+        if !is_safe_public_http_url_resolved(&current_url) {
+            return Err("Blocked unsafe, non-HTTP(S), or local/private download URL.".to_string());
+        }
+        // Do NOT pass `-L`: manually validate every redirect hop against SSRF guard.
+        let output = Command::new("/usr/bin/curl")
+            .args([
+                "-sS",
+                "--proto",
+                "=http,https",
+                "--max-time",
+                "15",
+                "-A",
+                "Shawn/1.0 (Windows NT 10.0; Win64; x64)",
+                "-r",
+                "0-0",
+                "-D",
+                "-",
+                "-o",
+                "/dev/null",
+                "--",
+                &current_url,
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("curl probe failed: {e}"))?;
+
+        let headers_raw = String::from_utf8_lossy(&output.stdout);
+        let mut last_status: u32 = 0;
+        let mut content_range_total: Option<u64> = None;
+        let mut content_length: u64 = 0;
+        let mut location_hdr: Option<String> = None;
+
+        for line in headers_raw.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("HTTP/") {
+                if let Some(code_tok) = rest.split_whitespace().nth(1) {
+                    if let Ok(code) = code_tok.parse::<u32>() {
+                        last_status = code;
+                        content_range_total = None;
+                        content_length = 0;
+                        location_hdr = None;
+                    }
+                }
+            } else {
+                let lower = trimmed.to_ascii_lowercase();
+                if let Some(val) = lower.strip_prefix("content-range:") {
+                    if let Some(tot_s) = val.split('/').nth(1) {
+                        if let Ok(tot) = tot_s.trim().parse::<u64>() {
+                            if tot > 0 {
+                                content_range_total = Some(tot);
+                            }
+                        }
+                    }
+                } else if let Some(val) = lower.strip_prefix("content-length:") {
+                    if let Ok(cl) = val.trim().parse::<u64>() {
+                        content_length = cl;
+                    }
+                } else if lower.starts_with("location:") {
+                    let raw_loc = trimmed[9..].trim();
+                    if !raw_loc.is_empty() {
+                        location_hdr = Some(raw_loc.to_string());
+                    }
                 }
             }
         }
-    }
 
+        if matches!(last_status, 301 | 302 | 303 | 307 | 308) {
+            let Some(loc) = location_hdr else {
+                return Err(format!("Redirect HTTP {last_status} missing Location header"));
+            };
+            let base = Url::parse(&current_url).map_err(|e| e.to_string())?;
+            let next = base
+                .join(&loc)
+                .map_err(|e| format!("Invalid redirect URL: {e}"))?;
+            current_url = next.into();
+            continue;
+        }
+        return Ok((current_url, last_status, content_range_total, content_length));
+    }
+    Err("Too many redirects while probing download.".to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn probe_range_support(raw_url: &str) -> Result<(bool, u64), String> {
+    let (_final_url, last_status, content_range_total, content_length) =
+        resolve_safe_redirect_url_unix(raw_url)?;
     if last_status == 206 {
         if let Some(total) = content_range_total {
             return Ok((true, total));
@@ -1539,37 +1719,36 @@ fn stream_url_to_file(
     dest_file: &Path,
     progress_counter: &AtomicU64,
     total_out: Option<&AtomicU64>,
+    max_bytes: Option<u64>,
 ) -> Result<u64, String> {
-    if !is_safe_public_http_url(raw_url) {
+    let (final_url, _status, cr_total, cl_total) = resolve_safe_redirect_url_unix(raw_url)?;
+    if !is_safe_public_http_url_resolved(&final_url) {
         return Err("Blocked unsafe, non-HTTP(S), or local/private download URL.".to_string());
     }
+    let probed_total = cr_total.unwrap_or(cl_total);
     if let Some(tot_atomic) = total_out {
-        if tot_atomic.load(Ordering::Relaxed) == 0 && byte_range.is_none() {
-            if let Ok((_, probed)) = probe_range_support(raw_url) {
-                if probed > 0 {
-                    tot_atomic.store(probed, Ordering::Relaxed);
-                }
-            }
+        if tot_atomic.load(Ordering::Relaxed) == 0 && byte_range.is_none() && probed_total > 0 {
+            tot_atomic.store(probed_total, Ordering::Relaxed);
         }
     }
 
     let mut cmd = Command::new("/usr/bin/curl");
     cmd.args([
-        "-fsSL",
+        "-fsS",
         "--proto",
         "=http,https",
-        "--proto-redir",
-        "=http,https",
+        "--max-redirs",
+        "0",
         "--max-time",
         "3600",
         "-A",
-        "BananaBrowser/1.0 (Windows NT 10.0; Win64; x64)",
+        "Shawn/1.0 (Windows NT 10.0; Win64; x64)",
     ]);
     if let Some((start, end)) = byte_range {
         cmd.args(["-r", &format!("{start}-{end}")]);
     }
     cmd.arg("--");
-    cmd.arg(raw_url);
+    cmd.arg(&final_url);
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
@@ -1591,10 +1770,19 @@ fn stream_url_to_file(
             if read == 0 {
                 break;
             }
+            written_total += read as u64;
+            if let Some(limit) = max_bytes {
+                if written_total > limit {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    drop(out_file);
+                    let _ = fs::remove_file(dest_file);
+                    return Err("Download exceeded maximum safety size limit.".to_string());
+                }
+            }
             out_file
                 .write_all(&chunk[..read])
                 .map_err(|e| format!("Disk write error: {e}"))?;
-            written_total += read as u64;
             progress_counter.fetch_add(read as u64, Ordering::Relaxed);
         }
     }
@@ -1619,7 +1807,7 @@ fn execute_4thread_or_stream_download(
     jobs_ref: &Arc<Mutex<Vec<DownloadJobInternal>>>,
     job_id: u64,
 ) -> Result<(), String> {
-    if !is_safe_public_http_url(raw_url) {
+    if !is_safe_public_http_url_resolved(raw_url) {
         return Err("Blocked unsafe, non-HTTP(S), or local/private download URL.".to_string());
     }
     let (supports_range, probed_total) = probe_range_support(raw_url).unwrap_or((false, 0));
@@ -1651,8 +1839,16 @@ fn execute_4thread_or_stream_download(
                 };
                 let p_path = part_paths[i as usize].clone();
                 let counter_ref = dl_counter.as_ref();
+                let expected_part_max = Some((end - start).saturating_add(65_536));
                 handles.push(s.spawn(move || {
-                    stream_url_to_file(raw_url, Some((start, end)), &p_path, counter_ref, None)
+                    stream_url_to_file(
+                        raw_url,
+                        Some((start, end)),
+                        &p_path,
+                        counter_ref,
+                        None,
+                        expected_part_max,
+                    )
                 }));
             }
             handles.into_iter().all(|h| h.join().ok().and_then(|r| r.ok()).is_some())
@@ -1703,13 +1899,14 @@ fn execute_4thread_or_stream_download(
         }
     }
     let tmp = save_path.with_extension("part");
-    stream_url_to_file(raw_url, None, &tmp, dl_counter, Some(tot_counter))?;
+    stream_url_to_file(raw_url, None, &tmp, dl_counter, Some(tot_counter), None)?;
     let _ = fs::remove_file(save_path);
     fs::rename(&tmp, save_path).map_err(|e| format!("Rename failed: {e}"))?;
     Ok(())
 }
 
-/// Downloads an open, non-DRM HLS `.m3u8` stream by merging its `.ts` media segments.
+/// Downloads an open, non-DRM HLS `.m3u8` stream by streaming its `.ts` media segments
+/// with strict playlist size, segment count, per-segment size, and total output caps.
 fn download_open_hls_playlist(
     playlist_url: &str,
     save_path: &Path,
@@ -1717,17 +1914,29 @@ fn download_open_hls_playlist(
     jobs_ref: &Arc<Mutex<Vec<DownloadJobInternal>>>,
     job_id: u64,
 ) -> Result<(), String> {
-    if !is_safe_public_http_url(playlist_url) {
+    const MAX_HLS_PLAYLIST_BYTES: u64 = 2 * 1024 * 1024;
+    const MAX_HLS_SEGMENTS: usize = 2_000;
+    const MAX_HLS_SEGMENT_BYTES: u64 = 32 * 1024 * 1024;
+    const MAX_HLS_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+    if !is_safe_public_http_url_resolved(playlist_url) {
         return Err("Blocked unsafe or private HLS playlist URL.".into());
     }
     let tmp_m3u8 = save_path.with_extension("m3u8.tmp");
     let dummy = AtomicU64::new(0);
-    stream_url_to_file(playlist_url, None, &tmp_m3u8, &dummy, None)?;
+    stream_url_to_file(
+        playlist_url,
+        None,
+        &tmp_m3u8,
+        &dummy,
+        None,
+        Some(MAX_HLS_PLAYLIST_BYTES),
+    )?;
     let mut text = fs::read_to_string(&tmp_m3u8).unwrap_or_default();
     let _ = fs::remove_file(&tmp_m3u8);
 
     if text.contains("#EXT-X-KEY") && !text.contains("METHOD=NONE") {
-        return Err("Encrypted DRM HLS stream — Banana Browser respects DRM copyright locks.".into());
+        return Err("Encrypted DRM HLS stream — Shawn respects DRM copyright locks.".into());
     }
 
     let mut base_url = Url::parse(playlist_url).map_err(|e| e.to_string())?;
@@ -1741,11 +1950,18 @@ fn download_open_hls_playlist(
             .last()
             .ok_or("No variant stream found in master m3u8")?;
         let variant_url = base_url.join(variant).map_err(|e| e.to_string())?;
-        if !is_safe_public_http_url(variant_url.as_str()) {
+        if !is_safe_public_http_url_resolved(variant_url.as_str()) {
             return Err("Blocked unsafe or non-public HLS variant URL (SSRF guard).".into());
         }
         base_url = variant_url.clone();
-        stream_url_to_file(variant_url.as_str(), None, &tmp_m3u8, &dummy, None)?;
+        stream_url_to_file(
+            variant_url.as_str(),
+            None,
+            &tmp_m3u8,
+            &dummy,
+            None,
+            Some(MAX_HLS_PLAYLIST_BYTES),
+        )?;
         text = fs::read_to_string(&tmp_m3u8).unwrap_or_default();
         let _ = fs::remove_file(&tmp_m3u8);
         if text.contains("#EXT-X-KEY") && !text.contains("METHOD=NONE") {
@@ -1760,21 +1976,42 @@ fn download_open_hls_playlist(
         .filter_map(|l| base_url.join(l).ok())
         .map(String::from)
         .filter(|u| is_safe_public_http_url(u))
+        .take(MAX_HLS_SEGMENTS + 1)
         .collect();
 
     if segments.is_empty() {
         return Err("No valid public .ts segments found in playlist.".into());
+    }
+    if segments.len() > MAX_HLS_SEGMENTS {
+        return Err(format!(
+            "HLS playlist exceeded safety cap ({MAX_HLS_SEGMENTS} segments)."
+        ));
     }
 
     let seg_tmp = save_path.with_extension("seg.tmp");
     let merge_tmp = save_path.with_extension("hls.tmp");
     let mut out = File::create(&merge_tmp).map_err(|e| format!("Cannot create output: {e}"))?;
     let total_segs = segments.len();
+    let mut total_written = 0u64;
 
     for (idx, seg_url) in segments.iter().enumerate() {
-        stream_url_to_file(seg_url, None, &seg_tmp, dl_counter, None)?;
-        if let Ok(bytes) = fs::read(&seg_tmp) {
-            out.write_all(&bytes)
+        let seg_bytes = stream_url_to_file(
+            seg_url,
+            None,
+            &seg_tmp,
+            dl_counter,
+            None,
+            Some(MAX_HLS_SEGMENT_BYTES),
+        )?;
+        total_written = total_written.saturating_add(seg_bytes);
+        if total_written > MAX_HLS_TOTAL_BYTES {
+            let _ = fs::remove_file(&seg_tmp);
+            drop(out);
+            let _ = fs::remove_file(&merge_tmp);
+            return Err("HLS download exceeded 4 GB safety limit.".into());
+        }
+        if let Ok(mut seg_file) = File::open(&seg_tmp) {
+            io::copy(&mut seg_file, &mut out)
                 .map_err(|e| format!("Segment write failed: {e}"))?;
         }
         let _ = fs::remove_file(&seg_tmp);
@@ -1986,16 +2223,54 @@ pub fn build_safe_output_filename(title_hint: Option<&str>, raw_url: &str, defau
     }
 }
 
+/// Sanitizes an untrusted filename (e.g. from `Content-Disposition` or WebView2 `default_path`)
+/// against Unicode BiDi/RLO extension spoofing (`\u{202E}`), control characters, path separators,
+/// and Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`).
+pub fn sanitize_download_filename(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|&c| {
+            !matches!(
+                c,
+                '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            )
+        })
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect::<String>()
+        .trim()
+        .trim_matches('.')
+        .chars()
+        .take(140)
+        .collect();
+
+    let base = if cleaned.is_empty() {
+        "download".to_string()
+    } else {
+        cleaned
+    };
+
+    if is_windows_reserved_device_name(&base) {
+        format!("file_{base}")
+    } else {
+        base
+    }
+}
+
 pub fn unique_destination_path(dir: &Path, filename: &str) -> PathBuf {
-    let candidate = dir.join(filename);
+    let safe_name = sanitize_download_filename(filename);
+    let candidate = dir.join(&safe_name);
     if !candidate.exists() {
         return candidate;
     }
-    let stem = Path::new(filename)
+    let stem = Path::new(&safe_name)
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("download");
-    let ext = Path::new(filename)
+    let ext = Path::new(&safe_name)
         .extension()
         .and_then(|s| s.to_str())
         .unwrap_or("");
@@ -2056,9 +2331,9 @@ pub fn pick_download_folder_dialog(initial_dir: &Path, is_en: bool) -> Option<Pa
                 dlg.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
                     .ok()?;
                 let title = if is_en {
-                    "Select Default Download Folder — Banana Browser"
+                    "Select Default Download Folder — Shawn"
                 } else {
-                    "Chọn thư mục lưu file tải về mặc định — Banana Browser"
+                    "Chọn thư mục lưu file tải về mặc định — Shawn"
                 };
                 let _ = dlg.SetTitle(&HSTRING::from(title));
                 if initial_dir.is_dir() {
@@ -2236,6 +2511,23 @@ pub fn is_high_risk_executable_path(path: &Path) -> bool {
             | "inf"
             | "svg"
             | "sh"
+            | "appref-ms"
+            | "jnlp"
+            | "msu"
+            | "diagcab"
+            | "settingcontent-ms"
+            | "library-ms"
+            | "search-ms"
+            | "docm"
+            | "xlsm"
+            | "pptm"
+            | "dotm"
+            | "xltm"
+            | "sct"
+            | "wsc"
+            | "xsl"
+            | "py"
+            | "pyw"
     )
 }
 

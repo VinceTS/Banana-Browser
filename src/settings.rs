@@ -373,7 +373,15 @@ impl AppSettings {
         let tmp_path = data_dir.join("settings.json.tmp");
         if let Ok(json) = serde_json::to_string_pretty(self) {
             if fs::write(&tmp_path, json).is_ok() {
-                let _ = fs::rename(&tmp_path, &path);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+                }
+                if fs::rename(&tmp_path, &path).is_err() {
+                    let _ = fs::remove_file(&path);
+                    let _ = fs::rename(&tmp_path, &path);
+                }
             }
         }
     }

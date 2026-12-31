@@ -325,7 +325,19 @@ impl HomepageManager {
             profiles: self.profiles.clone(),
         };
         if let Ok(json) = serde_json::to_string_pretty(&disk) {
-            let _ = fs::write(self.data_dir.join("speed_dial.json"), json);
+            let final_path = self.data_dir.join("speed_dial.json");
+            let tmp_path = self.data_dir.join("speed_dial.json.tmp");
+            if fs::write(&tmp_path, &json).is_ok() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+                }
+                if fs::rename(&tmp_path, &final_path).is_err() {
+                    let _ = fs::remove_file(&final_path);
+                    let _ = fs::rename(&tmp_path, &final_path);
+                }
+            }
         }
     }
 
@@ -574,7 +586,19 @@ pub fn save_pinned_tabs(data_dir: &Path, records: &[PinnedTabRecord]) {
         .cloned()
         .collect();
     if let Ok(json) = serde_json::to_string_pretty(&filtered) {
-        let _ = fs::write(data_dir.join("pinned_tabs.json"), json);
+        let final_path = data_dir.join("pinned_tabs.json");
+        let tmp_path = data_dir.join("pinned_tabs.json.tmp");
+        if fs::write(&tmp_path, &json).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+            }
+            if fs::rename(&tmp_path, &final_path).is_err() {
+                let _ = fs::remove_file(&final_path);
+                let _ = fs::rename(&tmp_path, &final_path);
+            }
+        }
     }
 }
 

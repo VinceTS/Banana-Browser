@@ -65,7 +65,9 @@ fn fill_os_csprng(buf: &mut [u8]) -> bool {
     {
         use std::sync::OnceLock;
         use windows::core::{PCSTR, PCWSTR};
-        use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        use windows::Win32::System::LibraryLoader::{
+            GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+        };
 
         type BcryptGenRandomFn =
             unsafe extern "system" fn(*mut std::ffi::c_void, *mut u8, u32, u32) -> i32;
@@ -73,7 +75,9 @@ fn fill_os_csprng(buf: &mut [u8]) -> bool {
         static BCRYPT_FN: OnceLock<Option<BcryptGenRandomFn>> = OnceLock::new();
         let maybe_fn = BCRYPT_FN.get_or_init(|| unsafe {
             let dll_name: Vec<u16> = "bcrypt.dll\0".encode_utf16().collect();
-            let hmod = LoadLibraryW(PCWSTR(dll_name.as_ptr())).ok()?;
+            let hmod =
+                LoadLibraryExW(PCWSTR(dll_name.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+                    .ok()?;
             let sym = GetProcAddress(hmod, PCSTR(b"BCryptGenRandom\0".as_ptr()))?;
             Some(std::mem::transmute::<_, BcryptGenRandomFn>(sym))
         });
@@ -203,15 +207,21 @@ impl McpLoopbackBridge {
 
         let _ = fs::create_dir_all(&self.data_dir);
         let lock_path = self.data_dir.join(MCP_BRIDGE_LOCK_FILE);
+        let tmp_lock_path = self.data_dir.join(format!("{MCP_BRIDGE_LOCK_FILE}.tmp"));
         let json_bytes = serde_json::to_vec_pretty(&endpoint)
             .map_err(|e| format!("Failed serializing MCP bridge lock: {e}"))?;
-        fs::write(&lock_path, &json_bytes)
+        fs::write(&tmp_lock_path, &json_bytes)
             .map_err(|e| format!("Failed writing MCP bridge lock: {e}"))?;
 
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o600));
+            let _ = fs::set_permissions(&tmp_lock_path, fs::Permissions::from_mode(0o600));
+        }
+        if fs::rename(&tmp_lock_path, &lock_path).is_err() {
+            let _ = fs::remove_file(&lock_path);
+            fs::rename(&tmp_lock_path, &lock_path)
+                .map_err(|e| format!("Failed finalizing MCP bridge lock: {e}"))?;
         }
 
         let stop = Arc::new(AtomicBool::new(false));
@@ -225,6 +235,15 @@ impl McpLoopbackBridge {
         let active_port_ref = self.active_port.clone();
         let cb = Arc::new(on_dispatch);
 
+        const MAX_MCP_CONCURRENT_CONNS: usize = 32;
+        struct McpConnGuard(Arc<std::sync::atomic::AtomicUsize>);
+        impl Drop for McpConnGuard {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        let active_conns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
         std::thread::spawn(move || {
             for incoming in listener.incoming() {
                 if stop.load(Ordering::Relaxed) {
@@ -236,12 +255,20 @@ impl McpLoopbackBridge {
                 if stop.load(Ordering::Relaxed) {
                     break;
                 }
+                let prev = active_conns.fetch_add(1, Ordering::AcqRel);
+                if prev >= MAX_MCP_CONCURRENT_CONNS {
+                    active_conns.fetch_sub(1, Ordering::AcqRel);
+                    blocked_ctr.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                let conn_guard = McpConnGuard(active_conns.clone());
                 let token_expected = token.clone();
                 let cb_clone = cb.clone();
                 let served = served_ctr.clone();
                 let blocked = blocked_ctr.clone();
 
                 std::thread::spawn(move || {
+                    let _guard = conn_guard;
                     handle_single_bridge_connection(
                         stream,
                         &token_expected,
@@ -313,7 +340,7 @@ fn handle_single_bridge_connection<F>(
     if looks_like_http_browser_request(&line) {
         blocked.fetch_add(1, Ordering::Relaxed);
         let _ = stream.write_all(
-            b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nBab MCP rejects browser HTTP requests.\n",
+            b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nShawn MCP rejects browser HTTP requests.\n",
         );
         return;
     }
@@ -328,7 +355,7 @@ fn handle_single_bridge_connection<F>(
         let resp = BridgeWireResponse {
             ok: false,
             result: Value::Null,
-            error: "Malformed Bab MCP wire frame.".to_string(),
+            error: "Malformed Shawn MCP wire frame.".to_string(),
         };
         if let Ok(raw) = serde_json::to_string(&resp) {
             let _ = writeln!(stream, "{raw}");
@@ -343,7 +370,7 @@ fn handle_single_bridge_connection<F>(
         let resp = BridgeWireResponse {
             ok: false,
             result: Value::Null,
-            error: "Unauthorized: invalid or expired 256-bit Bab MCP token.".to_string(),
+            error: "Unauthorized: invalid or expired 256-bit Shawn MCP token.".to_string(),
         };
         if let Ok(raw) = serde_json::to_string(&resp) {
             let _ = writeln!(stream, "{raw}");

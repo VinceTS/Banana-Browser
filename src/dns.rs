@@ -234,10 +234,13 @@ pub fn merge_local_state_doh_json(existing_raw: Option<&str>, mode: SecureDnsMod
     serde_json::to_string(&root).unwrap_or_else(|_| "{}".to_string())
 }
 
+pub const ALLOWED_DOH_HOSTS: &[&str] = &["1.1.1.1", "94.140.14.14", "8.8.8.8"];
+
 /// Synchronizes `EBWebView/Local State` across all isolated profile directories on Windows so
 /// Chromium's `StubResolverConfigReader` enforces the chosen DoH resolver from millisecond 0.
 pub fn sync_webview2_local_state_doh(data_dir: &Path, container_ids: &[String], mode: SecureDnsMode) {
-    let mut eb_dirs = Vec::with_capacity(container_ids.len() + 1);
+    let mut eb_dirs = Vec::with_capacity(container_ids.len() + 2);
+    eb_dirs.push(data_dir.join("shell_ui").join("EBWebView"));
     eb_dirs.push(data_dir.join("shell").join("EBWebView"));
     for id in container_ids {
         if id != "private" {
@@ -393,9 +396,14 @@ fn doh_https_get_json(raw_url: &str) -> Result<(u32, Vec<u8>), String> {
     use windows::Win32::Networking::WinHttp::{
         WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
         WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-        WinHttpSendRequest, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_FLAG_SECURE,
+        WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_NO_PROXY,
+        WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
         WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
     };
+
+    if !crate::updater::is_https_url_in_hosts(raw_url, ALLOWED_DOH_HOSTS) {
+        return Err("Blocked untrusted or non-HTTPS DoH endpoint.".to_string());
+    }
 
     struct Handle(*mut c_void);
     impl Drop for Handle {
@@ -420,7 +428,7 @@ fn doh_https_get_json(raw_url: &str) -> Result<(u32, Vec<u8>), String> {
     }
 
     unsafe {
-        let agent = HSTRING::from("BananaBrowser-DoH/1.0");
+        let agent = HSTRING::from("Shawn-DoH/1.0");
         let h_sess = Handle(WinHttpOpen(
             &agent,
             WINHTTP_ACCESS_TYPE_NO_PROXY,
@@ -453,6 +461,14 @@ fn doh_https_get_json(raw_url: &str) -> Result<(u32, Vec<u8>), String> {
         if h_req.0.is_null() {
             return Err("WinHttpOpenRequest failed".to_string());
         }
+
+        let no_redir: u32 = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        WinHttpSetOption(
+            Some(h_req.0),
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            Some(&no_redir.to_ne_bytes()),
+        )
+        .map_err(|e| format!("Failed disabling DoH redirects: {e}"))?;
 
         let hdrs: Vec<u16> = "Accept: application/dns-json\r\n".encode_utf16().collect();
         WinHttpSendRequest(h_req.0, Some(&hdrs), None, 0, 0, 0)
@@ -500,28 +516,46 @@ fn doh_https_get_json(raw_url: &str) -> Result<(u32, Vec<u8>), String> {
 
 #[cfg(not(target_os = "windows"))]
 fn doh_https_get_json(raw_url: &str) -> Result<(u32, Vec<u8>), String> {
+    use std::io::Read;
     use std::process::{Command, Stdio};
 
-    let output = Command::new("/usr/bin/curl")
+    if !crate::updater::is_https_url_in_hosts(raw_url, ALLOWED_DOH_HOSTS) {
+        return Err("Blocked untrusted or non-HTTPS DoH endpoint.".to_string());
+    }
+
+    let mut child = Command::new("/usr/bin/curl")
         .args([
             "-sS",
+            "--proto",
+            "=https",
+            "--max-redirs",
+            "0",
             "--max-time",
             "4",
             "-H",
             "accept: application/dns-json",
             "-w",
             "\n%{http_code}",
+            "--",
             raw_url,
         ])
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
+        .spawn()
         .map_err(|e| format!("curl launch failed: {e}"))?;
 
-    if !output.status.success() {
+    let mut raw = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        let mut limited = stdout.take(32_768 + 32);
+        let _ = limited.read_to_end(&mut raw);
+    }
+    let status = child
+        .wait()
+        .map_err(|e| format!("curl wait failed: {e}"))?;
+    if !status.success() {
         return Err("TLS DoH connection failed".to_string());
     }
-    let raw = output.stdout;
     if let Some(pos) = raw.iter().rposition(|&b| b == b'\n') {
         let code_str = String::from_utf8_lossy(&raw[pos + 1..]);
         let code = code_str.trim().parse::<u32>().unwrap_or(0);

@@ -124,9 +124,16 @@ impl HistoryManager {
         if let Ok(json) = serde_json::to_string(&disk) {
             let final_path = self.data_dir.join("history.json");
             let tmp_path = self.data_dir.join("history.json.tmp");
-            if fs::write(&tmp_path, &json).is_ok() && fs::rename(&tmp_path, &final_path).is_err() {
-                let _ = fs::write(&final_path, &json);
-                let _ = fs::remove_file(&tmp_path);
+            if fs::write(&tmp_path, &json).is_ok() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+                }
+                if fs::rename(&tmp_path, &final_path).is_err() {
+                    let _ = fs::remove_file(&final_path);
+                    let _ = fs::rename(&tmp_path, &final_path);
+                }
             }
         }
     }

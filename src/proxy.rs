@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use url::Url;
@@ -276,9 +277,30 @@ pub fn base64_encode(input: &[u8]) -> String {
     out
 }
 
+const MAX_PROXY_CONCURRENT_CONNS: usize = 128;
+
+struct ActiveConnGuard(Arc<AtomicUsize>);
+impl Drop for ActiveConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 struct RelaySlot {
     local_port: u16,
     upstream: Arc<RwLock<Option<ParsedProxySpec>>>,
+    stop_flag: Arc<AtomicBool>,
+}
+
+fn shutdown_relay_slot(slot: &RelaySlot) {
+    slot.stop_flag.store(true, Ordering::SeqCst);
+    if let Ok(mut g) = slot.upstream.write() {
+        *g = None;
+    }
+    if slot.local_port > 0 {
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), slot.local_port);
+        let _ = TcpStream::connect_timeout(&addr, Duration::from_millis(80));
+    }
 }
 
 /// Manages zero-popup `127.0.0.1:<port>` loopback HTTP proxy relays per Container ID.
@@ -289,9 +311,21 @@ struct RelaySlot {
 /// 2. Live atomic proxy hot-swapping: because the profile's `WebView` connects to `127.0.0.1:<local_port>`,
 ///    updating `upstream` inside `RwLock` switches the profile's exit IP **instantly on the next request**
 ///    without wiping cookies or restarting the browser!
+/// 3. Fail-closed & clean socket teardown: removing a profile or clearing its proxy shuts down the
+///    loopback listener immediately and NEVER falls back to an unproxied open relay.
 #[derive(Default)]
 pub struct ProxyRelayManager {
     relays: Mutex<HashMap<String, RelaySlot>>,
+}
+
+impl Drop for ProxyRelayManager {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.relays.lock() {
+            for (_, slot) in map.drain() {
+                shutdown_relay_slot(&slot);
+            }
+        }
+    }
 }
 
 impl ProxyRelayManager {
@@ -302,8 +336,8 @@ impl ProxyRelayManager {
     }
 
     /// Ensures a local loopback proxy port is bound on `127.0.0.1` for `profile_id` when `proxy_raw`
-    /// is non-empty, or updates an existing relay slot atomically in memory (even to `None` for direct fallback).
-    /// Returns `Some(local_port)` if a relay is active for this profile, or `None` if direct mode with no active relay.
+    /// is non-empty, updates an existing relay slot atomically in memory when swapping proxies,
+    /// or tears down and closes the listener cleanly when `proxy_raw` is cleared (`""`).
     pub fn sync_profile_proxy(&self, profile_id: &str, proxy_raw: &str) -> Result<Option<u16>, String> {
         let parsed = parse_proxy_spec(proxy_raw)?;
         let mut map = self
@@ -311,16 +345,20 @@ impl ProxyRelayManager {
             .lock()
             .map_err(|_| "Proxy relay mutex poisoned".to_string())?;
 
+        let Some(spec) = parsed else {
+            // Fail-closed teardown: when proxy is cleared, shut down and remove any existing listener!
+            if let Some(slot) = map.remove(profile_id) {
+                shutdown_relay_slot(&slot);
+            }
+            return Ok(None);
+        };
+
         if let Some(slot) = map.get(profile_id) {
             if let Ok(mut guard) = slot.upstream.write() {
-                *guard = parsed;
+                *guard = Some(spec);
             }
             return Ok(Some(slot.local_port));
         }
-
-        let Some(spec) = parsed else {
-            return Ok(None);
-        };
 
         let listener = TcpListener::bind("127.0.0.1:0")
             .map_err(|e| format!("Could not bind local proxy relay on 127.0.0.1: {e}"))?;
@@ -331,11 +369,33 @@ impl ProxyRelayManager {
 
         let upstream = Arc::new(RwLock::new(Some(spec)));
         let upstream_loop = upstream.clone();
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let stop_loop = stop_flag.clone();
+        let active_conns = Arc::new(AtomicUsize::new(0));
 
         std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
+            for incoming in listener.incoming() {
+                if stop_loop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut stream) = incoming else {
+                    continue;
+                };
+                if stop_loop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let prev = active_conns.fetch_add(1, Ordering::AcqRel);
+                if prev >= MAX_PROXY_CONCURRENT_CONNS {
+                    active_conns.fetch_sub(1, Ordering::AcqRel);
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                    continue;
+                }
+                let guard = ActiveConnGuard(active_conns.clone());
                 let up_ref = upstream_loop.clone();
                 std::thread::spawn(move || {
+                    let _conn_guard = guard;
                     let current_spec = up_ref.read().ok().and_then(|g| g.clone());
                     let _ = handle_local_proxy_client(stream, current_spec);
                 });
@@ -347,6 +407,7 @@ impl ProxyRelayManager {
             RelaySlot {
                 local_port,
                 upstream,
+                stop_flag,
             },
         );
         Ok(Some(local_port))
@@ -355,33 +416,62 @@ impl ProxyRelayManager {
     pub fn remove_profile(&self, profile_id: &str) {
         if let Ok(mut map) = self.relays.lock() {
             if let Some(slot) = map.remove(profile_id) {
-                if let Ok(mut g) = slot.upstream.write() {
-                    *g = None;
-                }
+                shutdown_relay_slot(&slot);
             }
         }
     }
 }
 
-/// Spawns a temporary one-off local relay for `spec` used during 1-Click Proxy Testing & Stage 11 Self-Test.
-pub fn spawn_ephemeral_relay(spec: ParsedProxySpec) -> Result<u16, String> {
+/// RAII guard for a one-off ephemeral local proxy relay used during 1-Click Proxy Testing.
+/// Automatically shuts down the loopback `TcpListener` and accept thread when dropped.
+pub struct EphemeralRelayGuard {
+    port: u16,
+    stop_flag: Arc<AtomicBool>,
+}
+
+impl EphemeralRelayGuard {
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+}
+
+impl Drop for EphemeralRelayGuard {
+    fn drop(&mut self) {
+        self.stop_flag.store(true, Ordering::SeqCst);
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), self.port);
+        let _ = TcpStream::connect_timeout(&addr, Duration::from_millis(80));
+    }
+}
+
+/// Spawns a temporary one-off local relay for `spec` used during 1-Click Proxy Testing.
+pub fn spawn_ephemeral_relay(spec: ParsedProxySpec) -> Result<EphemeralRelayGuard, String> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .map_err(|e| format!("Failed binding test relay: {e}"))?;
     let port = listener
         .local_addr()
         .map_err(|e| format!("Failed reading test relay port: {e}"))?
         .port();
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let stop_loop = stop_flag.clone();
 
     std::thread::spawn(move || {
-        // Accept up to 6 probe connections then exit cleanly
-        for stream in listener.incoming().take(6).flatten() {
+        for incoming in listener.incoming().take(6) {
+            if stop_loop.load(Ordering::SeqCst) {
+                break;
+            }
+            let Ok(stream) = incoming else {
+                continue;
+            };
+            if stop_loop.load(Ordering::SeqCst) {
+                break;
+            }
             let s = spec.clone();
             std::thread::spawn(move || {
                 let _ = handle_local_proxy_client(stream, Some(s));
             });
         }
     });
-    Ok(port)
+    Ok(EphemeralRelayGuard { port, stop_flag })
 }
 
 fn connect_tcp_timeout(host: &str, port: u16, timeout: Duration) -> io::Result<TcpStream> {
@@ -607,6 +697,13 @@ fn handle_local_proxy_client(
     let (hdr_bytes, body_prefix) = read_until_double_crlf(&mut client, 32_768)?;
     let _ = client.set_read_timeout(None);
 
+    let Some(spec) = upstream_spec else {
+        let _ = client.write_all(
+            b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nX-Shawn-Proxy-Error: Relay closed (fail-closed)\r\nConnection: close\r\n\r\n",
+        );
+        return Ok(());
+    };
+
     let hdr_text = String::from_utf8_lossy(&hdr_bytes);
     let mut lines = hdr_text.split("\r\n");
     let req_line = lines.next().unwrap_or("");
@@ -624,12 +721,9 @@ fn handle_local_proxy_client(
     // Branch 1: HTTPS / WebSocket `CONNECT host:port HTTP/1.1`
     if method.eq_ignore_ascii_case("CONNECT") {
         let (host, port) = split_host_port(target_uri, 443)?;
-        let upstream = match upstream_spec {
-            None => connect_tcp_timeout(&host, port, timeout),
-            Some(ref spec) if spec.scheme == ProxyScheme::Socks5 => {
-                connect_via_socks5(spec, &host, port, timeout)
-            }
-            Some(ref spec) => connect_via_http_proxy(spec, &host, port, timeout),
+        let upstream = match spec.scheme {
+            ProxyScheme::Socks5 => connect_via_socks5(&spec, &host, port, timeout),
+            ProxyScheme::Http => connect_via_http_proxy(&spec, &host, port, timeout),
         };
 
         match upstream {
@@ -641,7 +735,10 @@ fn handle_local_proxy_client(
                 pipe_bidirectional(client, remote);
             }
             Err(err) => {
-                let msg = format!("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nX-Banana-Proxy-Error: {}\r\n\r\n", sanitize_hdr(&err.to_string()));
+                let msg = format!(
+                    "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nX-Shawn-Proxy-Error: {}\r\n\r\n",
+                    sanitize_hdr(&err.to_string())
+                );
                 let _ = client.write_all(msg.as_bytes());
             }
         }
@@ -649,42 +746,37 @@ fn handle_local_proxy_client(
     }
 
     // Branch 2: Plain HTTP forward request (`GET http://example.com/path HTTP/1.1`)
-    if let Some(ref spec) = upstream_spec {
-        if spec.scheme == ProxyScheme::Http {
-            // Forward straight to upstream HTTP proxy with `Proxy-Authorization` injected
-            let mut remote = connect_tcp_timeout(&spec.host, spec.port, timeout)?;
-            let mut rebuilt = format!("{method} {target_uri} {http_ver}\r\n");
-            for line in lines {
-                if line.is_empty() {
-                    continue;
-                }
-                let lower = line.to_ascii_lowercase();
-                if lower.starts_with("proxy-authorization:") {
-                    continue;
-                }
-                rebuilt.push_str(line);
-                rebuilt.push_str("\r\n");
+    if spec.scheme == ProxyScheme::Http {
+        // Forward straight to upstream HTTP proxy with `Proxy-Authorization` injected
+        let mut remote = connect_tcp_timeout(&spec.host, spec.port, timeout)?;
+        let mut rebuilt = format!("{method} {target_uri} {http_ver}\r\n");
+        for line in lines {
+            if line.is_empty() {
+                continue;
             }
-            if let Some((ref u, ref p)) = spec.auth {
-                let b64 = base64_encode(format!("{u}:{p}").as_bytes());
-                rebuilt.push_str(&format!("Proxy-Authorization: Basic {b64}\r\n"));
+            let lower = line.to_ascii_lowercase();
+            if lower.starts_with("proxy-authorization:") {
+                continue;
             }
+            rebuilt.push_str(line);
             rebuilt.push_str("\r\n");
-            remote.write_all(rebuilt.as_bytes())?;
-            if !body_prefix.is_empty() {
-                remote.write_all(&body_prefix)?;
-            }
-            pipe_bidirectional(client, remote);
-            return Ok(());
         }
+        if let Some((ref u, ref p)) = spec.auth {
+            let b64 = base64_encode(format!("{u}:{p}").as_bytes());
+            rebuilt.push_str(&format!("Proxy-Authorization: Basic {b64}\r\n"));
+        }
+        rebuilt.push_str("\r\n");
+        remote.write_all(rebuilt.as_bytes())?;
+        if !body_prefix.is_empty() {
+            remote.write_all(&body_prefix)?;
+        }
+        pipe_bidirectional(client, remote);
+        return Ok(());
     }
 
-    // Plain HTTP request over SOCKS5 OR Direct Fallback: parse absolute URL -> origin-form path
+    // Plain HTTP request over SOCKS5: parse absolute URL -> origin-form path
     let (host, port, origin_path) = parse_plain_http_target(target_uri, &hdr_text)?;
-    let mut remote = match upstream_spec {
-        Some(ref spec) => connect_via_socks5(spec, &host, port, timeout)?,
-        None => connect_tcp_timeout(&host, port, timeout)?,
-    };
+    let mut remote = connect_via_socks5(&spec, &host, port, timeout)?;
 
     let mut rebuilt = format!("{method} {origin_path} {http_ver}\r\n");
     for line in lines {
@@ -834,8 +926,8 @@ pub fn test_proxy_connectivity(raw_proxy: &str) -> ProxyTestOutcome {
     };
 
     let scheme_lbl = parsed.scheme.label().to_string();
-    let relay_port = match spawn_ephemeral_relay(parsed.clone()) {
-        Ok(p) => p,
+    let _relay_guard = match spawn_ephemeral_relay(parsed.clone()) {
+        Ok(g) => g,
         Err(err) => {
             return ProxyTestOutcome {
                 ok: false,
@@ -848,24 +940,26 @@ pub fn test_proxy_connectivity(raw_proxy: &str) -> ProxyTestOutcome {
             }
         }
     };
+    let relay_port = _relay_guard.port();
 
     let started = Instant::now();
     let proxy_arg = format!("http://127.0.0.1:{relay_port}");
 
-    // Try system `curl.exe` over HTTPS first (`ipinfo.io/json`), falling back to bounded raw HTTP probe
+    // Try system `curl.exe` (resolved via System32 to prevent CWD binary planting) over HTTPS first (`ipinfo.io/json`),
+    // falling back to bounded raw HTTP probe. Redirects disabled (`--max-redirs 0`) and stdout strictly bounded to 64 KB.
     let curl_bin = if cfg!(target_os = "windows") {
-        "curl.exe"
+        crate::installer::windows_system32_exe("curl.exe")
     } else {
-        "/usr/bin/curl"
+        std::path::PathBuf::from("/usr/bin/curl")
     };
 
-    let mut cmd = Command::new(curl_bin);
+    let mut cmd = Command::new(&curl_bin);
     cmd.args([
-        "-fsSL",
+        "-fsS",
         "--proto",
         "=https",
-        "--proto-redir",
-        "=https",
+        "--max-redirs",
+        "0",
         "--max-filesize",
         "65536",
         "--max-time",
@@ -876,15 +970,22 @@ pub fn test_proxy_connectivity(raw_proxy: &str) -> ProxyTestOutcome {
         "https://ipinfo.io/json",
     ]);
     cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::null());
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
 
-    if let Ok(out) = cmd.output() {
-        if out.status.success() {
-            if let Ok(info) = serde_json::from_slice::<IpInfoJson>(&out.stdout) {
+    if let Ok(mut child) = cmd.spawn() {
+        let mut raw_stdout = Vec::new();
+        if let Some(stdout) = child.stdout.take() {
+            let mut limited = stdout.take(65_536);
+            let _ = limited.read_to_end(&mut raw_stdout);
+        }
+        if child.wait().map_or(false, |st| st.success()) {
+            if let Ok(info) = serde_json::from_slice::<IpInfoJson>(&raw_stdout) {
                 let ip = if !info.ip.is_empty() {
                     info.ip
                 } else {
@@ -1088,4 +1189,84 @@ pub fn run_proxy_engine_self_test() {
     let mut payload = String::new();
     client.read_to_string(&mut payload).unwrap();
     assert!(payload.contains("PROXY_TUNNEL_OK"));
+    drop(client);
+
+    // 5. P0 Fail-Closed & Teardown check: clearing proxy shuts down relay listener (no dangling open local proxy or direct fallback)
+    assert_eq!(
+        mgr.sync_profile_proxy("shop1", "").unwrap(),
+        None,
+        "Clearing proxy must return None and tear down local relay"
+    );
+    assert!(
+        !mgr.relays.lock().unwrap().contains_key("shop1"),
+        "Cleared profile must be removed from active relay map"
+    );
+    let mut relay_closed = false;
+    for _ in 0..20 {
+        if TcpStream::connect(("127.0.0.1", relay_port)).is_err() {
+            relay_closed = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        relay_closed,
+        "Cleared profile relay listener on 127.0.0.1:{relay_port} must shut down cleanly"
+    );
+
+    // 6. P0 Profile deletion teardown check: `remove_profile` must shut down listener
+    let relay_port_2 = mgr
+        .sync_profile_proxy("shop2", &spec_str)
+        .unwrap()
+        .expect("Second relay port expected");
+    mgr.remove_profile("shop2");
+    assert!(!mgr.relays.lock().unwrap().contains_key("shop2"));
+    let mut relay2_closed = false;
+    for _ in 0..20 {
+        if TcpStream::connect(("127.0.0.1", relay_port_2)).is_err() {
+            relay2_closed = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        relay2_closed,
+        "Removed profile relay listener on 127.0.0.1:{relay_port_2} must shut down cleanly"
+    );
+
+    // 7. P0 Fail-closed check: handle_local_proxy_client with None upstream must return 502 Bad Gateway (never direct connect)
+    let fc_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let fc_port = fc_listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Ok((s, _)) = fc_listener.accept() {
+            let _ = handle_local_proxy_client(s, None);
+        }
+    });
+    let mut fc_client = TcpStream::connect(("127.0.0.1", fc_port)).unwrap();
+    fc_client
+        .write_all(b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+        .unwrap();
+    let mut fc_resp = String::new();
+    let _ = fc_client.read_to_string(&mut fc_resp);
+    assert!(
+        fc_resp.contains("502 Bad Gateway"),
+        "Relay with missing upstream spec must fail closed with 502 Bad Gateway, got: {fc_resp}"
+    );
+
+    // 8. P2 EphemeralRelayGuard RAII teardown check: dropping guard closes listener immediately
+    let eph_guard = spawn_ephemeral_relay(p1).expect("Ephemeral relay guard expected");
+    let eph_port = eph_guard.port();
+    drop(eph_guard);
+    let mut eph_closed = false;
+    for _ in 0..20 {
+        if TcpStream::connect(("127.0.0.1", eph_port)).is_err() {
+            eph_closed = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        eph_closed,
+        "EphemeralRelayGuard on 127.0.0.1:{eph_port} must shut down cleanly on Drop"
+    );
 }

@@ -1,5 +1,14 @@
 use serde_json::Value;
+#[cfg(target_os = "windows")]
 use url::Url;
+
+pub const ALLOWED_TRANSLATE_HOSTS: &[&str] = &[
+    "clients5.google.com",
+    "translate.googleapis.com",
+    "api.mymemory.translated.net",
+];
+
+const MAX_TRANSLATE_RESPONSE_BYTES: usize = 512_000;
 
 const CHROME_TRANSLATE_UA: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -139,10 +148,15 @@ fn native_http_request(
     use windows::Win32::Networking::WinHttp::{
         WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
         WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-        WinHttpSendRequest, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-        WINHTTP_ACCESS_TYPE_NAMED_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
+        WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_NAMED_PROXY, WINHTTP_FLAG_SECURE,
+        WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
         WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
     };
+
+    if !crate::updater::is_https_url_in_hosts(raw_url, ALLOWED_TRANSLATE_HOSTS) {
+        return Err("Blocked untrusted or non-HTTPS translation endpoint.".to_string());
+    }
 
     struct WinHttpHandle(*mut c_void);
     impl Drop for WinHttpHandle {
@@ -159,10 +173,7 @@ fn native_http_request(
     let host = parsed
         .host_str()
         .ok_or_else(|| "Missing host in URL".to_string())?;
-    let is_https = parsed.scheme() == "https";
-    let port = parsed
-        .port_or_known_default()
-        .unwrap_or(if is_https { 443 } else { 80 });
+    let port = parsed.port_or_known_default().unwrap_or(443);
 
     let mut path_and_query = parsed.path().to_string();
     if let Some(q) = parsed.query() {
@@ -205,11 +216,6 @@ fn native_http_request(
 
         let verb = HSTRING::from(method);
         let object = HSTRING::from(path_and_query);
-        let flags = if is_https {
-            WINHTTP_FLAG_SECURE
-        } else {
-            WINHTTP_OPEN_REQUEST_FLAGS(0)
-        };
         let h_request = WinHttpHandle(WinHttpOpenRequest(
             h_connect.0,
             &verb,
@@ -217,11 +223,19 @@ fn native_http_request(
             PCWSTR::null(),
             PCWSTR::null(),
             std::ptr::null(),
-            flags,
+            WINHTTP_FLAG_SECURE,
         ));
         if h_request.0.is_null() {
             return Err("WinHttpOpenRequest failed".to_string());
         }
+
+        let no_redir: u32 = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        WinHttpSetOption(
+            Some(h_request.0),
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            Some(&no_redir.to_ne_bytes()),
+        )
+        .map_err(|e| format!("Failed disabling automatic HTTP redirects: {e}"))?;
 
         let mut hdr_str = String::from("Accept: application/json, text/plain, */*\r\n");
         if let Some(ct) = content_type {
@@ -270,7 +284,7 @@ fn native_http_request(
             if avail == 0 {
                 break;
             }
-            if resp_bytes.len() + (avail as usize) > 512_000 {
+            if resp_bytes.len() + (avail as usize) > MAX_TRANSLATE_RESPONSE_BYTES {
                 return Err("Translation payload too large".to_string());
             }
             let chunk_len = avail.min(32_768);
@@ -302,12 +316,20 @@ fn native_http_request(
     body_bytes: Option<&[u8]>,
     relay_port: Option<u16>,
 ) -> Result<(u32, String), String> {
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::process::{Command, Stdio};
+
+    if !crate::updater::is_https_url_in_hosts(raw_url, ALLOWED_TRANSLATE_HOSTS) {
+        return Err("Blocked untrusted or non-HTTPS translation endpoint.".to_string());
+    }
 
     let mut cmd = Command::new("/usr/bin/curl");
     cmd.args([
-        "-sSL",
+        "-sS",
+        "--proto",
+        "=https",
+        "--max-redirs",
+        "0",
         "--max-time",
         "10",
         "-X",
@@ -329,7 +351,10 @@ fn native_http_request(
     if has_body {
         cmd.args(["--data-binary", "@-"]);
         cmd.stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
     }
+    cmd.arg("--");
     cmd.arg(raw_url);
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::null());
@@ -340,14 +365,22 @@ fn native_http_request(
             let _ = stdin.write_all(bytes);
         }
     }
-    let out = child
-        .wait_with_output()
+    let mut raw_out = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        let mut limited = stdout.take((MAX_TRANSLATE_RESPONSE_BYTES + 128) as u64);
+        let _ = limited.read_to_end(&mut raw_out);
+    }
+    let status = child
+        .wait()
         .map_err(|e| format!("curl wait error: {e}"))?;
-    if !out.status.success() {
+    if !status.success() {
         return Err("Network connection unavailable".to_string());
     }
+    if raw_out.len() > MAX_TRANSLATE_RESPONSE_BYTES + 64 {
+        return Err("Translation payload too large".to_string());
+    }
 
-    let full = String::from_utf8_lossy(&out.stdout);
+    let full = String::from_utf8_lossy(&raw_out);
     if let Some(idx) = full.rfind("\n__BANANA_HTTP_STATUS:") {
         let body = full[..idx].to_string();
         let code_str = full[idx + "\n__BANANA_HTTP_STATUS:".len()..].trim();

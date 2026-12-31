@@ -296,8 +296,8 @@ pub fn parse_sha256_manifest_for(manifest_text: &str, target_filename: &str) -> 
     None
 }
 
-/// Strictly validates that an OTA download URL uses HTTPS and belongs to an allowlisted GitHub host.
-pub fn is_trusted_update_url(raw_url: &str) -> bool {
+/// Strictly validates that a URL uses HTTPS and belongs to one of `allowed_hosts` (case-insensitive exact match).
+pub fn is_https_url_in_hosts(raw_url: &str, allowed_hosts: &[&str]) -> bool {
     let Ok(parsed) = url::Url::parse(raw_url.trim()) else {
         return false;
     };
@@ -308,7 +308,12 @@ pub fn is_trusted_update_url(raw_url: &str) -> bool {
         return false;
     };
     let lower = host.to_ascii_lowercase();
-    ALLOWED_UPDATE_HOSTS.iter().any(|allowed| lower == *allowed)
+    allowed_hosts.iter().any(|allowed| lower == *allowed)
+}
+
+/// Strictly validates that an OTA download URL uses HTTPS and belongs to an allowlisted GitHub host.
+pub fn is_trusted_update_url(raw_url: &str) -> bool {
+    is_https_url_in_hosts(raw_url, ALLOWED_UPDATE_HOSTS)
 }
 
 /// Parses `"v0.2.1"` or `"0.2.1-beta"` into `(0, 2, 1)`.
@@ -414,18 +419,64 @@ pub fn cleanup_old_update_files(data_dir: &Path) {
 }
 
 // ============================================================================
-// NATIVE HTTPS-ONLY FETCHER (WinHTTP TLS on Windows)
+// NATIVE HTTPS-ONLY FETCHER (WinHTTP TLS on Windows, per-hop redirect allowlist)
 // ============================================================================
-#[cfg(target_os = "windows")]
+const MAX_HTTPS_REDIRECTS: usize = 5;
+
 pub fn http_get_bytes(raw_url: &str, max_bytes: usize) -> Result<(u32, Vec<u8>), String> {
+    http_get_bytes_with_allowlist(raw_url, ALLOWED_UPDATE_HOSTS, max_bytes)
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn query_winhttp_location_header(h_request: *mut std::ffi::c_void) -> Option<String> {
+    use std::ffi::c_void;
+    use windows::core::PCWSTR;
+    use windows::Win32::Networking::WinHttp::{WinHttpQueryHeaders, WINHTTP_QUERY_LOCATION};
+
+    let mut byte_len: u32 = 0;
+    let mut idx: u32 = 0;
+    let _ = WinHttpQueryHeaders(
+        h_request,
+        WINHTTP_QUERY_LOCATION,
+        PCWSTR::null(),
+        None,
+        &mut byte_len,
+        &mut idx,
+    );
+    if byte_len == 0 || byte_len > 16_384 {
+        return None;
+    }
+    let mut buf = vec![0u16; (byte_len as usize / 2) + 2];
+    idx = 0;
+    WinHttpQueryHeaders(
+        h_request,
+        WINHTTP_QUERY_LOCATION,
+        PCWSTR::null(),
+        Some(buf.as_mut_ptr() as *mut c_void),
+        &mut byte_len,
+        &mut idx,
+    )
+    .ok()?;
+    let char_len = buf.iter().take_while(|&&c| c != 0).count();
+    let loc = String::from_utf16_lossy(&buf[..char_len]).trim().to_string();
+    if loc.is_empty() { None } else { Some(loc) }
+}
+
+#[cfg(target_os = "windows")]
+pub fn http_get_bytes_with_allowlist(
+    raw_url: &str,
+    allowed_hosts: &[&str],
+    max_bytes: usize,
+) -> Result<(u32, Vec<u8>), String> {
     use std::ffi::c_void;
     use url::Url;
     use windows::core::{HSTRING, PCWSTR};
     use windows::Win32::Networking::WinHttp::{
         WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
         WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-        WinHttpSendRequest, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
-        WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+        WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY,
+        WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
     };
 
     struct WinHttpHandle(*mut c_void);
@@ -439,155 +490,217 @@ pub fn http_get_bytes(raw_url: &str, max_bytes: usize) -> Result<(u32, Vec<u8>),
         }
     }
 
-    if !is_trusted_update_url(raw_url) {
-        return Err("Blocked untrusted or non-HTTPS update URL.".to_string());
-    }
-
-    let parsed = Url::parse(raw_url).map_err(|e| format!("Invalid URL: {e}"))?;
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| "Missing host in URL".to_string())?;
-    let port = parsed.port_or_known_default().unwrap_or(443);
-
-    let mut path_and_query = parsed.path().to_string();
-    if let Some(q) = parsed.query() {
-        path_and_query.push('?');
-        path_and_query.push_str(q);
-    }
-
-    unsafe {
-        let agent = HSTRING::from(format!("Shawn/{CURRENT_VERSION} (Windows x64; Rust)"));
-        let h_session = WinHttpHandle(WinHttpOpen(
-            &agent,
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        ));
-        if h_session.0.is_null() {
-            return Err("WinHttpOpen failed".to_string());
+    let mut current_url = raw_url.trim().to_string();
+    for _hop in 0..=MAX_HTTPS_REDIRECTS {
+        if !is_https_url_in_hosts(&current_url, allowed_hosts) {
+            return Err("Blocked untrusted or non-HTTPS URL.".to_string());
         }
 
-        let host_w = HSTRING::from(host);
-        let h_connect = WinHttpHandle(WinHttpConnect(h_session.0, &host_w, port, 0));
-        if h_connect.0.is_null() {
-            return Err("WinHttpConnect failed".to_string());
+        let parsed = Url::parse(&current_url).map_err(|e| format!("Invalid URL: {e}"))?;
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| "Missing host in URL".to_string())?;
+        let port = parsed.port_or_known_default().unwrap_or(443);
+
+        let mut path_and_query = parsed.path().to_string();
+        if let Some(q) = parsed.query() {
+            path_and_query.push('?');
+            path_and_query.push_str(q);
         }
 
-        let verb = HSTRING::from("GET");
-        let object = HSTRING::from(path_and_query);
-        let h_request = WinHttpHandle(WinHttpOpenRequest(
-            h_connect.0,
-            &verb,
-            &object,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            std::ptr::null(),
-            WINHTTP_FLAG_SECURE,
-        ));
-        if h_request.0.is_null() {
-            return Err("WinHttpOpenRequest failed".to_string());
-        }
-
-        let headers_utf16: Vec<u16> =
-            "Accept: application/vnd.github+json, application/octet-stream, */*\r\n"
-                .encode_utf16()
-                .collect();
-        WinHttpSendRequest(h_request.0, Some(&headers_utf16), None, 0, 0, 0)
-            .map_err(|e| format!("Network request failed: {e}"))?;
-
-        WinHttpReceiveResponse(h_request.0, std::ptr::null_mut())
-            .map_err(|e| format!("Failed receiving HTTP response: {e}"))?;
-
-        let mut status_code: u32 = 0;
-        let mut status_len = std::mem::size_of::<u32>() as u32;
-        let mut header_idx: u32 = 0;
-        WinHttpQueryHeaders(
-            h_request.0,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            PCWSTR::null(),
-            Some(&mut status_code as *mut _ as *mut c_void),
-            &mut status_len,
-            &mut header_idx,
-        )
-        .map_err(|e| format!("Failed reading HTTP status: {e}"))?;
-
-        let mut body: Vec<u8> = Vec::new();
-        loop {
-            let mut avail: u32 = 0;
-            WinHttpQueryDataAvailable(h_request.0, &mut avail)
-                .map_err(|e| format!("WinHttpQueryDataAvailable error: {e}"))?;
-            if avail == 0 {
-                break;
+        unsafe {
+            let agent = HSTRING::from(format!("Shawn/{CURRENT_VERSION} (Windows x64; Rust)"));
+            let h_session = WinHttpHandle(WinHttpOpen(
+                &agent,
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            ));
+            if h_session.0.is_null() {
+                return Err("WinHttpOpen failed".to_string());
             }
-            if body.len() + (avail as usize) > max_bytes {
-                return Err("Response exceeded safety size limit".to_string());
+            let _ = WinHttpSetTimeouts(h_session.0, 5000, 8000, 15000, 30000);
+
+            let host_w = HSTRING::from(host);
+            let h_connect = WinHttpHandle(WinHttpConnect(h_session.0, &host_w, port, 0));
+            if h_connect.0.is_null() {
+                return Err("WinHttpConnect failed".to_string());
             }
-            let chunk_len = avail.min(65_536);
-            let mut chunk = vec![0u8; chunk_len as usize];
-            let mut read: u32 = 0;
-            WinHttpReadData(
-                h_request.0,
-                chunk.as_mut_ptr() as *mut c_void,
-                chunk_len,
-                &mut read,
+
+            let verb = HSTRING::from("GET");
+            let object = HSTRING::from(path_and_query);
+            let h_request = WinHttpHandle(WinHttpOpenRequest(
+                h_connect.0,
+                &verb,
+                &object,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                std::ptr::null(),
+                WINHTTP_FLAG_SECURE,
+            ));
+            if h_request.0.is_null() {
+                return Err("WinHttpOpenRequest failed".to_string());
+            }
+
+            // Disable automatic redirects so every redirect hop is explicitly re-validated against `allowed_hosts`!
+            let no_redir: u32 = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+            WinHttpSetOption(
+                Some(h_request.0),
+                WINHTTP_OPTION_REDIRECT_POLICY,
+                Some(&no_redir.to_ne_bytes()),
             )
-            .map_err(|e| format!("WinHttpReadData error: {e}"))?;
-            if read == 0 {
-                break;
-            }
-            body.extend_from_slice(&chunk[..read as usize]);
-        }
+            .map_err(|e| format!("Failed to disable automatic HTTP redirects: {e}"))?;
 
-        Ok((status_code, body))
+            let headers_utf16: Vec<u16> =
+                "Accept: application/vnd.github+json, application/octet-stream, text/plain, */*\r\n"
+                    .encode_utf16()
+                    .collect();
+            WinHttpSendRequest(h_request.0, Some(&headers_utf16), None, 0, 0, 0)
+                .map_err(|e| format!("Network request failed: {e}"))?;
+
+            WinHttpReceiveResponse(h_request.0, std::ptr::null_mut())
+                .map_err(|e| format!("Failed receiving HTTP response: {e}"))?;
+
+            let mut status_code: u32 = 0;
+            let mut status_len = std::mem::size_of::<u32>() as u32;
+            let mut header_idx: u32 = 0;
+            WinHttpQueryHeaders(
+                h_request.0,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some(&mut status_code as *mut _ as *mut c_void),
+                &mut status_len,
+                &mut header_idx,
+            )
+            .map_err(|e| format!("Failed reading HTTP status: {e}"))?;
+
+            if matches!(status_code, 301 | 302 | 303 | 307 | 308) {
+                let Some(loc) = query_winhttp_location_header(h_request.0) else {
+                    return Err(format!("Redirect HTTP {status_code} missing Location header."));
+                };
+                let next = parsed
+                    .join(&loc)
+                    .map_err(|e| format!("Invalid redirect URL: {e}"))?;
+                current_url = next.into();
+                continue;
+            }
+
+            let mut body: Vec<u8> = Vec::new();
+            loop {
+                let mut avail: u32 = 0;
+                WinHttpQueryDataAvailable(h_request.0, &mut avail)
+                    .map_err(|e| format!("WinHttpQueryDataAvailable error: {e}"))?;
+                if avail == 0 {
+                    break;
+                }
+                if body.len() + (avail as usize) > max_bytes {
+                    return Err("Response exceeded safety size limit".to_string());
+                }
+                let chunk_len = avail.min(65_536);
+                let mut chunk = vec![0u8; chunk_len as usize];
+                let mut read: u32 = 0;
+                WinHttpReadData(
+                    h_request.0,
+                    chunk.as_mut_ptr() as *mut c_void,
+                    chunk_len,
+                    &mut read,
+                )
+                .map_err(|e| format!("WinHttpReadData error: {e}"))?;
+                if read == 0 {
+                    break;
+                }
+                body.extend_from_slice(&chunk[..read as usize]);
+            }
+
+            return Ok((status_code, body));
+        }
     }
+    Err("Too many HTTPS redirects.".to_string())
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn http_get_bytes(raw_url: &str, max_bytes: usize) -> Result<(u32, Vec<u8>), String> {
-    if !is_trusted_update_url(raw_url) {
-        return Err("Blocked untrusted or non-HTTPS update URL.".to_string());
-    }
+pub fn http_get_bytes_with_allowlist(
+    raw_url: &str,
+    allowed_hosts: &[&str],
+    max_bytes: usize,
+) -> Result<(u32, Vec<u8>), String> {
     let ua = format!("Shawn/{CURRENT_VERSION} (Windows x64; Rust)");
     let max_str = max_bytes.to_string();
-    let output = Command::new("/usr/bin/curl")
-        .args([
-            "-sSL",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--max-time",
-            "60",
-            "--max-filesize",
-            &max_str,
-            "-A",
-            &ua,
-            "-H",
-            "Accept: application/vnd.github+json, application/octet-stream, */*",
-            "-w",
-            "\n__BAB_STATUS:%{http_code}",
-            "--",
-            raw_url,
-        ])
-        .output()
-        .map_err(|e| format!("Failed invoking curl: {e}"))?;
+    let mut current_url = raw_url.trim().to_string();
 
-    if !output.status.success() {
-        return Err("HTTPS update fetch failed".to_string());
-    }
-    let raw = output.stdout;
-    let marker = b"\n__BAB_STATUS:";
-    if let Some(pos) = raw.windows(marker.len()).rposition(|w| w == marker) {
-        let code_str = String::from_utf8_lossy(&raw[pos + marker.len()..]);
-        let status_code = code_str.trim().parse::<u32>().unwrap_or(0);
+    for _hop in 0..=MAX_HTTPS_REDIRECTS {
+        if !is_https_url_in_hosts(&current_url, allowed_hosts) {
+            return Err("Blocked untrusted or non-HTTPS URL.".to_string());
+        }
+        // Do NOT pass `-L`: validate every redirect hop explicitly against `allowed_hosts`.
+        let output = Command::new("/usr/bin/curl")
+            .args([
+                "-sS",
+                "--proto",
+                "=https",
+                "--max-time",
+                "60",
+                "--max-filesize",
+                &max_str,
+                "-A",
+                &ua,
+                "-H",
+                "Accept: application/vnd.github+json, application/octet-stream, text/plain, */*",
+                "-w",
+                "\n__BAB_STATUS:%{http_code}\n__BAB_REDIR:%{redirect_url}",
+                "--",
+                &current_url,
+            ])
+            .output()
+            .map_err(|e| format!("Failed invoking curl: {e}"))?;
+
+        if !output.status.success() {
+            return Err("HTTPS fetch failed".to_string());
+        }
+        let raw = output.stdout;
+        let status_marker = b"\n__BAB_STATUS:";
+        let redir_marker = b"\n__BAB_REDIR:";
+        let Some(pos) = raw
+            .windows(status_marker.len())
+            .rposition(|w| w == status_marker)
+        else {
+            return Err("Malformed HTTPS response status".to_string());
+        };
+        let tail = &raw[pos + status_marker.len()..];
+        let (code_bytes, redir_bytes) = if let Some(rpos) = tail
+            .windows(redir_marker.len())
+            .position(|w| w == redir_marker)
+        {
+            (&tail[..rpos], &tail[rpos + redir_marker.len()..])
+        } else {
+            (tail, &[][..])
+        };
+        let status_code = String::from_utf8_lossy(code_bytes)
+            .trim()
+            .parse::<u32>()
+            .unwrap_or(0);
+
+        if matches!(status_code, 301 | 302 | 303 | 307 | 308) {
+            let redir_url = String::from_utf8_lossy(redir_bytes).trim().to_string();
+            if redir_url.is_empty() {
+                return Err(format!("Redirect HTTP {status_code} missing Location target."));
+            }
+            let base = url::Url::parse(&current_url).map_err(|e| e.to_string())?;
+            let next = base
+                .join(&redir_url)
+                .map_err(|e| format!("Invalid redirect URL: {e}"))?;
+            current_url = next.into();
+            continue;
+        }
+
         let body = raw[..pos].to_vec();
         if body.len() > max_bytes {
             return Err("Response exceeded safety size limit".to_string());
         }
         return Ok((status_code, body));
     }
-    Err("Malformed HTTPS response status".to_string())
+    Err("Too many HTTPS redirects.".to_string())
 }
 
 fn select_windows_ota_asset(assets: &[GitHubAsset]) -> Option<&GitHubAsset> {

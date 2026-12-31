@@ -1,45 +1,37 @@
-# Banana Browser — Privacy Policy
+# Shawn — Privacy Policy
 
-**Effective Date:** December 26, 2026  
-**Canonical Web URL:** [https://duongbirken.deta.vn/banana-browser/privacy](https://duongbirken.deta.vn/banana-browser/privacy)  
-**Publisher:** Duong Birken (Le Thai Binh Duong — StepWell Co., Ltd.)
+**Last Updated:** December 2026
 
----
+## 1. Zero Telemetry, Zero Accounts, Zero Tracking
 
-## 1. Zero Personal Data Collection & Zero Telemetry
+**Shawn** is an open-source, local-first desktop web browser written in Rust for Windows 10/11. We do **not** operate any telemetry, analytics, crash-reporting, or user-tracking servers:
 
-**Banana Browser** is an open-source, local-first desktop web browser written in Rust. We do **not** operate any telemetry, analytics, crash-reporting, or user-tracking servers:
+- **Zero Account Requirement:** Shawn requires no sign-up, login, or cloud account.
+- **Zero Analytics or Telemetry:** Shawn does not collect browsing history, URLs, search queries, IP addresses, hardware identifiers, or usage metrics.
+- **Zero Third-Party Favicon Leaks:** Shawn never queries external favicon proxy services; tab icons are fetched solely inside each tab's own isolated/proxied/incognito context without cookies.
 
-- **Zero Account Requirement:** Banana Browser requires no sign-up, login, or cloud account.
-- **Zero Browsing History Collection:** We never collect, transmit, store, sell, or share your browsing history, visited URLs, search queries, cookies, passwords, IP addresses, hardware identifiers, or downloaded files.
+## 2. Local On-Device Storage Only (`%LOCALAPPDATA%\Shawn\`)
 
-## 2. Local On-Device Storage Only (`%LOCALAPPDATA%\BananaBrowser\`)
+All browser settings, bookmarks, history, speed dial shortcuts, custom adblock filters, and profile containers are stored strictly on your local device inside `%LOCALAPPDATA%\Shawn\`:
 
-All user configuration and multi-account profile data remain strictly on your local Windows 10/11 device:
+- **Profile Isolation:** Each Multi-Account Profile uses its own isolated WebView2 data folder under `%LOCALAPPDATA%\Shawn\containers\<profile_id>\`.
+- **Encrypted Proxy Credentials:** Per-profile proxy credentials are encrypted at rest with **Windows DPAPI (`CryptProtectData`, current-user scope)** in fail-closed mode and are never exposed to webpage DOMs or Shell UI memory.
+- **Private / Incognito Mode:** Private tabs use ephemeral incognito contexts and never write visits to `history.json` or `pinned_tabs.json`.
+- **Full-Profile Panic Wipe:** Triggering Panic Wipe clears cookies, cache, storage across all non-incognito profiles, browsing history, download history, shield logs, and active sessions immediately.
 
-1. **Preferences (`settings.json`):** Stores your chosen interface language (`EN` / `VI`), optional Memory Saver RAM cap, and default profile selection.
-2. **Isolated Multi-Account Profiles (`profiles.json` & `containers/<profile_id>/`):** Stores custom profile names, avatar ring colors, and strictly separated website cookies, `localStorage`, and `IndexedDB` partitions. Private (Incognito) sessions run purely in ephemeral RAM and are wiped upon exit.
-3. **Offline Network Shield (`custom_filters.txt`):** Ad blocking (`adblock-rust`) and anti-phishing heuristics run 100% locally in memory without sending visited URLs to external cloud lookup APIs.
+## 3. Web Rendering Runtime (Microsoft Edge WebView2)
 
-## 3. Microsoft Edge WebView2 Runtime Disclosure
+Shawn renders web pages using the operating system's evergreen **Microsoft Edge WebView2 Runtime** on Windows 10 and Windows 11, configured with `StrictOriginIsolation`, Private Network Access protection, native Tracking Prevention, and W3C Global Privacy Control (`navigator.globalPrivacyControl = true`). The OS WebView2 runtime component is governed by the [Microsoft Privacy Statement](https://privacy.microsoft.com/privacystatement).
 
-Banana Browser renders web content using the operating system's evergreen **Microsoft Edge WebView2 Runtime** provided by Microsoft Corporation on Windows 10 and Windows 11, initialized with background sync and telemetry flags disabled. The Windows WebView2 runtime component is governed by the [Microsoft Privacy Statement](https://privacy.microsoft.com/privacystatement).
+## 4. Optional Network Features (User-Initiated or Configurable)
 
-## 4. User-Initiated External Network Connections
+Shawn only initiates non-webpage network connections for explicit browser features, each restricted by strict HTTPS host allowlists:
 
-External network requests occur only when initiated or configured by the user:
+- **Encrypted DNS (DoH):** Connects directly to literal-IP resolvers (`1.1.1.1`, `94.140.14.14`, `8.8.8.8`) over HTTPS when enabled.
+- **Live Anti-Phishing Feed:** Periodically refreshes community scam domain blocklists over TLS 1.3 (`raw.githubusercontent.com`, `urlhaus.abuse.ch`).
+- **Inline Translation (`EN ↔ VI`):** Sends selected text or visible paragraphs over HTTPS only when you trigger translation (routed through the active profile's proxy if configured).
+- **Software Updates:** Queries GitHub Releases over HTTPS (`api.github.com` / `github.com`) with mandatory `SHA-256` and Windows Authenticode anti-downgrade verification (can be disabled via *About & Update → Auto-Check: OFF*).
 
-- **Visited Websites & Search Engines:** Direct connections to websites you navigate to or search queries submitted to DuckDuckGo (default search bar provider).
-- **Optional Inline Bilingual Translation (`Alt + A`):** Only when explicitly triggered by the user, visible paragraph text on the active tab is sent over HTTPS to Google Translate's public endpoint to display inline translations.
-- **Software Updates:** Microsoft Store installations receive updates exclusively through the Microsoft Store client. Standalone GitHub installations query `api.github.com/repos/duongbirken2510/Banana-Browser/releases/latest` over Windows TLS 1.3 (toggleable anytime via *About & Update → Auto-Check: OFF*).
+## 5. Complete Uninstallation
 
-## 5. Local Data Deletion Controls
-
-- **Per-Profile Wipe:** Open *Profiles & Containers* (top-right Profile Ring) and click **Clear Session (`↺`)** to erase all cookies/logins for a profile, or **Delete (`🗑️`)** to permanently remove a custom profile and its local folder.
-- **Complete Uninstallation:** Uninstall Banana Browser via *Windows Settings → Apps → Installed Apps* and remove `%LOCALAPPDATA%\BananaBrowser` to erase all local files.
-
-## 6. Contact
-
-- **Email:** [duongbirken@gmail.com](mailto:duongbirken@gmail.com)
-- **Support Page:** [https://duongbirken.deta.vn/banana-browser/support](https://duongbirken.deta.vn/banana-browser/support)
-- **Open-Source Repository:** [https://github.com/duongbirken2510/Banana-Browser](https://github.com/duongbirken2510/Banana-Browser)
+Uninstall Shawn via *Windows Settings → Apps → Installed Apps* and delete `%LOCALAPPDATA%\Shawn` to permanently remove all local data.

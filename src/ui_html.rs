@@ -7,7 +7,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src https: http: data:; font-src 'self' data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src 'self' data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none';">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Shawn</title>
 <style>
@@ -28,13 +28,13 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     --text-muted: #A6A9AE;
     --text-dim: #767A80;
     --icon-fg: #C4C7C5;
-    --banana: #38BDF8;
-    --banana-hover: #7DD3FC;
-    --banana-soft: rgba(56, 189, 248, 0.16);
+    --banana: #39FF14;
+    --banana-hover: #70FF57;
+    --banana-soft: rgba(57, 255, 20, 0.16);
     --emerald: #34D399;
     --emerald-soft: rgba(52, 211, 153, 0.14);
-    --blue-focus: #60A5FA;
-    --blue-soft: rgba(59, 130, 246, 0.16);
+    --blue-focus: #4ADE80;
+    --blue-soft: rgba(57, 255, 20, 0.16);
     --crimson: #E81123;
     --mono: 'Cascadia Mono', 'JetBrains Mono', Consolas, monospace;
     --sans: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
@@ -87,13 +87,13 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     --text-muted: #5F6368;
     --text-dim: #80868B;
     --icon-fg: #444746;
-    --banana: #2563EB;
-    --banana-hover: #1D4ED8;
-    --banana-soft: rgba(37, 99, 235, 0.13);
+    --banana: #16A34A;
+    --banana-hover: #15803D;
+    --banana-soft: rgba(22, 163, 74, 0.14);
     --emerald: #059669;
     --emerald-soft: rgba(5, 150, 105, 0.13);
-    --blue-focus: #1A73E8;
-    --blue-soft: rgba(26, 115, 232, 0.12);
+    --blue-focus: #16A34A;
+    --blue-soft: rgba(22, 163, 74, 0.13);
     background: #F1F3F4;
   }
   body.theme-light * {
@@ -3185,18 +3185,21 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
           <svg id="shawn-logo-svg" width="32" height="32" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
             <defs>
               <linearGradient id="shawnBgGrad" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stop-color="#1E3A8A"/>
-                <stop offset="55%" stop-color="#0F172A"/>
-                <stop offset="100%" stop-color="#0B1224"/>
+                <stop offset="0%" stop-color="#112617"/>
+                <stop offset="55%" stop-color="#0A130D"/>
+                <stop offset="100%" stop-color="#060B08"/>
               </linearGradient>
               <linearGradient id="shawnSGrad" x1="16" y1="10" x2="48" y2="54" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stop-color="#38BDF8"/>
-                <stop offset="50%" stop-color="#3B82F6"/>
-                <stop offset="100%" stop-color="#1D4ED8"/>
+                <stop offset="0%" stop-color="#A3FF33"/>
+                <stop offset="45%" stop-color="#39FF14"/>
+                <stop offset="100%" stop-color="#10B981"/>
               </linearGradient>
             </defs>
-            <rect x="3" y="3" width="58" height="58" rx="16" fill="url(#shawnBgGrad)" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="2"/>
-            <path d="M44.5 21.5C44.5 16.2 39.2 13 32 13C24.5 13 19.5 16.8 19.5 22.3C19.5 27.9 24.4 30.3 32.8 32.2C40.1 33.9 45.5 36.2 45.5 42.4C45.5 48.6 39.9 52.5 31.8 52.5C24.1 52.5 18.8 49 18.5 43.2" stroke="url(#shawnSGrad)" stroke-width="7.2" stroke-linecap="round" stroke-linejoin="round"/>
+            <rect x="3" y="3" width="58" height="58" rx="16" fill="url(#shawnBgGrad)" stroke="#39FF14" stroke-opacity="0.5" stroke-width="2"/>
+            <path d="M40.5 17.5C37 14 31 13.5 25.5 15.8C20.2 18 18.5 22.8 20.5 27C22.4 31 27.6 32.3 33.8 34C40.4 35.8 45.2 38.2 44.8 43.6C44.4 49 38.5 52 31.2 51.6C25.8 51.3 22 49.2 19.2 46.8" stroke="url(#shawnSGrad)" stroke-width="6.8" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M37.5 14.5L47.8 18.2L44.2 24.4L36.5 20.8Z" fill="url(#shawnSGrad)"/>
+            <circle cx="42.4" cy="19.1" r="1.45" fill="#061209"/>
+            <path d="M19.8 46.6L13.5 49.8L18.2 42.4Z" fill="#39FF14"/>
           </svg>
         </div>
         <span class="nt-brand-title">Shawn</span>
@@ -3670,20 +3673,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       const iconWrap = document.createElement('span');
       iconWrap.className = 'speed-icon';
       const fbSvg = SVG_ICONS[item.svg] || fallbackSvgForUrl(item.url, activeBmCid);
-      let attachedFav = false;
-      try {
-        const u = new URL(item.url);
-        if ((u.protocol === 'http:' || u.protocol === 'https:') && u.hostname && u.hostname.includes('.') && !u.hostname.includes('vietcombank-verify')) {
-          const img = document.createElement('img');
-          img.src = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(u.hostname)}&sz=64`;
-          img.alt = '';
-          img.decoding = 'async';
-          img.onerror = () => { iconWrap.innerHTML = fbSvg; };
-          iconWrap.appendChild(img);
-          attachedFav = true;
-        }
-      } catch (_) {}
-      if (!attachedFav) iconWrap.innerHTML = fbSvg;
+      iconWrap.innerHTML = fbSvg;
       top.appendChild(iconWrap);
 
       if (item.tag) {
@@ -4270,15 +4260,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       left.className = 'omni-sug-left';
       const ic = document.createElement('span');
       ic.className = 'omni-sug-ic';
-      if (it.favicon_host) {
-        const img = document.createElement('img');
-        img.src = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(it.favicon_host)}&sz=32`;
-        img.alt = '';
-        img.onerror = () => { ic.textContent = it.icon_txt || '🌐'; };
-        ic.appendChild(img);
-      } else {
-        ic.textContent = it.icon_txt || '🔍';
-      }
+      ic.textContent = it.icon_txt || (it.favicon_host ? '🌐' : '🔍');
       left.appendChild(ic);
 
       const txt = document.createElement('div');
@@ -4758,7 +4740,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       const favBox = document.createElement('div');
       favBox.className = 'tab-fav-wrap';
       const fbSvg = fallbackSvgForUrl(t.url, t.container_id);
-      if (t.favicon_url && (t.favicon_url.startsWith('http://') || t.favicon_url.startsWith('https://') || t.favicon_url.startsWith('data:image/'))) {
+      if (t.favicon_url && t.favicon_url.startsWith('data:image/')) {
         const img = document.createElement('img');
         img.className = 'tab-fav-img';
         img.src = t.favicon_url;
@@ -5532,20 +5514,6 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     wrap.style.width = '14px';
     wrap.style.height = '14px';
     wrap.style.flexShrink = '0';
-    try {
-      const host = new URL(url).hostname;
-      if (host && host.includes('.')) {
-        const img = document.createElement('img');
-        img.src = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=32`;
-        img.alt = '';
-        img.decoding = 'async';
-        img.onerror = () => {
-          wrap.innerHTML = fallbackSvgForUrl(url, '');
-        };
-        wrap.appendChild(img);
-        return wrap;
-      }
-    } catch (_) {}
     wrap.innerHTML = fallbackSvgForUrl(url, '');
     return wrap;
   }
@@ -6393,7 +6361,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       const favWrap = document.createElement('div');
       favWrap.className = 'tab-fav-wrap';
       const fallbackSvg = fallbackSvgForUrl(t.url, t.container_id);
-      if (t.favicon_url && (t.favicon_url.startsWith('http://') || t.favicon_url.startsWith('https://') || t.favicon_url.startsWith('data:image/'))) {
+      if (t.favicon_url && t.favicon_url.startsWith('data:image/')) {
         const img = document.createElement('img');
         img.className = 'tab-fav-img';
         img.src = t.favicon_url;

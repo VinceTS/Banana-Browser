@@ -27,7 +27,11 @@ use windows::Win32::Foundation::BOOL;
 
 const PHISHING_FEED_FILE: &str = "phishing_feed.txt";
 const MAX_LIVE_PHISHING_DOMAINS: usize = 50_000;
-const PHISHING_FEED_SOURCES: &[&str] = &[
+pub const ALLOWED_THREAT_FEED_HOSTS: &[&str] = &[
+    "raw.githubusercontent.com",
+    "urlhaus.abuse.ch",
+];
+pub const PHISHING_FEED_SOURCES: &[&str] = &[
     "https://raw.githubusercontent.com/Phishing-Database/Phishing.Database/master/phishing-domains-ACTIVE.txt",
     "https://urlhaus.abuse.ch/downloads/hostfile/",
 ];
@@ -248,10 +252,10 @@ impl ShieldEngine {
             .map(|s| (*s).to_string())
             .collect();
 
-        // Load user custom filter list if present (%LOCALAPPDATA%\BananaBrowser\custom_filters.txt)
+        // Load user custom filter list if present (%LOCALAPPDATA%\Shawn\custom_filters.txt)
         let custom_path = data_dir.join("custom_filters.txt");
         if !custom_path.exists() {
-            let starter = "# Banana Browser Custom Adblock & ABPVN Rules\n# Thêm luật chặn quảng cáo chuẩn EasyList/uBlock tại đây (mỗi dòng 1 luật)\n||example-ads-tracker.com^\n";
+            let starter = "# Shawn Custom Adblock & ABPVN Rules\n# Thêm luật chặn quảng cáo chuẩn EasyList/uBlock tại đây (mỗi dòng 1 luật)\n||example-ads-tracker.com^\n";
             let _ = fs::create_dir_all(data_dir);
             let _ = fs::write(&custom_path, starter);
         }
@@ -380,7 +384,11 @@ impl ShieldEngine {
 
         let mut last_err = "Unable to reach phishing threat feed".to_string();
         for src_url in PHISHING_FEED_SOURCES {
-            match crate::updater::http_get_bytes(src_url, 2 * 1024 * 1024) {
+            match crate::updater::http_get_bytes_with_allowlist(
+                src_url,
+                ALLOWED_THREAT_FEED_HOSTS,
+                2 * 1024 * 1024,
+            ) {
                 Ok((200, bytes)) => {
                     let raw = String::from_utf8_lossy(&bytes);
                     let parsed = Self::parse_phishing_feed_domains(&raw);
@@ -950,7 +958,7 @@ pub fn attach_webview2_network_shield<F>(
                     if let Ok(resp) = env.CreateWebResourceResponse(
                         None,
                         204,
-                        &HSTRING::from("Blocked by Banana Shield"),
+                        &HSTRING::from("Blocked by Shawn Shield"),
                         &headers,
                     ) {
                         let _ = args.SetResponse(&resp);
@@ -1187,6 +1195,7 @@ pub fn attach_webview2_security_and_permissions<F>(
         if let Ok(settings) = webview.Settings() {
             let _ = settings.SetAreHostObjectsAllowed(BOOL::from(false));
             let _ = settings.SetIsBuiltInErrorPageEnabled(BOOL::from(true));
+            let _ = settings.SetAreDevToolsEnabled(BOOL::from(cfg!(debug_assertions)));
         }
 
         // 2. Per-Site Permission Firewall (`ICoreWebView2::add_PermissionRequested`)
@@ -1198,15 +1207,6 @@ pub fn attach_webview2_security_and_permissions<F>(
                 };
                 let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
                 let _ = args.PermissionKind(&mut kind);
-                let perm_name = match kind {
-                    COREWEBVIEW2_PERMISSION_KIND_CAMERA => "camera",
-                    COREWEBVIEW2_PERMISSION_KIND_MICROPHONE => "microphone",
-                    COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION => "geolocation",
-                    COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS => "notifications",
-                    COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ => "clipboard",
-                    _ => return Ok(()),
-                };
-
                 let uri = {
                     let mut pw = PWSTR::null();
                     if args.Uri(&mut pw).is_ok() {
@@ -1216,6 +1216,36 @@ pub fn attach_webview2_security_and_permissions<F>(
                     }
                 };
                 let host = normalize_host_key(&uri);
+
+                // P1 Security: Explicitly deny high-risk / drive-by / fingerprinting permissions by default
+                let hard_denied_name = match kind {
+                    COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE => Some("file_read_write"),
+                    COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS => Some("local_fonts"),
+                    COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES => Some("midi_sysex"),
+                    COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS => {
+                        Some("multiple_downloads")
+                    }
+                    COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS => Some("sensors"),
+                    COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT => Some("window_management"),
+                    _ => None,
+                };
+                if let Some(denied_perm) = hard_denied_name {
+                    let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                    if !host.is_empty() {
+                        on_permission_event(host, denied_perm.to_string(), "deny".to_string());
+                    }
+                    return Ok(());
+                }
+
+                let perm_name = match kind {
+                    COREWEBVIEW2_PERMISSION_KIND_CAMERA => "camera",
+                    COREWEBVIEW2_PERMISSION_KIND_MICROPHONE => "microphone",
+                    COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION => "geolocation",
+                    COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS => "notifications",
+                    COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ => "clipboard",
+                    _ => return Ok(()),
+                };
+
                 let policy = permissions_store
                     .read()
                     .ok()
@@ -1362,13 +1392,28 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
   }
   const __bananaTabNonce = typeof window.__bananaTabIpcNonce === 'string' ? window.__bananaTabIpcNonce : '';
   try { delete window.__bananaTabIpcNonce; } catch (_) {}
+  const __bananaJsonStringify = JSON.stringify;
+  const __bananaObjAssign = Object.assign;
+  const __bananaDefineProp = Object.defineProperty;
+  const __bananaFreezeGlobal = (propName, value) => {
+    try {
+      __bananaDefineProp(window, propName, {
+        value,
+        writable: false,
+        configurable: false,
+        enumerable: false
+      });
+    } catch (_) {
+      try { window[propName] = value; } catch (_) {}
+    }
+  };
   const __bananaPostNativeIpc = (window.ipc && typeof window.ipc.postMessage === 'function')
     ? window.ipc.postMessage.bind(window.ipc)
     : null;
   const __bananaSendPrivilegedIpc = (obj) => {
     if (!__bananaPostNativeIpc) return;
     try {
-      __bananaPostNativeIpc(JSON.stringify(Object.assign({}, obj, { nonce: __bananaTabNonce })));
+      __bananaPostNativeIpc(__bananaJsonStringify(__bananaObjAssign({}, obj, { nonce: __bananaTabNonce })));
     } catch (_) {}
   };
 
@@ -1710,13 +1755,13 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
     notifyTranslateState(false, '');
   };
 
-  window.__bananaToggleTranslate = function(explicitLang) {
+  __bananaFreezeGlobal('__bananaToggleTranslate', function(explicitLang) {
     const isEn = (window.__bananaLang || 'en') !== 'vi';
     const req = explicitLang ? String(explicitLang).toLowerCase() : 'toggle';
 
     if (req === 'off' || (req === 'toggle' && bilingualEnabled)) {
       clearInlinePageTranslations();
-      if (window.ipc) window.ipc.postMessage(JSON.stringify({
+      if (__bananaPostNativeIpc) __bananaPostNativeIpc(__bananaJsonStringify({
         type: 'toast',
         message: isEn ? 'Inline translation hidden.' : 'Đã ẩn bản dịch trên trang.'
       }));
@@ -1737,7 +1782,7 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
       .slice(0, 22);
 
     if (candidates.length === 0) {
-      if (window.ipc) window.ipc.postMessage(JSON.stringify({
+      if (__bananaPostNativeIpc) __bananaPostNativeIpc(__bananaJsonStringify({
         type: 'toast',
         message: isEn ? 'No readable paragraphs found on this page to translate.' : 'Không tìm thấy đoạn văn bản để dịch.'
       }));
@@ -1758,14 +1803,14 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
     pendingPageTrans = { reqId, runId: myRun, lang, elements: candidates, origTexts: texts };
     notifyTranslateState(true, lang);
 
-    if (window.ipc) {
-      window.ipc.postMessage(JSON.stringify({
+    if (__bananaPostNativeIpc) {
+      __bananaPostNativeIpc(__bananaJsonStringify({
         type: 'toast',
         message: isEn
           ? ('🌐 Translating ' + candidates.length + ' paragraphs → ' + targetLabel + '...')
           : ('🌐 Đang dịch ' + candidates.length + ' đoạn trên trang → ' + targetLabel + '...')
       }));
-      window.ipc.postMessage(JSON.stringify({
+      __bananaPostNativeIpc(__bananaJsonStringify({
         type: 'translate_request',
         req_id: reqId,
         kind: 'page',
@@ -1773,7 +1818,7 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
         texts
       }));
     }
-  };
+  });
 
   // 4A-2. Floating Selection Translator Card & Quick Selection Pill (CSP-Immune Native Rust Bridge)
   if (window === window.top) {
@@ -1870,7 +1915,7 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
       return { pill, card };
     };
 
-    window.__bananaTranslateSelection = function(targetLang, explicitText) {
+    __bananaFreezeGlobal('__bananaTranslateSelection', function(targetLang, explicitText) {
       const isEn = (window.__bananaLang || 'en') !== 'vi';
       const rawText = (explicitText || (window.getSelection && window.getSelection().toString()) || activeSelSourceText || '').trim();
       if (!rawText) {
@@ -1902,8 +1947,8 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
 
       const reqId = nextTransReqId++;
       pendingSelReqId = reqId;
-      if (window.ipc) {
-        window.ipc.postMessage(JSON.stringify({
+      if (__bananaPostNativeIpc) {
+        __bananaPostNativeIpc(__bananaJsonStringify({
           type: 'translate_request',
           req_id: reqId,
           kind: 'selection',
@@ -1911,9 +1956,9 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
           texts: [activeSelSourceText]
         }));
       }
-    };
+    });
 
-    window.__bananaOnTranslateResponse = function(resp) {
+    __bananaFreezeGlobal('__bananaOnTranslateResponse', function(resp) {
       if (!resp) return;
       const isEn = (window.__bananaLang || 'en') !== 'vi';
       if (resp.kind === 'selection') {
@@ -1945,15 +1990,15 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
           });
         } else {
           clearInlinePageTranslations();
-          if (window.ipc) {
-            window.ipc.postMessage(JSON.stringify({
+          if (__bananaPostNativeIpc) {
+            __bananaPostNativeIpc(__bananaJsonStringify({
               type: 'toast',
               message: isEn ? 'Unable to reach translation server.' : 'Không thể kết nối máy chủ dịch.'
             }));
           }
         }
       }
-    };
+    });
 
     document.addEventListener('mouseup', (e) => {
       if (e.button !== 0) return;
@@ -2026,12 +2071,12 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
   let bananaPopupMode = window.__bananaPopupMode || 'smart';
   let bananaPopupAllow = new Set((window.__bananaPopupAllowHosts || []).map(h => String(h).toLowerCase()));
 
-  window.__bananaSyncPopupConfig = function(mode, allowList) {
+  __bananaFreezeGlobal('__bananaSyncPopupConfig', function(mode, allowList) {
     if (mode) bananaPopupMode = String(mode).toLowerCase();
     if (Array.isArray(allowList)) {
       bananaPopupAllow = new Set(allowList.map(h => String(h).toLowerCase()));
     }
-  };
+  });
 
   if (window === window.top) {
     const cleanHost = (h) => String(h || '').toLowerCase().replace(/^www\./, '');
@@ -2383,7 +2428,7 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
   };
 
   // In-browser authenticated fetch downloader for cookie-bound CDN streams (e.g. TikTok v16-webapp-prime CDN!)
-  window.__bananaFetchDownload = async function(cdnUrl, suggestedFilename, fallbackNonce) {
+  __bananaFreezeGlobal('__bananaFetchDownload', async function(cdnUrl, suggestedFilename, fallbackNonce) {
     try {
       const resp = await fetch(cdnUrl, { credentials: 'include' });
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
@@ -2401,14 +2446,14 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
       }, 6000);
     } catch (err) {
       // Fallback to yt-dlp extraction using Rust-held URL authorized by one-time nonce
-      if (window.ipc && fallbackNonce) {
-        window.ipc.postMessage(JSON.stringify({
+      if (__bananaPostNativeIpc && fallbackNonce) {
+        __bananaPostNativeIpc(__bananaJsonStringify({
           type: 'fallback_ytdlp',
           nonce: String(fallbackNonce)
         }));
       }
     }
-  };
+  });
 
   const scanHtml5MediaElements = () => {
     if (!window.ipc) return;
@@ -2536,16 +2581,53 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
 
   // Hook SPA history.pushState / replaceState / popstate so YouTube & TikTok URLs ALWAYS stay in sync!
   let lastReportedFavicon = '';
+  let lastAttemptedFavSrc = '';
+  const ALLOWED_RASTER_DATA_RE = /^data:image\/(png|x-icon|vnd\.microsoft\.icon|webp|jpeg|gif);base64,[A-Za-z0-9+/=]+$/i;
   const detectAndReportFavicon = () => {
-    if (!window.ipc || !location.href.startsWith('http')) return;
+    if (!window.ipc || window !== window.top || !location.href.startsWith('http')) return;
     const iconEl = document.querySelector(
       'link[rel="icon"], link[rel="shortcut icon"], link[rel*="icon"]'
     );
-    const fav = (iconEl && iconEl.href) ? iconEl.href : (location.origin + '/favicon.ico');
-    if (fav && fav !== lastReportedFavicon) {
-      lastReportedFavicon = fav;
-      window.ipc.postMessage(JSON.stringify({ type: 'favicon_detected', favicon_url: fav }));
+    const rawFav = (iconEl && iconEl.href) ? String(iconEl.href) : (location.origin + '/favicon.ico');
+    if (!rawFav || rawFav === lastAttemptedFavSrc) return;
+    lastAttemptedFavSrc = rawFav;
+
+    // 1. Direct inline raster data:image URI (no network fetch needed)
+    if (rawFav.length <= 32768 && ALLOWED_RASTER_DATA_RE.test(rawFav)) {
+      if (rawFav !== lastReportedFavicon) {
+        lastReportedFavicon = rawFav;
+        window.ipc.postMessage(JSON.stringify({ type: 'favicon_detected', favicon_url: rawFav }));
+      }
+      return;
     }
+
+    // 2. Fetch strictly inside this tab's isolated/proxied/incognito network context (never via shell_webview!)
+    try {
+      const parsed = new URL(rawFav, location.href);
+      if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.origin !== location.origin) {
+        return;
+      }
+      fetch(parsed.href, { credentials: 'omit', cache: 'force-cache' })
+        .then(resp => {
+          if (!resp.ok) return null;
+          return resp.blob();
+        })
+        .then(blob => {
+          if (!blob || blob.size === 0 || blob.size > 24576) return;
+          const mime = (blob.type || '').toLowerCase();
+          if (!/^image\/(png|x-icon|vnd\.microsoft\.icon|webp|jpeg|gif)$/.test(mime)) return;
+          const reader = new FileReader();
+          reader.onloadend = () => {
+            const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+            if (dataUrl && dataUrl.length <= 32768 && ALLOWED_RASTER_DATA_RE.test(dataUrl) && dataUrl !== lastReportedFavicon) {
+              lastReportedFavicon = dataUrl;
+              window.ipc.postMessage(JSON.stringify({ type: 'favicon_detected', favicon_url: dataUrl }));
+            }
+          };
+          reader.readAsDataURL(blob);
+        })
+        .catch(() => {});
+    } catch (_) {}
   };
 
   const notifySpaUrlIfChanged = () => {
@@ -2588,10 +2670,10 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
   }, 1100);
 
   // 7. Bab AI MCP Token-Saving Clean Markdown + Interactive Ref Agent Bridge (`~85%` fewer tokens vs raw DOM!)
-  window.__bananaMcpExec = function(reqId, nonce, action, params) {
+  __bananaFreezeGlobal('__bananaMcpExec', function(reqId, nonce, action, params) {
     const sendMcpReply = (ok, data, error) => {
-      if (window.ipc) {
-        window.ipc.postMessage(JSON.stringify({
+      if (__bananaPostNativeIpc) {
+        __bananaPostNativeIpc(__bananaJsonStringify({
           type: 'mcp_dom_result',
           req_id: reqId,
           nonce: String(nonce || ''),
@@ -2791,7 +2873,7 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
     } catch (err) {
       sendMcpReply(false, null, String(err && err.message ? err.message : err));
     }
-  };
+  });
 
   document.addEventListener('loadedmetadata', scanHtml5MediaElements, true);
   document.addEventListener('play', scanHtml5MediaElements, true);
