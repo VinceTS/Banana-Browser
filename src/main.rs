@@ -51,8 +51,7 @@ use mcp::{
     McpLoopbackBridge, McpStatusSnapshot, McpToolDispatch,
 };
 use memory::{
-    init_browser_job_object, register_extra_tracked_pids, sample_memory_telemetry,
-    trim_all_browser_memory, MemoryTelemetry,
+    register_extra_tracked_pids, sample_memory_telemetry, trim_all_browser_memory, MemoryTelemetry,
 };
 use proxy::{
     run_proxy_engine_self_test, test_proxy_connectivity, ProxyRelayManager, ProxyTestOutcome,
@@ -523,6 +522,24 @@ enum ShellCommand {
     CancelDownload { id: u64 },
     #[serde(rename = "confirm_dangerous_download")]
     ConfirmDangerousDownload { allow: bool },
+    #[serde(rename = "smoke_test_ack")]
+    SmokeTestAck {
+        ok: bool,
+        #[serde(default)]
+        tabs_rendered: usize,
+        #[serde(default)]
+        nav_width: i32,
+        #[serde(default)]
+        nav_height: i32,
+        #[serde(default)]
+        hero_visible: bool,
+        #[serde(default)]
+        close_clickable: bool,
+        #[serde(default)]
+        body_bg: String,
+        #[serde(default)]
+        errors: Vec<String>,
+    },
 }
 
 fn default_import_profiles_true() -> bool {
@@ -694,6 +711,9 @@ struct BrowserApp {
         u64,
         std::sync::mpsc::SyncSender<Result<serde_json::Value, String>>,
     >,
+    smoke_test_mode: bool,
+    smoke_test_passed: bool,
+    smoke_test_last_json: Option<String>,
 }
 
 impl BrowserApp {
@@ -804,6 +824,9 @@ impl BrowserApp {
             next_mcp_req_id: 1,
             pending_mcp_dom: std::collections::HashMap::new(),
             pending_mcp_nav: std::collections::HashMap::new(),
+            smoke_test_mode: false,
+            smoke_test_passed: false,
+            smoke_test_last_json: None,
         };
 
         if app.settings.mcp_enabled {
@@ -4614,6 +4637,44 @@ impl BrowserApp {
                     }
                 }
             }
+            ShellCommand::SmokeTestAck {
+                ok,
+                tabs_rendered,
+                nav_width,
+                nav_height,
+                hero_visible,
+                close_clickable,
+                body_bg,
+                errors,
+            } => {
+                if !self.smoke_test_mode {
+                    return;
+                }
+                let verified_ok = ok
+                    && tabs_rendered >= 1
+                    && nav_width > 100
+                    && nav_height > 20
+                    && close_clickable
+                    && errors.is_empty();
+                let report = serde_json::json!({
+                    "ok": verified_ok,
+                    "tabs_rendered": tabs_rendered,
+                    "nav_width": nav_width,
+                    "nav_height": nav_height,
+                    "hero_visible": hero_visible,
+                    "close_clickable": close_clickable,
+                    "body_bg": body_bg,
+                    "errors": errors,
+                    "version": CURRENT_VERSION
+                });
+                let encoded = report.to_string();
+                self.smoke_test_last_json = Some(encoded.clone());
+                if verified_ok {
+                    let result_path = env::temp_dir().join("shawn_smoke_test_result.json");
+                    let _ = std::fs::write(&result_path, &encoded);
+                    self.smoke_test_passed = true;
+                }
+            }
         }
     }
 
@@ -7301,8 +7362,6 @@ fn main() {
             }
         }
     }
-    init_browser_job_object();
-
     let is_msix_store = detect_msix_store_environment(&cli.control_args);
     let silent_flag = cli.silent;
     let no_launch_flag = cli.no_launch;
@@ -7331,15 +7390,22 @@ fn main() {
         }
     }
 
-    let data_dir = resolve_app_data_dir();
+    let is_smoke_test = cli.smoke_test;
+    let smoke_cleanup_dir = is_smoke_test.then(|| {
+        let p = env::temp_dir().join(format!("shawn_smoke_profile_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&p);
+        p
+    });
+    let data_dir = smoke_cleanup_dir
+        .clone()
+        .unwrap_or_else(resolve_app_data_dir);
 
     // Boot-time Two-Phase Update Garbage Collection in background thread (standalone only)
-    if !is_msix_store {
+    if !is_msix_store && !is_smoke_test {
         let gc_data_dir = data_dir.clone();
         std::thread::spawn(move || cleanup_old_update_files(&gc_data_dir));
     }
 
-    let is_smoke_test = cli.smoke_test;
     let cli_startup_url = cli.startup_url.clone();
 
     // Single-Instance Default Browser Forwarding: if Banana Browser is already open and the user
@@ -7444,6 +7510,7 @@ fn main() {
         shield,
         is_msix_store,
     );
+    app.smoke_test_mode = is_smoke_test;
 
     // Optional startup URL or local `.html`/`.pdf` file passed via CLI (`shawn.exe https://...`)
     if let Some(ref first_url) = cli_startup_url {
@@ -7453,18 +7520,43 @@ fn main() {
     }
     let welcome_installed = cli.welcome_installed;
 
-    let smoke_exit_after = is_smoke_test.then(|| Instant::now() + Duration::from_secs(3));
+    let smoke_deadline = is_smoke_test.then(|| Instant::now() + Duration::from_secs(20));
 
-    let mut next_watchdog = Instant::now() + Duration::from_millis(1200);
+    let mut next_watchdog = Instant::now()
+        + if is_smoke_test {
+            Duration::from_millis(800)
+        } else {
+            Duration::from_millis(1200)
+        };
     let mut initial_synced = false;
 
     event_loop.run(move |event, _, control_flow| {
         let now = Instant::now();
-        if let Some(deadline) = smoke_exit_after {
+        if is_smoke_test && app.smoke_test_passed {
+            if let Some(ref dir) = smoke_cleanup_dir {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            println!("GUI_SMOKE_TEST_OK");
+            *control_flow = ControlFlow::Exit;
+            return;
+        }
+        if let Some(deadline) = smoke_deadline {
             if now >= deadline {
-                println!("GUI_SMOKE_TEST_OK");
-                *control_flow = ControlFlow::Exit;
-                return;
+                let fail_json = app.smoke_test_last_json.clone().unwrap_or_else(|| {
+                    serde_json::json!({
+                        "ok": false,
+                        "error": "timeout waiting for shell_webview render and IPC ack",
+                        "version": CURRENT_VERSION
+                    })
+                    .to_string()
+                });
+                let result_path = env::temp_dir().join("shawn_smoke_test_result.json");
+                let _ = std::fs::write(&result_path, &fail_json);
+                if let Some(ref dir) = smoke_cleanup_dir {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+                eprintln!("GUI_SMOKE_TEST_FAILED: {fail_json}");
+                std::process::exit(1);
             }
         }
 
@@ -7483,12 +7575,21 @@ fn main() {
                             "🛡️ Đã cài đặt Shawn! Đã tạo Icon ngoài màn hình Desktop & Start Menu."
                         });
                     }
+                } else if is_smoke_test {
+                    app.push_state_to_shell();
                 } else {
                     app.run_memory_watchdog();
                 }
+                if is_smoke_test && !app.smoke_test_passed {
+                    let _ = app.shell_webview.evaluate_script(
+                        "window.__bananaRunSmokeCheck && window.__bananaRunSmokeCheck();",
+                    );
+                }
                 let has_active_dl = app.downloader.snapshot(app.active_tab_id).active_downloads_count > 0;
                 next_watchdog = Instant::now()
-                    + if has_active_dl {
+                    + if is_smoke_test {
+                        Duration::from_millis(500)
+                    } else if has_active_dl {
                         Duration::from_millis(450)
                     } else {
                         Duration::from_secs(4)
@@ -7517,6 +7618,14 @@ fn main() {
             Event::UserEvent(app_ev) => match app_ev {
                 AppEvent::ShellIpc(raw) => {
                     app.handle_shell_command(&raw);
+                    if is_smoke_test && app.smoke_test_passed {
+                        if let Some(ref dir) = smoke_cleanup_dir {
+                            let _ = std::fs::remove_dir_all(dir);
+                        }
+                        println!("GUI_SMOKE_TEST_OK");
+                        *control_flow = ControlFlow::Exit;
+                        return;
+                    }
                 }
                 AppEvent::TabIpc { tab_id, payload } => {
                     app.handle_tab_ipc(tab_id, &payload);
@@ -8875,8 +8984,26 @@ mod security_and_e2e_tests {
         let snap = dm.snapshot(1);
         assert_eq!(snap.active_downloads_count, 0);
 
-        // 7. Job object initializer callable without panic
-        init_browser_job_object();
+        // 7. Regression guard: memory.rs must NOT assign Shawn.exe to a restrictive Windows Job Object
+        // (breaks WebView2/Chromium CREATE_BREAKAWAY_FROM_JOB sandbox child startup -> black window!)
+        let mem_src = include_str!("memory.rs");
+        assert!(
+            !mem_src.contains("AssignProcessToJobObject"),
+            "memory.rs must not call AssignProcessToJobObject on the host process"
+        );
+        assert!(
+            mem_src.contains("query_process_creation_time"),
+            "memory.rs must keep GetProcessTimes anti-PID-reuse guard"
+        );
+
+        // 8. Real GUI smoke test hook & IPC command contract
+        assert!(ui_html::SHELL_HTML.contains("__bananaRunSmokeCheck"));
+        assert!(ui_html::SHELL_HTML.contains("smoke_test_ack"));
+        let ack_cmd: ShellCommand = serde_json::from_str(
+            r#"{"type":"smoke_test_ack","ok":true,"tabs_rendered":1,"nav_width":1280,"nav_height":44,"hero_visible":true,"close_clickable":true,"body_bg":"rgb(27, 28, 32)","errors":[]}"#,
+        )
+        .expect("smoke_test_ack must deserialize");
+        assert!(matches!(ack_cmd, ShellCommand::SmokeTestAck { ok: true, tabs_rendered: 1, .. }));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -3440,6 +3440,66 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   <div class="toast-bar" id="toast-bar"></div>
 
 <script>
+  window.__shawnBootErrors = [];
+  window.addEventListener('error', (ev) => {
+    try {
+      const msg = (ev && (ev.message || (ev.error && ev.error.message))) || 'unknown script error';
+      window.__shawnBootErrors.push(String(msg));
+    } catch (_) {}
+  });
+  window.addEventListener('unhandledrejection', (ev) => {
+    try {
+      window.__shawnBootErrors.push(String((ev && ev.reason) || 'unhandled rejection'));
+    } catch (_) {}
+  });
+
+  window.__bananaRunSmokeCheck = function() {
+    try {
+      const tabs = document.querySelectorAll('.tab-item');
+      const navRow = document.querySelector('.nav-row');
+      const urlInp = document.getElementById('url-input');
+      const closeBtn = document.querySelector('.win-btn.win-close') || document.querySelector('[onclick*="window_close"]');
+      const heroEl = document.querySelector('.hero-search');
+      const navRect = navRow ? navRow.getBoundingClientRect() : null;
+      const urlRect = urlInp ? urlInp.getBoundingClientRect() : null;
+      const closeRect = closeBtn ? closeBtn.getBoundingClientRect() : null;
+      const heroRect = heroEl ? heroEl.getBoundingClientRect() : null;
+      const bodyBg = getComputedStyle(document.body).backgroundColor || '';
+      const errs = Array.isArray(window.__shawnBootErrors) ? window.__shawnBootErrors.slice(0, 8) : [];
+      const ok = (
+        errs.length === 0 &&
+        tabs.length >= 1 &&
+        !!navRect && navRect.width > 100 && navRect.height > 20 &&
+        !!urlRect && urlRect.width > 80 && urlRect.height > 15 &&
+        !!closeRect && closeRect.width > 10 && closeRect.height > 10 &&
+        !!heroRect && heroRect.width > 100 && heroRect.height > 20
+      );
+      sendCmd({
+        type: 'smoke_test_ack',
+        ok,
+        tabs_rendered: tabs.length,
+        nav_width: navRect ? Math.round(navRect.width) : 0,
+        nav_height: navRect ? Math.round(navRect.height) : 0,
+        hero_visible: !!(heroRect && heroRect.width > 100 && heroRect.height > 20),
+        close_clickable: !!(closeRect && closeRect.width > 10 && closeRect.height > 10),
+        body_bg: bodyBg,
+        errors: errs
+      });
+    } catch (e) {
+      sendCmd({
+        type: 'smoke_test_ack',
+        ok: false,
+        tabs_rendered: 0,
+        nav_width: 0,
+        nav_height: 0,
+        hero_visible: false,
+        close_clickable: false,
+        body_bg: '',
+        errors: [String(e)]
+      });
+    }
+  };
+
   let currentLang = 'en';
   let currentThemePref = 'dark';
   let currentDeckTab = 'menu';

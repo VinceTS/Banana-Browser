@@ -39,6 +39,32 @@ jobs:
           Copy-Item target/release/shawn.exe dist/windows/Shawn-Portable-x64.exe
           Copy-Item target/release/shawn.exe dist/windows/Shawn-Windows-x64.exe
 
+      - name: Run Real Windows WebView2 GUI & Shell Render Smoke Test
+        shell: pwsh
+        run: |
+          $resultFile = Join-Path $env:TEMP "shawn_smoke_test_result.json"
+          Remove-Item -Force -ErrorAction SilentlyContinue $resultFile
+          $proc = Start-Process -FilePath (Resolve-Path "dist/windows/Shawn-Portable-x64.exe").Path -ArgumentList "--smoke-test" -PassThru
+          $exited = $proc.WaitForExit(30000)
+          if (-not $exited) {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            throw "Shawn GUI smoke test timed out after 30s (possible black/frozen WebView2 window)"
+          }
+          if (Test-Path $resultFile) {
+            $raw = Get-Content -Raw $resultFile
+            Write-Host "Smoke Test Result JSON: $raw"
+            $parsed = $raw | ConvertFrom-Json
+            if (-not $parsed.ok) {
+              throw "Shawn GUI smoke test reported failure: $raw"
+            }
+          } else {
+            throw "Shawn GUI smoke test exited ($($proc.ExitCode)) without writing $resultFile"
+          }
+          if ($proc.ExitCode -ne 0) {
+            throw "Shawn GUI smoke test failed with exit code $($proc.ExitCode)"
+          }
+          Write-Host "Real Windows WebView2 GUI smoke test PASSED!"
+
       - name: Sign Windows Binaries with Authenticode (if certificate secrets configured)
         shell: pwsh
         env:
