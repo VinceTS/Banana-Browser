@@ -120,13 +120,25 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
+          UPLOAD_DIR="release-assets/Shawn-Windows-x64"
+          EXTRA_FLAGS=""
+          TITLE="Shawn ${TAG} — Windows x64 Release"
+          if [[ "${TAG}" == *"-portable"* ]]; then
+            UPLOAD_DIR="release-assets/portable-only"
+            mkdir -p "${UPLOAD_DIR}"
+            cp "release-assets/Shawn-Windows-x64/Shawn-Portable-x64.exe" "${UPLOAD_DIR}/Shawn-Portable-x64.exe"
+            (cd "${UPLOAD_DIR}" && sha256sum Shawn-Portable-x64.exe > SHA256SUMS.txt)
+            EXTRA_FLAGS="--prerelease"
+            TITLE="Shawn ${TAG} (Portable Test Build) — Windows x64"
+          fi
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" \
-              release-assets/Shawn-Windows-x64/* \
+              "${UPLOAD_DIR}"/* \
               --clobber
           else
             gh release create "${TAG}" \
-              release-assets/Shawn-Windows-x64/* \
-              --title "Shawn ${TAG} — Windows x64 Release" \
+              "${UPLOAD_DIR}"/* \
+              ${EXTRA_FLAGS} \
+              --title "${TITLE}" \
               --notes-file RELEASE_NOTES.md
           fi
