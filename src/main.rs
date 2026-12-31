@@ -75,7 +75,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
-    Arc, RwLock,
+    Arc, Mutex, RwLock,
 };
 use std::time::{Duration, Instant};
 use tao::dpi::{LogicalPosition, LogicalSize};
@@ -714,6 +714,7 @@ struct BrowserApp {
     smoke_test_mode: bool,
     smoke_test_passed: bool,
     smoke_test_last_json: Option<String>,
+    pending_internal_html_tabs: Arc<Mutex<HashSet<u64>>>,
 }
 
 impl BrowserApp {
@@ -827,6 +828,7 @@ impl BrowserApp {
             smoke_test_mode: false,
             smoke_test_passed: false,
             smoke_test_last_json: None,
+            pending_internal_html_tabs: Arc::new(Mutex::new(HashSet::new())),
         };
 
         if app.settings.mcp_enabled {
@@ -1393,6 +1395,7 @@ impl BrowserApp {
         let proxy_load_state = self.proxy.clone();
         let proxy_dl_prompt = self.proxy.clone();
         let shield_newwin = self.shield.clone();
+        let internal_html_tabs = self.pending_internal_html_tabs.clone();
         let allow_devtools = cfg!(debug_assertions) || self.settings.enable_devtools;
 
         let builder = builder
@@ -1425,6 +1428,13 @@ impl BrowserApp {
                 }
             })
             .with_navigation_handler(move |nav_url| {
+                if nav_url.trim().to_ascii_lowercase().starts_with("data:text/html") {
+                    if let Ok(mut guard) = internal_html_tabs.lock() {
+                        if guard.remove(&tab_id) {
+                            return true;
+                        }
+                    }
+                }
                 if !BrowserApp::is_allowed_tab_navigation_url(&nav_url, allow_local_file_nav) {
                     return false;
                 }
@@ -1636,6 +1646,9 @@ impl BrowserApp {
             title = self.phishing_tab_label();
             let wv = self.spawn_tab_webview(id, container_id, "about:blank", false, &ipc_nonce);
             if let Some(ref w) = wv {
+                if let Ok(mut guard) = self.pending_internal_html_tabs.lock() {
+                    guard.insert(id);
+                }
                 let _ = w.load_html(&render_phishing_warning_html(&cleaned, is_en));
             }
             wv
@@ -1727,6 +1740,9 @@ impl BrowserApp {
                     self.spawn_tab_webview(tab_id, &container_id, "about:blank", tab_muted, &nonce);
             }
             if let Some(ref wv) = self.tabs[idx].webview {
+                if let Ok(mut guard) = self.pending_internal_html_tabs.lock() {
+                    guard.insert(tab_id);
+                }
                 let _ = wv.load_html(&render_phishing_warning_html(&target, is_en));
             }
             self.tabs[idx].title = self.phishing_tab_label();
@@ -7313,6 +7329,22 @@ fn parse_cli_invocation(args: &[String]) -> CliInvocation {
     out
 }
 
+/// Shell WebView navigation lockdown:
+/// - Allows `about:blank` and the SINGLE initial `NavigateToString(SHELL_HTML)` load
+///   (modern Edge WebView2 fires `NavigationStarting` with `data:text/html;charset=utf-8;base64,...`).
+/// - Strictly blocks all external schemes (`http://`, `https://`, `file://`, `javascript:`, `blob:`)
+///   and any subsequent `data:text/html` navigation after initial shell boot.
+fn is_allowed_shell_navigation(nav_url: &str, html_loaded: &AtomicBool) -> bool {
+    let lower = nav_url.trim().to_ascii_lowercase();
+    if lower == "about:blank" {
+        return true;
+    }
+    if lower.starts_with("data:text/html") && !html_loaded.swap(true, Ordering::AcqRel) {
+        return true;
+    }
+    false
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     let cli = parse_cli_invocation(&args);
@@ -7454,6 +7486,9 @@ fn main() {
     };
 
     let proxy_shell = proxy.clone();
+    let shell_html_loaded = Arc::new(AtomicBool::new(false));
+    let shell_nav_trace = Arc::new(Mutex::new(Vec::<String>::new()));
+    let shell_nav_trace_cb = shell_nav_trace.clone();
     let shell_builder = WebViewBuilder::with_web_context(&mut shell_ctx);
     #[cfg(target_os = "windows")]
     let shell_builder = shell_builder.with_additional_browser_args(BASE_WEBVIEW2_ARGS);
@@ -7465,7 +7500,18 @@ fn main() {
         .with_html(ui_html::SHELL_HTML)
         .with_devtools(cfg!(debug_assertions))
         .with_hotkeys_zoom(false)
-        .with_navigation_handler(|nav_url| nav_url == "about:blank")
+        .with_navigation_handler(move |nav_url| {
+            let allowed = is_allowed_shell_navigation(&nav_url, &shell_html_loaded);
+            if is_smoke_test {
+                if let Ok(mut trace) = shell_nav_trace_cb.lock() {
+                    if trace.len() < 12 {
+                        let prefix: String = nav_url.trim().chars().take(48).collect();
+                        trace.push(format!("{prefix} -> {allowed}"));
+                    }
+                }
+            }
+            allowed
+        })
         .with_new_window_req_handler(|_| false)
         .with_ipc_handler(move |req| {
             let _ = proxy_shell.send_event(AppEvent::ShellIpc(req.body().clone()));
@@ -7542,10 +7588,15 @@ fn main() {
         }
         if let Some(deadline) = smoke_deadline {
             if now >= deadline {
+                let nav_trace = shell_nav_trace
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
                 let fail_json = app.smoke_test_last_json.clone().unwrap_or_else(|| {
                     serde_json::json!({
                         "ok": false,
                         "error": "timeout waiting for shell_webview render and IPC ack",
+                        "shell_nav_trace": nav_trace,
                         "version": CURRENT_VERSION
                     })
                     .to_string()
@@ -7789,6 +7840,9 @@ fn main() {
                     if let Some(t) = app.tabs.iter_mut().find(|t| t.id == tab_id) {
                         t.title = label;
                         if let Some(ref wv) = t.webview {
+                            if let Ok(mut guard) = app.pending_internal_html_tabs.lock() {
+                                guard.insert(tab_id);
+                            }
                             let _ = wv.load_html(&render_phishing_warning_html(&blocked_url, is_en));
                         }
                     }
@@ -9004,6 +9058,23 @@ mod security_and_e2e_tests {
         )
         .expect("smoke_test_ack must deserialize");
         assert!(matches!(ack_cmd, ShellCommand::SmokeTestAck { ok: true, tabs_rendered: 1, .. }));
+
+        // 9. Shell WebView navigation lockdown must allow initial WebView2 NavigateToString
+        // (`data:text/html;charset=utf-8;base64,...`) ONCE so shell renders, while blocking all
+        // subsequent `data:` or external navigations!
+        let shell_loaded = AtomicBool::new(false);
+        assert!(is_allowed_shell_navigation("about:blank", &shell_loaded));
+        assert!(is_allowed_shell_navigation(
+            "data:text/html;charset=utf-8;base64,PGh0bWw+PC9odG1sPg==",
+            &shell_loaded
+        ));
+        assert!(!is_allowed_shell_navigation(
+            "data:text/html,<script>alert(1)</script>",
+            &shell_loaded
+        ));
+        assert!(!is_allowed_shell_navigation("https://evil.example/", &shell_loaded));
+        assert!(!is_allowed_shell_navigation("file:///C:/Windows/win.ini", &shell_loaded));
+        assert!(!is_allowed_shell_navigation("javascript:alert(1)", &shell_loaded));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
