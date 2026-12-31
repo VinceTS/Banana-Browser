@@ -34,6 +34,42 @@ impl AuthenticodeStatus {
     }
 }
 
+/// Pure policy guard enforcing Authenticode anti-downgrade, tamper rejection, AND publisher
+/// certificate SHA-256 thumbprint pinning when both binaries are Authenticode-signed.
+pub fn enforce_authenticode_signer_policy(
+    current_exe_status: AuthenticodeStatus,
+    current_signer_sha256: Option<&str>,
+    staged_exe_status: AuthenticodeStatus,
+    staged_signer_sha256: Option<&str>,
+) -> Result<(), String> {
+    if staged_exe_status == AuthenticodeStatus::InvalidOrUntrusted {
+        return Err(
+            "Staged update has a tampered, revoked, or untrusted Authenticode signature! Update aborted."
+                .to_string(),
+        );
+    }
+    if current_exe_status == AuthenticodeStatus::ValidSigned {
+        if staged_exe_status != AuthenticodeStatus::ValidSigned {
+            return Err(
+                "Security downgrade blocked: current build is Authenticode-signed, refusing unsigned update."
+                    .to_string(),
+            );
+        }
+        match (current_signer_sha256, staged_signer_sha256) {
+            (Some(cur_fp), Some(staged_fp))
+                if !cur_fp.is_empty()
+                    && crate::mcp::constant_time_eq(cur_fp.as_bytes(), staged_fp.as_bytes()) => {}
+            _ => {
+                return Err(
+                    "Authenticode publisher mismatch: staged update was signed by a different certificate! Update aborted."
+                        .to_string(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Pure policy guard enforcing Authenticode anti-downgrade & tamper rejection:
 /// - Always rejects tampered/corrupted/revoked signatures (`InvalidOrUntrusted`).
 /// - If the currently running binary is validly Authenticode-signed, requires the staged
@@ -44,7 +80,7 @@ pub fn enforce_authenticode_policy(
 ) -> Result<(), String> {
     if staged_exe_status == AuthenticodeStatus::InvalidOrUntrusted {
         return Err(
-            "Staged update has a tampered or untrusted Authenticode signature! Update aborted."
+            "Staged update has a tampered, revoked, or untrusted Authenticode signature! Update aborted."
                 .to_string(),
         );
     }
@@ -59,15 +95,21 @@ pub fn enforce_authenticode_policy(
     Ok(())
 }
 
-/// Verifies a Windows PE binary's Authenticode digital signature using native `WinVerifyTrust`.
+/// Verifies a Windows PE binary's Authenticode digital signature using native `WinVerifyTrust`
+/// with full certificate-chain revocation checking (`WTD_REVOKE_WHOLECHAIN`) and extracts
+/// the leaf signer certificate's SHA-256 thumbprint for publisher pinning.
 #[cfg(target_os = "windows")]
-pub fn verify_authenticode_signature(path: &Path) -> AuthenticodeStatus {
+pub fn verify_authenticode_signature_with_thumbprint(
+    path: &Path,
+) -> (AuthenticodeStatus, Option<String>) {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{HWND, TRUST_E_NOSIGNATURE};
     use windows::Win32::Security::WinTrust::{
-        WinVerifyTrust, WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0,
-        WINTRUST_FILE_INFO, WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE,
+        WTHelperGetProvCertFromChain, WTHelperGetProvSignerFromChain,
+        WTHelperProvDataFromStateData, WinVerifyTrust, WINTRUST_ACTION_GENERIC_VERIFY_V2,
+        WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO, WTD_CHOICE_FILE,
+        WTD_REVOCATION_CHECK_CHAIN, WTD_REVOKE_WHOLECHAIN, WTD_STATEACTION_CLOSE,
         WTD_STATEACTION_VERIFY, WTD_UI_NONE,
     };
 
@@ -87,12 +129,13 @@ pub fn verify_authenticode_signature(path: &Path) -> AuthenticodeStatus {
     let mut trust_data = WINTRUST_DATA {
         cbStruct: std::mem::size_of::<WINTRUST_DATA>() as u32,
         dwUIChoice: WTD_UI_NONE,
-        fdwRevocationChecks: WTD_REVOKE_NONE,
+        fdwRevocationChecks: WTD_REVOKE_WHOLECHAIN,
         dwUnionChoice: WTD_CHOICE_FILE,
         Anonymous: WINTRUST_DATA_0 {
             pFile: &mut file_info,
         },
         dwStateAction: WTD_STATEACTION_VERIFY,
+        dwProvFlags: WTD_REVOCATION_CHECK_CHAIN,
         ..Default::default()
     };
 
@@ -105,6 +148,32 @@ pub fn verify_authenticode_signature(path: &Path) -> AuthenticodeStatus {
         )
     };
 
+    let mut signer_sha256: Option<String> = None;
+    if status == 0 && !trust_data.hWVTStateData.is_invalid() {
+        unsafe {
+            let prov_data = WTHelperProvDataFromStateData(trust_data.hWVTStateData);
+            if !prov_data.is_null() {
+                let signer = WTHelperGetProvSignerFromChain(prov_data, 0, false, 0);
+                if !signer.is_null() {
+                    let prov_cert = WTHelperGetProvCertFromChain(signer, 0);
+                    if !prov_cert.is_null() {
+                        let cert_ctx = (*prov_cert).pCert;
+                        if !cert_ctx.is_null()
+                            && !(*cert_ctx).pbCertEncoded.is_null()
+                            && (*cert_ctx).cbCertEncoded > 0
+                        {
+                            let der = std::slice::from_raw_parts(
+                                (*cert_ctx).pbCertEncoded,
+                                (*cert_ctx).cbCertEncoded as usize,
+                            );
+                            signer_sha256 = Some(sha256_hex(der));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     trust_data.dwStateAction = WTD_STATEACTION_CLOSE;
     unsafe {
         let _ = WinVerifyTrust(
@@ -114,18 +183,26 @@ pub fn verify_authenticode_signature(path: &Path) -> AuthenticodeStatus {
         );
     }
 
-    if status == 0 {
+    let auth_status = if status == 0 {
         AuthenticodeStatus::ValidSigned
     } else if status == TRUST_E_NOSIGNATURE.0 {
         AuthenticodeStatus::Unsigned
     } else {
         AuthenticodeStatus::InvalidOrUntrusted
-    }
+    };
+    (auth_status, signer_sha256)
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn verify_authenticode_signature(_path: &Path) -> AuthenticodeStatus {
-    AuthenticodeStatus::Unsigned
+pub fn verify_authenticode_signature_with_thumbprint(
+    _path: &Path,
+) -> (AuthenticodeStatus, Option<String>) {
+    (AuthenticodeStatus::Unsigned, None)
+}
+
+/// Verifies a Windows PE binary's Authenticode digital signature using native `WinVerifyTrust`.
+pub fn verify_authenticode_signature(path: &Path) -> AuthenticodeStatus {
+    verify_authenticode_signature_with_thumbprint(path).0
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -311,9 +388,26 @@ pub fn is_https_url_in_hosts(raw_url: &str, allowed_hosts: &[&str]) -> bool {
     allowed_hosts.iter().any(|allowed| lower == *allowed)
 }
 
-/// Strictly validates that an OTA download URL uses HTTPS and belongs to an allowlisted GitHub host.
+/// Strictly validates that an OTA download URL uses HTTPS (port 443) on an allowlisted GitHub host,
+/// and restricts `github.com` / `api.github.com` URLs strictly to the `VinceTS/Banana-Browser` repo.
 pub fn is_trusted_update_url(raw_url: &str) -> bool {
-    is_https_url_in_hosts(raw_url, ALLOWED_UPDATE_HOSTS)
+    if !is_https_url_in_hosts(raw_url, ALLOWED_UPDATE_HOSTS) {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(raw_url.trim()) else {
+        return false;
+    };
+    if parsed.port_or_known_default() != Some(443) {
+        return false;
+    }
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    let path_lower = parsed.path().to_ascii_lowercase();
+    match host.as_str() {
+        "github.com" => path_lower.starts_with("/vincets/banana-browser/"),
+        "api.github.com" => path_lower.starts_with("/repos/vincets/banana-browser/"),
+        "objects.githubusercontent.com" | "release-assets.githubusercontent.com" => true,
+        _ => false,
+    }
 }
 
 /// Parses `"v0.2.1"` or `"0.2.1-beta"` into `(0, 2, 1)`.
@@ -594,7 +688,7 @@ pub fn http_get_bytes_with_allowlist(
                 if avail == 0 {
                     break;
                 }
-                if body.len() + (avail as usize) > max_bytes {
+                if body.len().saturating_add(avail as usize) > max_bytes {
                     return Err("Response exceeded safety size limit".to_string());
                 }
                 let chunk_len = avail.min(65_536);
@@ -636,6 +730,8 @@ pub fn http_get_bytes_with_allowlist(
         // Do NOT pass `-L`: validate every redirect hop explicitly against `allowed_hosts`.
         let output = Command::new("/usr/bin/curl")
             .args([
+                "-q",
+                "-g",
                 "-sS",
                 "--proto",
                 "=https",
@@ -778,9 +874,9 @@ pub fn check_and_stage_github_update(data_dir: &Path) -> UpdateStateSnapshot {
         .filter(|u| is_trusted_update_url(u))
         .unwrap_or_else(|| GITHUB_RELEASES_PAGE.to_string());
 
-    let current_exe_sig = env::current_exe()
-        .map(|p| verify_authenticode_signature(&p))
-        .unwrap_or(AuthenticodeStatus::Unsigned);
+    let (current_exe_sig, current_exe_fp) = env::current_exe()
+        .map(|p| verify_authenticode_signature_with_thumbprint(&p))
+        .unwrap_or((AuthenticodeStatus::Unsigned, None));
 
     if !is_newer_version(CURRENT_VERSION, &clean_ver) {
         return UpdateStateSnapshot {
@@ -846,9 +942,17 @@ pub fn check_and_stage_github_update(data_dir: &Path) -> UpdateStateSnapshot {
                                 if fs::write(&part_file, &bin_bytes).is_ok()
                                     && fs::rename(&part_file, &target_file).is_ok()
                                 {
-                                    let sig = verify_authenticode_signature(&target_file);
+                                    let (sig, staged_fp) =
+                                        verify_authenticode_signature_with_thumbprint(&target_file);
                                     staged_sig_status = sig;
-                                    if enforce_authenticode_policy(current_exe_sig, sig).is_ok() {
+                                    if enforce_authenticode_signer_policy(
+                                        current_exe_sig,
+                                        current_exe_fp.as_deref(),
+                                        sig,
+                                        staged_fp.as_deref(),
+                                    )
+                                    .is_ok()
+                                    {
                                         staged_exe_path =
                                             Some(target_file.to_string_lossy().into_owned());
                                         expected_sha256 = Some(expected_hash);
@@ -922,10 +1026,12 @@ pub fn apply_staged_update_and_restart(
     let current_exe =
         env::current_exe().map_err(|e| format!("Could not locate current executable: {e}"))?;
 
-    // Verify Authenticode signature policy before reading/applying
-    let cur_sig = verify_authenticode_signature(&current_exe);
-    let staged_sig = verify_authenticode_signature(&canonical_staged);
-    if let Err(err) = enforce_authenticode_policy(cur_sig, staged_sig) {
+    // Verify Authenticode signature, revocation, AND publisher certificate thumbprint pin!
+    let (cur_sig, cur_fp) = verify_authenticode_signature_with_thumbprint(&current_exe);
+    let (staged_sig, staged_fp) = verify_authenticode_signature_with_thumbprint(&canonical_staged);
+    if let Err(err) =
+        enforce_authenticode_signer_policy(cur_sig, cur_fp.as_deref(), staged_sig, staged_fp.as_deref())
+    {
         let _ = fs::remove_file(&canonical_staged);
         return Err(err);
     }

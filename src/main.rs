@@ -51,7 +51,8 @@ use mcp::{
     McpLoopbackBridge, McpStatusSnapshot, McpToolDispatch,
 };
 use memory::{
-    register_extra_tracked_pids, sample_memory_telemetry, trim_all_browser_memory, MemoryTelemetry,
+    init_browser_job_object, register_extra_tracked_pids, sample_memory_telemetry,
+    trim_all_browser_memory, MemoryTelemetry,
 };
 use proxy::{
     run_proxy_engine_self_test, test_proxy_connectivity, ProxyRelayManager, ProxyTestOutcome,
@@ -65,8 +66,8 @@ use shield::{
     set_webview2_color_scheme, set_webview2_tab_muted, set_webview2_tracking_prevention,
 };
 use shield::{
-    render_phishing_warning_html, run_popup_shield_self_test, PermissionEventEntry, ShieldEngine,
-    ShieldStatsSnapshot, CONTENT_ENHANCER_JS,
+    is_trusted_oauth_or_payment_popup, render_phishing_warning_html, run_popup_shield_self_test,
+    PermissionEventEntry, ShieldEngine, ShieldStatsSnapshot, CONTENT_ENHANCER_JS,
 };
 use translator::{run_translator_engine_self_test, translate_batch_native};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -81,7 +82,7 @@ use std::time::{Duration, Instant};
 use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-use tao::window::{Icon, ResizeDirection, Theme as WindowTheme, Window, WindowBuilder};
+use tao::window::{Fullscreen, Icon, ResizeDirection, Theme as WindowTheme, Window, WindowBuilder};
 use updater::{
     apply_staged_update_and_restart, canonical_safe_version, check_and_stage_github_update,
     cleanup_old_update_files, enforce_authenticode_policy, is_newer_version, is_trusted_update_url,
@@ -123,6 +124,8 @@ enum AppEvent {
     TabIpc { tab_id: u64, payload: String },
     TabTitleChanged { tab_id: u64, title: String },
     TabUrlChanged { tab_id: u64, url: String },
+    TabLoadStateChanged { tab_id: u64, is_loading: bool },
+    DangerousDownloadPrompted { url: String, filename: String },
     TabAudioStateChanged { tab_id: u64, audible: bool },
     #[allow(dead_code)]
     TabContextMenuTranslate {
@@ -484,6 +487,42 @@ enum ShellCommand {
     WindowToggleMaximize,
     #[serde(rename = "window_close")]
     WindowClose,
+    #[serde(rename = "open_url_in_new_tab")]
+    OpenUrlInNewTab {
+        url: String,
+        #[serde(default)]
+        container_id: Option<String>,
+        #[serde(default)]
+        background: bool,
+    },
+    #[serde(rename = "nav_stop")]
+    NavStop,
+    #[serde(rename = "open_find_bar")]
+    OpenFindBar,
+    #[serde(rename = "close_find_bar")]
+    CloseFindBar,
+    #[serde(rename = "find_in_page")]
+    FindInPage {
+        query: String,
+        #[serde(default = "default_import_profiles_true")]
+        forward: bool,
+        #[serde(default)]
+        match_case: bool,
+    },
+    #[serde(rename = "print_active_tab")]
+    PrintActiveTab,
+    #[serde(rename = "zoom_tab")]
+    ZoomTab { action: String },
+    #[serde(rename = "toggle_fullscreen")]
+    ToggleFullscreen,
+    #[serde(rename = "toggle_devtools_setting")]
+    ToggleDevToolsSetting,
+    #[serde(rename = "open_devtools")]
+    OpenDevTools,
+    #[serde(rename = "cancel_download")]
+    CancelDownload { id: u64 },
+    #[serde(rename = "confirm_dangerous_download")]
+    ConfirmDangerousDownload { allow: bool },
 }
 
 fn default_import_profiles_true() -> bool {
@@ -503,6 +542,8 @@ struct TabSnapshot {
     hibernated: bool,
     audio_only: bool,
     has_video: bool,
+    is_loading: bool,
+    zoom_pct: u16,
     translated_lang: String,
 }
 
@@ -513,6 +554,8 @@ struct UiStateSnapshot {
     theme: String,
     auto_check_updates: bool,
     is_maximized: bool,
+    is_fullscreen: bool,
+    enable_devtools: bool,
     is_msix_store: bool,
     is_default_browser: bool,
     search_engine: String,
@@ -536,6 +579,13 @@ struct UiStateSnapshot {
     detected_browsers: Vec<DetectedBrowserSource>,
     tabs: Vec<TabSnapshot>,
     active_tab_id: u64,
+    active_is_loading: bool,
+    active_zoom_pct: u16,
+    find_bar_open: bool,
+    find_active_match: usize,
+    find_total_matches: usize,
+    pending_dangerous_download_file: String,
+    pending_dangerous_download_url: String,
     default_container_id: String,
     containers: Vec<ContainerProfile>,
     deck_open: bool,
@@ -573,6 +623,8 @@ struct TabEntry {
     hibernated: bool,
     audio_only: bool,
     has_video: bool,
+    is_loading: bool,
+    zoom_level: f64,
     translated_lang: String,
     ipc_nonce: String,
     last_active: Instant,
@@ -610,7 +662,12 @@ struct BrowserApp {
     tabs: Vec<TabEntry>,
     next_tab_id: u64,
     active_tab_id: u64,
-    last_closed_tab: Option<ClosedTabRecord>,
+    closed_tabs: VecDeque<ClosedTabRecord>,
+    is_fullscreen: bool,
+    find_bar_open: bool,
+    find_active_match: usize,
+    find_total_matches: usize,
+    pending_dangerous_download: Option<(String, String)>,
     deck_open: bool,
     deck_tab: String,
     omnibox_popup_open: bool,
@@ -725,7 +782,12 @@ impl BrowserApp {
             tabs: Vec::new(),
             next_tab_id: 1,
             active_tab_id: 1,
-            last_closed_tab: None,
+            closed_tabs: VecDeque::with_capacity(20),
+            is_fullscreen: false,
+            find_bar_open: false,
+            find_active_match: 0,
+            find_total_matches: 0,
+            pending_dangerous_download: None,
             deck_open: false,
             deck_tab: "menu".to_string(),
             omnibox_popup_open: false,
@@ -780,6 +842,8 @@ impl BrowserApp {
                 hibernated: true,
                 audio_only: false,
                 has_video: false,
+                is_loading: false,
+                zoom_level: 1.0,
                 translated_lang: String::new(),
                 ipc_nonce: String::new(),
                 last_active: Instant::now(),
@@ -840,11 +904,18 @@ impl BrowserApp {
 
     fn top_bar_height(&self) -> f64 {
         let active_cid = self.active_bookmark_container_id();
-        if self.settings.show_bookmarks_bar && self.bookmarks.has_bookmarks_for(&active_cid) {
+        let mut h = if self.settings.show_bookmarks_bar && self.bookmarks.has_bookmarks_for(&active_cid) {
             TOP_BAR_HEIGHT + BOOKMARKS_BAR_HEIGHT
         } else {
             TOP_BAR_HEIGHT
+        };
+        if self.find_bar_open {
+            h += 38.0;
         }
+        if self.pending_dangerous_download.is_some() {
+            h += 38.0;
+        }
+        h
     }
 
     fn omnibox_overlay_height(&self) -> f64 {
@@ -1103,8 +1174,12 @@ impl BrowserApp {
             return match parsed.scheme() {
                 "http" | "https" => parsed.host_str().map_or(false, |h| !h.is_empty()),
                 "file" => {
+                    // Block remote UNC/SMB `file://attacker.com/share/x.html` (prevents Net-NTLMv2 leak!)
+                    let is_local_host = parsed
+                        .host_str()
+                        .map_or(true, |h| h.is_empty() || h.eq_ignore_ascii_case("localhost"));
                     let p_lower = parsed.path().to_ascii_lowercase();
-                    SAFE_LOCAL_DOC_EXTS.iter().any(|ext| p_lower.ends_with(ext))
+                    is_local_host && SAFE_LOCAL_DOC_EXTS.iter().any(|ext| p_lower.ends_with(ext))
                 }
                 _ => false,
             };
@@ -1292,12 +1367,16 @@ impl BrowserApp {
         let last_dl_for_start = last_dl_target.clone();
         let last_dl_for_end = last_dl_target;
         let dl_mgr_for_start = self.downloader.clone();
+        let proxy_load_state = self.proxy.clone();
+        let proxy_dl_prompt = self.proxy.clone();
+        let shield_newwin = self.shield.clone();
+        let allow_devtools = cfg!(debug_assertions) || self.settings.enable_devtools;
 
         let builder = builder
             .with_bounds(bounds)
             .with_visible(false)
             .with_clipboard(true)
-            .with_devtools(cfg!(debug_assertions))
+            .with_devtools(allow_devtools)
             .with_hotkeys_zoom(true)
             .with_accept_first_mouse(true)
             .with_back_forward_navigation_gestures(true)
@@ -1313,6 +1392,11 @@ impl BrowserApp {
                 let _ = proxy_title.send_event(AppEvent::TabTitleChanged { tab_id, title });
             })
             .with_on_page_load_handler(move |event, url| {
+                let is_loading = matches!(event, PageLoadEvent::Started);
+                let _ = proxy_load_state.send_event(AppEvent::TabLoadStateChanged {
+                    tab_id,
+                    is_loading,
+                });
                 if matches!(event, PageLoadEvent::Started | PageLoadEvent::Finished) {
                     let _ = proxy_load.send_event(AppEvent::TabUrlChanged { tab_id, url });
                 }
@@ -1355,7 +1439,7 @@ impl BrowserApp {
                 }
                 true
             })
-            .with_download_started_handler(move |_url, default_path| {
+            .with_download_started_handler(move |url, default_path| {
                 let dl_dir = dl_mgr_for_start.active_downloads_folder();
                 let _ = std::fs::create_dir_all(&dl_dir);
                 if let Some(fname) = default_path
@@ -1364,6 +1448,14 @@ impl BrowserApp {
                     .map(|s| s.to_string())
                 {
                     let target = unique_destination_path(&dl_dir, &fname);
+                    // Require explicit user confirmation for drive-by high-risk executables!
+                    if is_high_risk_executable_path(&target) && is_safe_public_http_url(&url) {
+                        let _ = proxy_dl_prompt.send_event(AppEvent::DangerousDownloadPrompted {
+                            url,
+                            filename: fname,
+                        });
+                        return false;
+                    }
                     if let Ok(mut slot) = last_dl_for_start.lock() {
                         *slot = Some(target.clone());
                     }
@@ -1389,7 +1481,24 @@ impl BrowserApp {
                 });
             })
             .with_new_window_req_handler(move |popup_url| {
-                if BrowserApp::is_valid_new_tab_popup_url(&popup_url) {
+                let trimmed = popup_url.trim();
+                // Allow genuine WebView2 child popup (preserving `window.opener` & `postMessage`)
+                // for `about:blank` login/payment/print shells and trusted OAuth/payment providers.
+                if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("about:blank") {
+                    return true;
+                }
+                if BrowserApp::is_valid_new_tab_popup_url(trimmed)
+                    && !shield_newwin.is_phishing_url(trimmed)
+                {
+                    if let Ok(parsed) = Url::parse(trimmed) {
+                        let host = parsed
+                            .host_str()
+                            .map(|h| h.trim_start_matches("www.").to_ascii_lowercase())
+                            .unwrap_or_default();
+                        if is_trusted_oauth_or_payment_popup(&host, &parsed) {
+                            return true;
+                        }
+                    }
                     let _ = proxy_newwin.send_event(AppEvent::TabNewWindowReq {
                         tab_id,
                         container_id: cid_owned.clone(),
@@ -1512,6 +1621,7 @@ impl BrowserApp {
             self.spawn_tab_webview(id, container_id, &cleaned, false, &ipc_nonce)
         };
 
+        let is_loading = cleaned != "banana://newtab";
         let favicon_url = Self::default_favicon_for_url(&cleaned);
         self.tabs.push(TabEntry {
             id,
@@ -1525,6 +1635,8 @@ impl BrowserApp {
             hibernated: false,
             audio_only: false,
             has_video: false,
+            is_loading,
+            zoom_level: 1.0,
             translated_lang: String::new(),
             ipc_nonce,
             last_active: Instant::now(),
@@ -1871,8 +1983,12 @@ impl BrowserApp {
             self.persist_pinned_tabs();
         }
         self.downloader.clear_tab_media(removed.id);
-        if removed.url != "banana://newtab" {
-            self.last_closed_tab = Some(ClosedTabRecord {
+        let is_incognito = self.containers.get_profile(&removed.container_id).incognito;
+        if removed.url != "banana://newtab" && !is_incognito {
+            if self.closed_tabs.len() >= 20 {
+                self.closed_tabs.pop_front();
+            }
+            self.closed_tabs.push_back(ClosedTabRecord {
                 title: removed.title,
                 url: removed.url,
                 container_id: removed.container_id,
@@ -1902,14 +2018,16 @@ impl BrowserApp {
     }
 
     fn undo_close_tab(&mut self) {
-        if let Some(rec) = self.last_closed_tab.take() {
+        if let Some(rec) = self.closed_tabs.pop_back() {
             let new_id = self.create_tab(&rec.container_id, &rec.url, true);
             if let Some(t) = self.tabs.iter_mut().find(|t| t.id == new_id) {
                 t.title = rec.title;
             }
-            let _ = self
-                .shell_webview
-                .evaluate_script("document.getElementById('undo-btn').style.display='none';");
+            if self.closed_tabs.is_empty() {
+                let _ = self
+                    .shell_webview
+                    .evaluate_script("document.getElementById('undo-btn').style.display='none';");
+            }
             self.push_state_to_shell();
         }
     }
@@ -2062,12 +2180,32 @@ impl BrowserApp {
             self.is_msix_store,
         );
 
+        let active_is_loading = self
+            .tabs
+            .iter()
+            .find(|t| t.id == self.active_tab_id)
+            .map(|t| t.is_loading)
+            .unwrap_or(false);
+        let active_zoom_pct = self
+            .tabs
+            .iter()
+            .find(|t| t.id == self.active_tab_id)
+            .map(|t| (t.zoom_level * 100.0).round() as u16)
+            .unwrap_or(100);
+        let (pending_dangerous_download_url, pending_dangerous_download_file) = self
+            .pending_dangerous_download
+            .as_ref()
+            .map(|(u, f)| (u.clone(), f.clone()))
+            .unwrap_or_default();
+
         let snapshot = UiStateSnapshot {
             platform: std::env::consts::OS.to_string(),
             language: self.settings.language.clone(),
             theme: self.settings.theme.clone(),
             auto_check_updates: self.settings.auto_check_updates,
             is_maximized: self.window.is_maximized(),
+            is_fullscreen: self.is_fullscreen,
+            enable_devtools: cfg!(debug_assertions) || self.settings.enable_devtools,
             is_msix_store: self.is_msix_store,
             is_default_browser: self.is_default_browser,
             search_engine: self.settings.search_engine.clone(),
@@ -2104,10 +2242,19 @@ impl BrowserApp {
                     hibernated: t.hibernated,
                     audio_only: t.audio_only,
                     has_video: t.has_video,
+                    is_loading: t.is_loading,
+                    zoom_pct: (t.zoom_level * 100.0).round() as u16,
                     translated_lang: t.translated_lang.clone(),
                 })
                 .collect(),
             active_tab_id: self.active_tab_id,
+            active_is_loading,
+            active_zoom_pct,
+            find_bar_open: self.find_bar_open,
+            find_active_match: self.find_active_match,
+            find_total_matches: self.find_total_matches,
+            pending_dangerous_download_file,
+            pending_dangerous_download_url,
             default_container_id: self.settings.default_container_id.clone(),
             containers: self.containers.redacted_profiles_for_ui(),
             deck_open: self.deck_open,
@@ -3138,7 +3285,8 @@ impl BrowserApp {
                 self.shield.clear_blocked_popups();
                 self.shield.recent_logs.borrow_mut().clear();
                 self.recent_permission_events.clear();
-                self.last_closed_tab = None;
+                self.closed_tabs.clear();
+                self.pending_dangerous_download = None;
                 self.pending_ytdlp_fallback = None;
                 self.pending_ytdlp_request = None;
                 self.pending_mcp_dom.clear();
@@ -4088,8 +4236,33 @@ impl BrowserApp {
                     });
                     return;
                 }
+                let active_cid = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == self.active_tab_id)
+                    .map(|t| t.container_id.clone())
+                    .unwrap_or_else(|| self.settings.default_container_id.clone());
+                let active_prof = self.containers.get_profile(&active_cid);
+                let dl_relay_port = if !active_prof.proxy_url.is_empty() {
+                    match self
+                        .proxy_relays
+                        .sync_profile_proxy(&active_cid, &active_prof.proxy_url)
+                    {
+                        Ok(Some(p)) => Some(p),
+                        _ => {
+                            self.show_toast(if self.is_en() {
+                                "🛡️ Blocked download: profile proxy relay unavailable (fail-closed)."
+                            } else {
+                                "🛡️ Đã chặn tải xuống: Proxy của hồ sơ không sẵn sàng (fail-closed chống lộ IP)."
+                            });
+                            return;
+                        }
+                    }
+                } else {
+                    None
+                };
                 let proxy = self.proxy.clone();
-                self.downloader.start_turbo_download(url, title, move || {
+                self.downloader.start_turbo_download(url, title, dl_relay_port, move || {
                     let _ = proxy.send_event(AppEvent::DownloaderStateUpdated);
                 });
                 self.deck_open = true;
@@ -4304,7 +4477,262 @@ impl BrowserApp {
             ShellCommand::WindowClose => {
                 let _ = self.proxy.send_event(AppEvent::CloseWindowRequested);
             }
+            ShellCommand::OpenUrlInNewTab {
+                url,
+                container_id,
+                background,
+            } => {
+                let cid = container_id
+                    .filter(|c| self.containers.profiles.iter().any(|p| p.id == *c))
+                    .unwrap_or_else(|| self.settings.default_container_id.clone());
+                let normalized =
+                    Self::normalize_input_url_with_engine(&url, &self.settings.search_engine);
+                self.create_tab(&cid, &normalized, !background);
+            }
+            ShellCommand::NavStop => {
+                self.eval_on_active_tab(
+                    "window.stop();",
+                    "No page is currently loading.",
+                    "Không có trang nào đang tải.",
+                );
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == self.active_tab_id) {
+                    t.is_loading = false;
+                }
+                self.push_state_to_shell();
+            }
+            ShellCommand::OpenFindBar => {
+                self.open_find_bar();
+            }
+            ShellCommand::CloseFindBar => {
+                self.close_find_bar();
+            }
+            ShellCommand::FindInPage {
+                query,
+                forward,
+                match_case,
+            } => {
+                self.find_in_page(&query, forward, match_case);
+            }
+            ShellCommand::PrintActiveTab => {
+                self.print_active_tab();
+            }
+            ShellCommand::ZoomTab { action } => {
+                self.zoom_active_tab(&action);
+            }
+            ShellCommand::ToggleFullscreen => {
+                self.toggle_fullscreen();
+            }
+            ShellCommand::ToggleDevToolsSetting => {
+                self.settings.enable_devtools = !self.settings.enable_devtools;
+                self.settings.save(&self.data_dir);
+                self.push_state_to_shell();
+                let msg = if self.settings.enable_devtools {
+                    if self.is_en() {
+                        "🛠️ Developer Tools (F12) enabled for newly opened tabs."
+                    } else {
+                        "🛠️ Đã bật Công cụ nhà phát triển (F12) cho các tab mới mở."
+                    }
+                } else if self.is_en() {
+                    "🔒 Developer Tools (F12) disabled in release mode."
+                } else {
+                    "🔒 Đã tắt Công cụ nhà phát triển (F12)."
+                };
+                self.show_toast(msg);
+            }
+            ShellCommand::OpenDevTools => {
+                self.open_active_tab_devtools();
+            }
+            ShellCommand::CancelDownload { id } => {
+                if self.downloader.cancel_job(id) {
+                    self.push_state_to_shell();
+                    self.show_toast(if self.is_en() {
+                        "🛑 Download cancelled."
+                    } else {
+                        "🛑 Đã hủy lượt tải xuống."
+                    });
+                }
+            }
+            ShellCommand::ConfirmDangerousDownload { allow } => {
+                let pending = self.pending_dangerous_download.take();
+                self.relayout();
+                self.push_state_to_shell();
+                if let Some((url, filename)) = pending {
+                    if allow {
+                        if !is_safe_public_http_url(&url) {
+                            self.show_toast(if self.is_en() {
+                                "🛡️ Blocked unsafe or non-public download URL."
+                            } else {
+                                "🛡️ Đã chặn đường dẫn tải xuống không hợp lệ."
+                            });
+                            return;
+                        }
+                        let active_cid = self
+                            .tabs
+                            .iter()
+                            .find(|t| t.id == self.active_tab_id)
+                            .map(|t| t.container_id.clone())
+                            .unwrap_or_else(|| self.settings.default_container_id.clone());
+                        let active_prof = self.containers.get_profile(&active_cid);
+                        let dl_relay_port = if !active_prof.proxy_url.is_empty() {
+                            match self
+                                .proxy_relays
+                                .sync_profile_proxy(&active_cid, &active_prof.proxy_url)
+                            {
+                                Ok(Some(p)) => Some(p),
+                                _ => {
+                                    self.show_toast(if self.is_en() {
+                                        "🛡️ Blocked download: profile proxy relay unavailable (fail-closed)."
+                                    } else {
+                                        "🛡️ Đã chặn tải xuống: Proxy hồ sơ không sẵn sàng (fail-closed)."
+                                    });
+                                    return;
+                                }
+                            }
+                        } else {
+                            None
+                        };
+                        let proxy = self.proxy.clone();
+                        self.downloader.start_turbo_download(
+                            url,
+                            Some(filename.clone()),
+                            dl_relay_port,
+                            move || {
+                                let _ = proxy.send_event(AppEvent::DownloaderStateUpdated);
+                            },
+                        );
+                        self.deck_open = true;
+                        self.deck_tab = "media".to_string();
+                        self.relayout();
+                        self.push_state_to_shell();
+                    } else {
+                        let msg = if self.is_en() {
+                            format!("🛡️ Blocked executable download: {filename}")
+                        } else {
+                            format!("🛡️ Đã chặn tải tệp thực thi: {filename}")
+                        };
+                        self.show_toast(&msg);
+                    }
+                }
+            }
         }
+    }
+
+    fn open_find_bar(&mut self) {
+        self.find_bar_open = true;
+        self.relayout();
+        self.push_state_to_shell();
+        let _ = self
+            .shell_webview
+            .evaluate_script("window.__bananaFocusFindInput && window.__bananaFocusFindInput();");
+    }
+
+    fn close_find_bar(&mut self) {
+        if !self.find_bar_open && self.find_total_matches == 0 {
+            return;
+        }
+        self.find_bar_open = false;
+        self.find_active_match = 0;
+        self.find_total_matches = 0;
+        if let Some(t) = self.tabs.iter().find(|t| t.id == self.active_tab_id) {
+            if let Some(ref wv) = t.webview {
+                let _ = wv.evaluate_script("window.__bananaClearFind && window.__bananaClearFind();");
+            }
+        }
+        self.relayout();
+        self.push_state_to_shell();
+    }
+
+    fn find_in_page(&mut self, query: &str, forward: bool, match_case: bool) {
+        let trimmed: String = query.chars().take(200).collect();
+        if trimmed.is_empty() {
+            self.find_active_match = 0;
+            self.find_total_matches = 0;
+            if let Some(t) = self.tabs.iter().find(|t| t.id == self.active_tab_id) {
+                if let Some(ref wv) = t.webview {
+                    let _ = wv.evaluate_script(
+                        "window.__bananaClearFind && window.__bananaClearFind();",
+                    );
+                }
+            }
+            self.push_state_to_shell();
+            return;
+        }
+        if let Some(t) = self.tabs.iter().find(|t| t.id == self.active_tab_id) {
+            if let Some(ref wv) = t.webview {
+                if let Ok(q_json) = serde_json::to_string(&trimmed) {
+                    let js = format!(
+                        "window.__bananaFindInPage && window.__bananaFindInPage({q_json}, {}, {});",
+                        if forward { "true" } else { "false" },
+                        if match_case { "true" } else { "false" }
+                    );
+                    let _ = wv.evaluate_script(&js);
+                }
+            }
+        }
+    }
+
+    fn print_active_tab(&mut self) {
+        self.eval_on_active_tab(
+            "window.print();",
+            "Open a webpage first to print or save as PDF.",
+            "Hãy mở một trang web trước khi in hoặc lưu PDF.",
+        );
+    }
+
+    fn zoom_active_tab(&mut self, action: &str) {
+        let mut next_pct = 100u16;
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == self.active_tab_id) {
+            let next = match action {
+                "in" => (t.zoom_level + 0.1).min(2.5),
+                "out" => (t.zoom_level - 0.1).max(0.5),
+                _ => 1.0,
+            };
+            t.zoom_level = (next * 100.0).round() / 100.0;
+            next_pct = (t.zoom_level * 100.0).round() as u16;
+            if let Some(ref wv) = t.webview {
+                let _ = wv.zoom(t.zoom_level);
+            }
+        }
+        self.push_state_to_shell();
+        let msg = if self.is_en() {
+            format!("🔍 Zoom: {next_pct}%")
+        } else {
+            format!("🔍 Thu phóng: {next_pct}%")
+        };
+        self.show_toast(&msg);
+    }
+
+    fn toggle_fullscreen(&mut self) {
+        self.is_fullscreen = !self.is_fullscreen;
+        self.window.set_fullscreen(if self.is_fullscreen {
+            Some(Fullscreen::Borderless(None))
+        } else {
+            None
+        });
+        self.relayout();
+        self.push_state_to_shell();
+    }
+
+    fn open_active_tab_devtools(&mut self) {
+        if !(cfg!(debug_assertions) || self.settings.enable_devtools) {
+            self.show_toast(if self.is_en() {
+                "🔒 Enable 'Developer Tools (F12)' in the ⋮ Menu first."
+            } else {
+                "🔒 Hãy bật 'Công cụ nhà phát triển (F12)' trong Menu ⋮ trước."
+            });
+            return;
+        }
+        if let Some(t) = self.tabs.iter().find(|t| t.id == self.active_tab_id) {
+            if let Some(ref wv) = t.webview {
+                wv.open_devtools();
+                return;
+            }
+        }
+        self.show_toast(if self.is_en() {
+            "Open a webpage tab first to inspect with DevTools."
+        } else {
+            "Hãy mở một trang web trước khi mở DevTools."
+        });
     }
 
     fn launch_or_queue_ytdlp(&mut self, target_url: String, audio_only: bool) {
@@ -4503,9 +4931,53 @@ impl BrowserApp {
                         "toggle_mute" => {
                             self.toggle_mute_tab(None);
                         }
+                        "find_in_page" => {
+                            self.open_find_bar();
+                        }
+                        "close_find_bar" => {
+                            self.close_find_bar();
+                        }
+                        "print_page" => {
+                            self.print_active_tab();
+                        }
+                        "reload_tab" => {
+                            self.eval_on_active_tab(
+                                "location.reload();",
+                                "Speed Dial is instant and always ready.",
+                                "Trang chủ tốc độ luôn sẵn sàng.",
+                            );
+                        }
+                        "reopen_closed_tab" => {
+                            self.undo_close_tab();
+                        }
+                        "toggle_fullscreen" => {
+                            self.toggle_fullscreen();
+                        }
+                        "open_devtools" => {
+                            self.open_active_tab_devtools();
+                        }
+                        "zoom_in" => {
+                            self.zoom_active_tab("in");
+                        }
+                        "zoom_out" => {
+                            self.zoom_active_tab("out");
+                        }
+                        "zoom_reset" => {
+                            self.zoom_active_tab("reset");
+                        }
                         _ => {}
                     }
                 }
+            }
+            "find_result" => {
+                if tab_id != self.active_tab_id || !self.verify_tab_ipc_nonce(tab_id, &val) {
+                    return;
+                }
+                self.find_active_match =
+                    val.get("active").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                self.find_total_matches =
+                    val.get("total").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                self.push_state_to_shell();
             }
             "open_new_tab" => {
                 // Background tabs must never spawn new tabs via untrusted webpage IPC.
@@ -4541,6 +5013,9 @@ impl BrowserApp {
                 );
             }
             "popup_blocked" => {
+                if !self.verify_tab_ipc_nonce(tab_id, &val) {
+                    return;
+                }
                 let blocked_url = val.get("url").and_then(|v| v.as_str()).unwrap_or("");
                 let reason = val
                     .get("reason")
@@ -4581,6 +5056,7 @@ impl BrowserApp {
                 let word_count = val.get("word_count").and_then(|v| v.as_u64()).unwrap_or(0);
                 let reading_mins = val
                     .get("reading_mins")
+                    .or_else(|| val.get("read_minutes"))
                     .and_then(|v| v.as_u64())
                     .unwrap_or(1);
                 let bullets: Vec<String> = val
@@ -4599,6 +5075,7 @@ impl BrowserApp {
                     "url": url_str,
                     "word_count": word_count,
                     "reading_mins": reading_mins,
+                    "read_minutes": reading_mins,
                     "bullets": bullets
                 });
                 if let Ok(safe_json) = serde_json::to_string(&safe_digest) {
@@ -4626,7 +5103,7 @@ impl BrowserApp {
                 }
             }
             "translate_request" => {
-                if tab_id != self.active_tab_id {
+                if tab_id != self.active_tab_id || !self.verify_tab_ipc_nonce(tab_id, &val) {
                     return;
                 }
                 let prev_jobs = self.active_translate_jobs.fetch_add(1, Ordering::AcqRel);
@@ -4799,6 +5276,9 @@ impl BrowserApp {
                 }
             }
             "media_detected" => {
+                if !self.verify_tab_ipc_nonce(tab_id, &val) {
+                    return;
+                }
                 let url = val.get("url").and_then(|v| v.as_str()).unwrap_or("");
                 let page_permalink = val
                     .get("page_permalink")
@@ -4868,6 +5348,9 @@ impl BrowserApp {
                 }
             }
             "shield_blocked" => {
+                if !self.verify_tab_ipc_nonce(tab_id, &val) {
+                    return;
+                }
                 let kind = val.get("kind").and_then(|v| v.as_str()).unwrap_or("AD");
                 let url = val.get("url").and_then(|v| v.as_str()).unwrap_or("");
                 let kb = val.get("kb").and_then(|v| v.as_u64()).unwrap_or(120).min(1024);
@@ -5332,8 +5815,31 @@ impl BrowserApp {
                     let _ = reply_tx.send(Err("Parameter `text` cannot be empty.".to_string()));
                     return;
                 }
+                let active_cid = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == self.active_tab_id)
+                    .map(|t| t.container_id.clone())
+                    .unwrap_or_else(|| self.settings.default_container_id.clone());
+                let active_prof = self.containers.get_profile(&active_cid);
+                let relay_port = if !active_prof.proxy_url.is_empty() {
+                    match self
+                        .proxy_relays
+                        .sync_profile_proxy(&active_cid, &active_prof.proxy_url)
+                    {
+                        Ok(Some(p)) => Some(p),
+                        _ => {
+                            let _ = reply_tx.send(Err(
+                                "Profile proxy relay unavailable (fail-closed).".to_string(),
+                            ));
+                            return;
+                        }
+                    }
+                } else {
+                    None
+                };
                 std::thread::spawn(move || {
-                    let res = translate_batch_native(&target_lang, &[text], None).map(|out| {
+                    let res = translate_batch_native(&target_lang, &[text], relay_port).map(|out| {
                         serde_json::json!({
                             "target_lang": target_lang,
                             "translated": out.into_iter().next().unwrap_or_default()
@@ -6602,8 +7108,8 @@ fn run_headless_self_test() -> i32 {
 
     println!("[32/33] P2 Defense-in-Depth (uxtheme System32 DLL Guard, Ephemeral Relay RAII, Full-Profile Panic Wipe, Frozen JS Bridges, High-Risk Extensions & 0600 Atomic Stores) -> verified=true");
 
-    // Stage 33: Shawn v1.0.0 Brand Assets (Hellgreen S-Snake) & Symlink-Escape Containment Check
-    assert_eq!(CURRENT_VERSION, "1.0.0", "Release version must be 1.0.0");
+    // Stage 33: Shawn v1.0.1 Brand Assets (Hellgreen S-Snake) & Symlink-Escape Containment Check
+    assert_eq!(CURRENT_VERSION, "1.0.1", "Release version must be 1.0.1");
     assert!(
         ui_html::SHELL_HTML.contains("#39FF14"),
         "Shell UI must use the Hellgreen (#39FF14) S-snake brand accent"
@@ -6634,67 +7140,178 @@ fn run_headless_self_test() -> i32 {
         let _ = std::fs::remove_dir_all(&tmp_sym_root);
     }
 
-    println!("[33/33] Shawn v1.0.0 Release Verification (Hellgreen S-Snake Assets, Version 1.0.0 & Symlink-Escape Guard) -> verified=true");
+    println!("[33/33] Shawn v1.0.1 Release Verification (Hellgreen S-Snake Assets, Version 1.0.1 & Symlink-Escape Guard) -> verified=true");
 
     println!("=== ALL 33 SELF-TESTS PASSED ===");
     0
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct CliInvocation {
+    control_args: Vec<String>,
+    self_test: bool,
+    mcp: bool,
+    uninstall: bool,
+    install: bool,
+    silent: bool,
+    no_launch: bool,
+    smoke_test: bool,
+    welcome_installed: bool,
+    open_url_mode: bool,
+    verify_ytdlp_url: Option<String>,
+    startup_url: Option<String>,
+}
+
+/// Hardened CLI parser (SEC-04):
+/// - Control flags (`--uninstall`, `--install`, `--mcp`, `--self-test`, etc.) are ONLY
+///   recognized before `--open-url`, `--`, or the first positional URL/file argument.
+/// - Once `--open-url`, `--`, or a positional argument is encountered, all trailing tokens
+///   are ignored as control flags so external protocol invocations cannot smuggle `--uninstall`.
+/// - `--verify-ytdlp` is strictly disabled in release builds.
+fn parse_cli_invocation(args: &[String]) -> CliInvocation {
+    let mut out = CliInvocation::default();
+    if let Some(bin) = args.first() {
+        out.control_args.push(bin.clone());
+    }
+    let mut idx = 1usize;
+    while idx < args.len() {
+        let arg = args[idx].as_str();
+        if arg == "--open-url" {
+            out.open_url_mode = true;
+            idx += 1;
+            if idx < args.len() && args[idx] == "--" {
+                idx += 1;
+            }
+            if idx < args.len() {
+                out.startup_url = Some(args[idx].clone());
+            }
+            break;
+        }
+        if arg == "--" {
+            idx += 1;
+            if idx < args.len() {
+                out.startup_url = Some(args[idx].clone());
+            }
+            break;
+        }
+        if arg.starts_with("--") {
+            match arg {
+                "--self-test" => {
+                    out.self_test = true;
+                    out.control_args.push(args[idx].clone());
+                }
+                "--mcp" => {
+                    out.mcp = true;
+                    out.control_args.push(args[idx].clone());
+                }
+                "--uninstall" => {
+                    out.uninstall = true;
+                    out.control_args.push(args[idx].clone());
+                }
+                "--install" => {
+                    out.install = true;
+                    out.control_args.push(args[idx].clone());
+                }
+                "--silent" => {
+                    out.silent = true;
+                    out.control_args.push(args[idx].clone());
+                }
+                "--no-launch" => {
+                    out.no_launch = true;
+                    out.control_args.push(args[idx].clone());
+                }
+                "--smoke-test" => {
+                    out.smoke_test = true;
+                    out.control_args.push(args[idx].clone());
+                }
+                "--welcome-installed" => {
+                    out.welcome_installed = true;
+                    out.control_args.push(args[idx].clone());
+                }
+                "--msix-mode" => {
+                    out.control_args.push(args[idx].clone());
+                }
+                "--verify-ytdlp" => {
+                    if cfg!(debug_assertions) {
+                        if let Some(next_url) = args.get(idx + 1) {
+                            out.verify_ytdlp_url = Some(next_url.clone());
+                        }
+                    }
+                    idx += 1;
+                }
+                _ => {}
+            }
+            idx += 1;
+            continue;
+        }
+        // First positional argument (direct URL/file or legacy protocol handler):
+        // stop parsing control flags immediately to block trailing argument injection.
+        out.startup_url = Some(args[idx].clone());
+        break;
+    }
+    out
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
-    if args.iter().any(|a| a == "--self-test") {
+    let cli = parse_cli_invocation(&args);
+    if cli.self_test {
         std::process::exit(run_headless_self_test());
     }
-    if args.iter().any(|a| a == "--mcp") {
+    if cli.mcp {
         let data_dir = resolve_app_data_dir();
         std::process::exit(run_mcp_stdio_server(&data_dir));
     }
-    if let Some(pos) = args.iter().position(|a| a == "--verify-ytdlp") {
-        if let Some(test_url) = args.get(pos + 1).cloned() {
-            let data_dir = resolve_app_data_dir();
-            let mgr = MediaDownloadManager::new(data_dir.clone());
-            let log_file = env::temp_dir().join("banana_verify_ytdlp_result.txt");
-            let _ = std::fs::remove_file(&log_file);
-            match mgr.start_ytdlp_extraction(test_url, false, None, || {}) {
-                Ok(_) => {
-                    for _ in 0..90 {
-                        std::thread::sleep(Duration::from_millis(500));
-                        let snap = mgr.snapshot(1);
-                        if let Some(j) = snap.jobs.first() {
-                            if j.status == "completed" {
-                                let _ = std::fs::write(
-                                    &log_file,
-                                    format!("COMPLETED|{}|{}|{} MB", j.filename, j.save_path, j.downloaded_mb),
-                                );
-                                std::process::exit(0);
-                            } else if j.status == "error" {
-                                let _ = std::fs::write(
-                                    &log_file,
-                                    format!("ERROR|{}", j.error.clone().unwrap_or_default()),
-                                );
-                                std::process::exit(2);
-                            }
+    #[cfg(debug_assertions)]
+    if let Some(test_url) = cli.verify_ytdlp_url.clone() {
+        let data_dir = resolve_app_data_dir();
+        let mgr = MediaDownloadManager::new(data_dir.clone());
+        let log_file = env::temp_dir().join("banana_verify_ytdlp_result.txt");
+        let _ = std::fs::remove_file(&log_file);
+        match mgr.start_ytdlp_extraction(test_url, false, None, || {}) {
+            Ok(_) => {
+                for _ in 0..90 {
+                    std::thread::sleep(Duration::from_millis(500));
+                    let snap = mgr.snapshot(1);
+                    if let Some(j) = snap.jobs.first() {
+                        if j.status == "completed" {
+                            let _ = std::fs::write(
+                                &log_file,
+                                format!(
+                                    "COMPLETED|{}|{}|{} MB",
+                                    j.filename, j.save_path, j.downloaded_mb
+                                ),
+                            );
+                            std::process::exit(0);
+                        } else if j.status == "error" {
+                            let _ = std::fs::write(
+                                &log_file,
+                                format!("ERROR|{}", j.error.clone().unwrap_or_default()),
+                            );
+                            std::process::exit(2);
                         }
                     }
-                    let _ = std::fs::write(&log_file, "TIMEOUT");
-                    std::process::exit(3);
                 }
-                Err(e) => {
-                    let _ = std::fs::write(&log_file, format!("START_ERR|{e}"));
-                    std::process::exit(1);
-                }
+                let _ = std::fs::write(&log_file, "TIMEOUT");
+                std::process::exit(3);
+            }
+            Err(e) => {
+                let _ = std::fs::write(&log_file, format!("START_ERR|{e}"));
+                std::process::exit(1);
             }
         }
     }
-    let is_msix_store = detect_msix_store_environment(&args);
-    let silent_flag = args.iter().any(|a| a == "--silent");
-    let no_launch_flag = args.iter().any(|a| a == "--no-launch");
+    init_browser_job_object();
 
-    if !is_msix_store && args.iter().any(|a| a == "--uninstall") {
+    let is_msix_store = detect_msix_store_environment(&cli.control_args);
+    let silent_flag = cli.silent;
+    let no_launch_flag = cli.no_launch;
+
+    if !is_msix_store && !cli.open_url_mode && cli.uninstall {
         std::process::exit(run_uninstall(silent_flag));
     }
 
-    if !is_msix_store && should_run_installer_mode(&args) {
+    if !is_msix_store && !cli.open_url_mode && should_run_installer_mode(&cli.control_args) {
         std::process::exit(run_one_click_install(
             CURRENT_VERSION,
             silent_flag,
@@ -6722,12 +7339,8 @@ fn main() {
         std::thread::spawn(move || cleanup_old_update_files(&gc_data_dir));
     }
 
-    let is_smoke_test = args.iter().any(|a| a == "--smoke-test");
-    let cli_startup_url = args
-        .iter()
-        .skip(1)
-        .find(|a| !a.starts_with("--"))
-        .cloned();
+    let is_smoke_test = cli.smoke_test;
+    let cli_startup_url = cli.startup_url.clone();
 
     // Single-Instance Default Browser Forwarding: if Banana Browser is already open and the user
     // clicks an external link (Zalo, Messenger, Office, Explorer `.html`), open it in a new tab of
@@ -6795,7 +7408,7 @@ fn main() {
         .expect("Failed to build Shawn Shell WebView");
 
     // Non-intrusive Silent GitHub Release Check 5 seconds after startup (standalone only; Store handles MSIX updates)
-    if !is_msix_store && settings.auto_check_updates && !args.iter().any(|a| a == "--smoke-test") {
+    if !is_msix_store && settings.auto_check_updates && !is_smoke_test {
         let proxy_upd = proxy.clone();
         let upd_data_dir = data_dir.clone();
         std::thread::spawn(move || {
@@ -6838,12 +7451,9 @@ fn main() {
             app.navigate_active_tab(first_url);
         }
     }
-    let welcome_installed = args.iter().any(|a| a == "--welcome-installed");
+    let welcome_installed = cli.welcome_installed;
 
-    let smoke_exit_after = args
-        .iter()
-        .any(|a| a == "--smoke-test")
-        .then(|| Instant::now() + Duration::from_secs(3));
+    let smoke_exit_after = is_smoke_test.then(|| Instant::now() + Duration::from_secs(3));
 
     let mut next_watchdog = Instant::now() + Duration::from_millis(1200);
     let mut initial_synced = false;
@@ -6931,6 +7541,25 @@ fn main() {
                         }
                         app.push_state_to_shell();
                     }
+                }
+                AppEvent::TabLoadStateChanged { tab_id, is_loading } => {
+                    if let Some(t) = app.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        if t.is_loading != is_loading {
+                            t.is_loading = is_loading;
+                            app.push_state_to_shell();
+                        }
+                    }
+                }
+                AppEvent::DangerousDownloadPrompted { url, filename } => {
+                    app.pending_dangerous_download = Some((url, filename.clone()));
+                    app.relayout();
+                    app.push_state_to_shell();
+                    let msg = if app.is_en() {
+                        format!("⚠️ Executable download paused for confirmation: {filename}")
+                    } else {
+                        format!("⚠️ Đã tạm dừng tải tệp thực thi nguy hiểm chờ xác nhận: {filename}")
+                    };
+                    app.show_toast(&msg);
                 }
                 AppEvent::TabUrlChanged { tab_id, url } => {
                     if !url.starts_with("about:blank") && !url.starts_with("data:") {
@@ -7314,7 +7943,7 @@ mod security_and_e2e_tests {
 
     #[test]
     fn scenario_01_v1_branding_hellgreen_snake_icons_and_clean_docs() {
-        assert_eq!(CURRENT_VERSION, "1.0.0");
+        assert_eq!(CURRENT_VERSION, "1.0.1");
 
         // Verify 64x64 RGBA embedded window icon has vivid Hellgreen pixels
         let rgba = include_bytes!("../assets/icon_64.rgba");
@@ -7917,4 +8546,340 @@ mod security_and_e2e_tests {
     fn scenario_12_full_33_stage_headless_self_test_e2e() {
         assert_eq!(run_headless_self_test(), 0);
     }
+
+    #[test]
+    fn scenario_13_phase1_critical_and_high_security_regressions() {
+        use std::io::{Read, Write};
+        use std::net::{IpAddr, TcpListener, TcpStream};
+
+        // SEC-01: Prototype-pollution-resistant JSON & null-prototype IPC wrappers + exact host matching
+        assert!(CONTENT_ENHANCER_JS.contains("__bananaSafeJson"));
+        assert!(CONTENT_ENHANCER_JS.contains("__bananaObjCreate"));
+        assert!(CONTENT_ENHANCER_JS.contains("__bananaSendPrivilegedIpc"));
+        assert!(CONTENT_ENHANCER_JS.contains("__bananaIsHostOrSub"));
+        assert!(!CONTENT_ENHANCER_JS.contains("host.includes('x.com')"));
+
+        // SEC-02: Multi-byte UTF-8 URL truncation in ShieldEngine::push_log must never panic
+        let dir = unique_temp_dir("phase1_sec");
+        let shield = ShieldEngine::new(&dir);
+        let utf8_url = format!(
+            "https://example.com/{}tiếng-việt-🚀-siêu-dài-không-được-panic-khi-cắt-chuỗi",
+            "a".repeat(70)
+        );
+        shield.record_dom_ad_blocked("AD", &utf8_url, 16);
+        shield.record_popup_blocked(&utf8_url, &utf8_url, "click_hijack");
+        let snap = shield.snapshot();
+        assert!(snap.recent_logs.len() >= 2);
+
+        // UTF-8 case-folding byte-length change in BookmarkManager::rename_folder_in must never panic
+        let mut bm = BookmarkManager::load(&dir);
+        assert!(bm.add_deduped_in("personal", "U1", "https://example.com/u1", "İ/Sub"));
+        let (_, renamed) = bm.rename_folder_in("personal", "İ", "I_Renamed").unwrap();
+        assert!(renamed >= 1);
+
+        // SEC-03: bab_read_page password redaction excludes el.value from label and detects autocomplete password
+        assert!(CONTENT_ENHANCER_JS.contains("isPasswordField"));
+        assert!(CONTENT_ENHANCER_JS.contains("autocomplete"));
+
+        // SEC-04: CLI argument injection cannot smuggle --uninstall/--install/--mcp/--self-test after --open-url or positional URL
+        let smuggled_open_url: Vec<String> = vec![
+            "Shawn.exe".into(),
+            "--open-url".into(),
+            "--".into(),
+            "https://example.com".into(),
+            "--uninstall".into(),
+            "--silent".into(),
+            "--install".into(),
+            "--mcp".into(),
+            "--self-test".into(),
+        ];
+        let parsed = parse_cli_invocation(&smuggled_open_url);
+        assert!(parsed.open_url_mode);
+        assert!(!parsed.uninstall);
+        assert!(!parsed.install);
+        assert!(!parsed.mcp);
+        assert!(!parsed.self_test);
+        assert!(!parsed.silent);
+        assert_eq!(parsed.startup_url.as_deref(), Some("https://example.com"));
+        assert!(!should_run_installer_mode(&parsed.control_args));
+
+        let smuggled_legacy: Vec<String> = vec![
+            "Shawn.exe".into(),
+            "https://example.com".into(),
+            "--uninstall".into(),
+            "--silent".into(),
+        ];
+        let parsed_legacy = parse_cli_invocation(&smuggled_legacy);
+        assert!(!parsed_legacy.uninstall);
+        assert!(!parsed_legacy.silent);
+        assert_eq!(
+            parsed_legacy.startup_url.as_deref(),
+            Some("https://example.com")
+        );
+
+        // SEC-05: High-risk Windows executable extensions expanded
+        for risky in [
+            "invoice.msc",
+            "addon.xll",
+            "update.appinstaller",
+            "corp.rdp",
+            "doc.mht",
+            "doc.mhtml",
+            "module.psd1",
+            "macro.xlam",
+        ] {
+            assert!(
+                is_high_risk_executable_path(Path::new(risky)),
+                "Expected {risky} to be flagged as high-risk"
+            );
+        }
+
+        // SEC-06: Shell UI HTML must not interpolate raw downloads_dir into innerHTML and must guard SVG_ICONS
+        assert!(!ui_html::SHELL_HTML.contains("${m.downloads_dir}"));
+        assert!(ui_html::SHELL_HTML.contains("hasOwnProperty.call(SVG_ICONS"));
+
+        // SEC-07: OTA updater publisher thumbprint pinning + repository-scoped update URL allowlist
+        assert!(updater::enforce_authenticode_signer_policy(
+            AuthenticodeStatus::ValidSigned,
+            Some("aaaa1111"),
+            AuthenticodeStatus::ValidSigned,
+            Some("aaaa1111"),
+        )
+        .is_ok());
+        assert!(updater::enforce_authenticode_signer_policy(
+            AuthenticodeStatus::ValidSigned,
+            Some("aaaa1111"),
+            AuthenticodeStatus::ValidSigned,
+            Some("bbbb2222"),
+        )
+        .is_err());
+        assert!(updater::enforce_authenticode_signer_policy(
+            AuthenticodeStatus::ValidSigned,
+            Some("aaaa1111"),
+            AuthenticodeStatus::ValidSigned,
+            None,
+        )
+        .is_err());
+        assert!(updater::enforce_authenticode_signer_policy(
+            AuthenticodeStatus::ValidSigned,
+            Some("aaaa1111"),
+            AuthenticodeStatus::Unsigned,
+            None,
+        )
+        .is_err());
+        assert!(updater::enforce_authenticode_signer_policy(
+            AuthenticodeStatus::Unsigned,
+            None,
+            AuthenticodeStatus::InvalidOrUntrusted,
+            None,
+        )
+        .is_err());
+        assert!(is_trusted_update_url(
+            "https://github.com/VinceTS/Banana-Browser/releases/download/v1.0.1/Shawn.exe"
+        ));
+        assert!(is_trusted_update_url(
+            "https://api.github.com/repos/VinceTS/Banana-Browser/releases/latest"
+        ));
+        assert!(!is_trusted_update_url(
+            "https://github.com/attacker/evil-repo/releases/download/v9.9.9/Shawn.exe"
+        ));
+        assert!(!is_trusted_update_url(
+            "https://github.com:8443/VinceTS/Banana-Browser/releases/download/v1.0.1/Shawn.exe"
+        ));
+
+        // SEC-08: Remote file:// UNC/SMB guard, extended SSRF IP/hostname checks, fail-closed DNS & DoH status checks
+        assert!(!BrowserApp::is_allowed_external_cli_url(
+            "file://attacker.example/share/doc.html"
+        ));
+        assert!(BrowserApp::is_allowed_external_cli_url(
+            "file:///C:/Users/demo/invoice.pdf"
+        ));
+        for blocked_ip in [
+            "0.1.2.3",
+            "198.18.0.1",
+            "240.0.0.1",
+            "64:ff9b::1",
+            "2002::1",
+            "::ffff:127.0.0.1",
+        ] {
+            let ip: IpAddr = blocked_ip.parse().unwrap();
+            assert!(
+                !downloader::is_safe_public_ip(ip),
+                "Expected IP {blocked_ip} to be blocked"
+            );
+        }
+        assert!(downloader::is_safe_public_ip("93.184.216.34".parse().unwrap()));
+        assert!(!is_safe_public_http_url("http://intranet/admin"));
+        assert!(!is_safe_public_http_url("http://router.lan/"));
+        assert!(!is_safe_public_http_url("http://box.home.arpa/"));
+        assert!(!downloader::is_safe_public_http_url_resolved(
+            "https://definitely-nonexistent-host.invalid/file.mp4"
+        ));
+        assert!(dns::parse_doh_json_ipv4(r#"{"Status":3,"Answer":[{"type":1,"data":"93.184.216.34","TTL":60}]}"#).is_none());
+        assert!(dns::parse_doh_json_ipv4(r#"{"Status":0,"Answer":[{"type":1,"data":"0.0.0.0","TTL":60}]}"#).is_none());
+        assert!(dns::parse_doh_json_ipv4(r#"{"Status":0,"Answer":[{"type":1,"data":"127.0.0.1","TTL":60}]}"#).is_none());
+        assert_eq!(
+            dns::parse_doh_json_ipv4(r#"{"Status":0,"Answer":[{"type":1,"data":"93.184.216.34","TTL":120}]}"#),
+            Some(("93.184.216.34".parse().unwrap(), 120))
+        );
+
+        // SEC-09: Local proxy relay rejects origin-form (anti-DNS-rebinding) requests with 403 Forbidden
+        let dummy_upstream = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dummy_port = dummy_upstream.local_addr().unwrap().port();
+        let relays = ProxyRelayManager::new();
+        let relay_port = relays
+            .sync_profile_proxy("sec09_test", &format!("http://127.0.0.1:{dummy_port}"))
+            .unwrap()
+            .unwrap();
+        let mut client = TcpStream::connect(("127.0.0.1", relay_port)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        client
+            .write_all(b"GET /local-secret HTTP/1.1\r\nHost: evil.rebind\r\n\r\n")
+            .unwrap();
+        let mut resp_buf = [0u8; 256];
+        let n = client.read(&mut resp_buf).unwrap_or(0);
+        let resp_str = String::from_utf8_lossy(&resp_buf[..n]);
+        assert!(
+            resp_str.contains("403"),
+            "Expected 403 Forbidden for origin-form DNS-rebinding request, got: {resp_str}"
+        );
+        drop(relays);
+        drop(dummy_upstream);
+
+        // SEC-10: Container ID traversal in profiles.json is stripped on load and sanitized in container_dir()
+        let c_dir = unique_temp_dir("sec10_container");
+        std::fs::write(
+            c_dir.join("profiles.json"),
+            r##"[{"id":"../../escape","name":"Evil","icon":"x","color":"#000","accent_bg":"#000","ephemeral":false,"proxy_url":"","ai_unlocked":false}]"##,
+        )
+        .unwrap();
+        let cm = ContainerManager::new(c_dir.clone());
+        assert!(
+            cm.profiles.iter().all(|p| !p.id.contains("..")),
+            "Traversal profile ID must be stripped on load"
+        );
+        let safe_path = cm.container_dir("../../escape");
+        assert!(
+            safe_path.starts_with(c_dir.join("containers")),
+            "container_dir must stay confined under containers/, got {:?}",
+            safe_path
+        );
+
+        // TLD popup-allowlist guard: www.com must not normalize to bare TLD `com`
+        assert_eq!(normalize_host_key("https://www.com"), "www.com");
+        assert_eq!(normalize_host_key("https://www.example.com"), "example.com");
+        let mut cfg = AppSettings::default();
+        assert!(cfg.toggle_popup_allow_host("com").is_none());
+        cfg.popup_allow_hosts.push("com".to_string());
+        assert!(!cfg.is_popup_host_allowed("https://evil.com/pop"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&c_dir);
+    }
+
+    #[test]
+    fn scenario_14_phase2_daily_driver_features_and_qa_fixes() {
+        let dir = unique_temp_dir("phase2_qa");
+
+        // 1. Tightened OAuth/Payment popup classifier: known providers pass, arbitrary /oauth domains BLOCKED
+        let shield = ShieldEngine::new(&dir);
+        assert!(shield
+            .evaluate_popup_request(
+                "https://app.example/login",
+                "https://accounts.google.com/o/oauth2/v2/auth",
+                false,
+                "strict",
+                &[],
+            )
+            .is_ok());
+        assert!(shield
+            .evaluate_popup_request(
+                "https://app.example/login",
+                "https://discord.com/oauth2/authorize?client_id=1",
+                false,
+                "strict",
+                &[],
+            )
+            .is_ok());
+        assert!(shield
+            .evaluate_popup_request(
+                "https://news.example/article",
+                "https://evil-popunder-ads.biz/oauth/authorize",
+                false,
+                "strict",
+                &[],
+            )
+            .is_err());
+        assert!(shield
+            .evaluate_popup_request(
+                "https://news.example/article",
+                "https://evil-popunder-ads.biz/sso/login",
+                false,
+                "smart",
+                &[],
+            )
+            .is_err());
+        // Safe RFC-2606 .invalid phishing test domain is caught offline
+        assert!(shield.is_phishing_url("https://vietcombank-verify-login.invalid/auth"));
+
+        // 2. Real OAuth child popup preservation, Find-in-Page, Hover URL Preview, and shortcuts in CONTENT_ENHANCER_JS
+        assert!(CONTENT_ENHANCER_JS.contains("__bananaNativeOpen"));
+        assert!(CONTENT_ENHANCER_JS.contains("__bananaFindInPage"));
+        assert!(CONTENT_ENHANCER_JS.contains("__bananaClearFind"));
+        assert!(CONTENT_ENHANCER_JS.contains("attachShadow({ mode: 'closed' })"));
+        assert!(CONTENT_ENHANCER_JS.contains("action: 'find_in_page'"));
+        assert!(CONTENT_ENHANCER_JS.contains("action: 'print_page'"));
+        assert!(CONTENT_ENHANCER_JS.contains("action: 'reload_tab'"));
+        assert!(CONTENT_ENHANCER_JS.contains("action: 'reopen_closed_tab'"));
+        assert!(CONTENT_ENHANCER_JS.contains("action: 'toggle_fullscreen'"));
+        assert!(CONTENT_ENHANCER_JS.contains("action: 'open_devtools'"));
+        assert!(CONTENT_ENHANCER_JS.contains("action: 'zoom_in'"));
+
+        // 3. Shell UI daily-driver controls & QA fixes
+        assert!(ui_html::SHELL_HTML.contains("id=\"find-bar\""));
+        assert!(ui_html::SHELL_HTML.contains("id=\"danger-dl-bar\""));
+        assert!(ui_html::SHELL_HTML.contains("id=\"page-load-bar\""));
+        assert!(ui_html::SHELL_HTML.contains("id=\"zoom-pill\""));
+        assert!(ui_html::SHELL_HTML.contains("id=\"menu-devtools-toggle\""));
+        assert!(ui_html::SHELL_HTML.contains("type: 'open_url_in_new_tab'"));
+        assert!(ui_html::SHELL_HTML.contains("type: 'cancel_download'"));
+        assert!(ui_html::SHELL_HTML.contains("digest.reading_mins"));
+        assert!(!ui_html::SHELL_HTML.contains("vietcombank-verify-login.com"));
+
+        // 4. Homepage defaults point to VinceTS/Banana-Browser and safe .invalid phishing test URL
+        let hp = HomepageManager::load(&dir);
+        let en_items = hp.items_for("personal", "en", false);
+        assert!(en_items
+            .iter()
+            .any(|i| i.url == "https://github.com/VinceTS/Banana-Browser"));
+        assert!(en_items
+            .iter()
+            .all(|i| !i.url.contains("duongbirken2510")));
+        assert!(en_items
+            .iter()
+            .any(|i| i.url == "https://vietcombank-verify-login.invalid/auth"));
+
+        // 5. AppSettings enable_devtools defaults to false and persists cleanly
+        let mut cfg = AppSettings::default();
+        assert!(!cfg.enable_devtools);
+        cfg.enable_devtools = true;
+        cfg.save(&dir);
+        let reloaded = AppSettings::load(&dir);
+        assert!(reloaded.enable_devtools);
+
+        // 6. MediaDownloadManager cancel_job API and speed/ETA fields on snapshot
+        let dm = MediaDownloadManager::new(dir.clone());
+        assert!(!dm.cancel_job(999_999));
+        let snap = dm.snapshot(1);
+        assert_eq!(snap.active_downloads_count, 0);
+
+        // 7. Job object initializer callable without panic
+        init_browser_job_object();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
+
+

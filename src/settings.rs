@@ -167,6 +167,9 @@ pub struct AppSettings {
     /// Advertise W3C Global Privacy Control (`navigator.globalPrivacyControl = true`). Default: `true`.
     #[serde(default = "default_true")]
     pub global_privacy_control: bool,
+    /// Allow opening Chromium/WebView2 DevTools (F12 / Inspect) on content tabs in release builds. Default: `false`.
+    #[serde(default)]
+    pub enable_devtools: bool,
 }
 
 fn default_lang() -> String {
@@ -212,6 +215,13 @@ pub fn normalize_host_key(raw: &str) -> String {
             .ok()
             .and_then(|u| u.host_str().map(|s| s.to_string()))
             .unwrap_or_default()
+    } else if trimmed.starts_with('[') {
+        trimmed
+            .split(']')
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('[')
+            .to_string()
     } else {
         trimmed
             .split('/')
@@ -222,10 +232,13 @@ pub fn normalize_host_key(raw: &str) -> String {
             .unwrap_or("")
             .to_string()
     };
-    host_part
-        .trim_start_matches("www.")
-        .trim_matches('.')
-        .to_string()
+    let clean = host_part.trim_matches('.');
+    // Only strip leading `www.` when a multi-label domain remains (prevents `www.com` -> `com` TLD wildcard!)
+    let without_www = match clean.strip_prefix("www.") {
+        Some(rest) if rest.contains('.') => rest,
+        _ => clean,
+    };
+    without_www.trim_matches('.').to_string()
 }
 
 fn is_local_or_lan_host(host: &str) -> bool {
@@ -285,6 +298,7 @@ impl Default for AppSettings {
             site_permissions: HashMap::new(),
             tracking_prevention_level: default_tracking_prevention(),
             global_privacy_control: true,
+            enable_devtools: false,
         }
     }
 }
@@ -395,15 +409,15 @@ impl AppSettings {
         if key.is_empty() {
             return false;
         }
-        self.popup_allow_hosts
-            .iter()
-            .any(|allowed| key == *allowed || key.ends_with(&format!(".{allowed}")))
+        self.popup_allow_hosts.iter().any(|allowed| {
+            allowed.contains('.') && (key == *allowed || key.ends_with(&format!(".{allowed}")))
+        })
     }
 
     /// Toggles a host in `popup_allow_hosts`. Returns `Some(true)` if added, `Some(false)` if removed.
     pub fn toggle_popup_allow_host(&mut self, raw_url_or_host: &str) -> Option<(String, bool)> {
         let key = normalize_host_key(raw_url_or_host);
-        if key.is_empty() {
+        if key.is_empty() || !key.contains('.') {
             return None;
         }
         if let Some(pos) = self.popup_allow_hosts.iter().position(|h| *h == key) {

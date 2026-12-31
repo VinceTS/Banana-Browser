@@ -1,35 +1,36 @@
-# Shawn `v1.0.0` — Initial Windows x64 Release
+# Shawn `v1.0.1` — Security Hardening & Daily-Driver Release
 
 <p align="center">
   <img src="assets/shawn_icon_256.png" alt="Shawn Logo" width="104" height="104" />
 </p>
 
-**Shawn `v1.0.0`** is the initial public release of **Shawn** — an ultra-lightweight, security-hardened Rust desktop browser built exclusively for **Windows 10/11 (x64)** with a hellgreen S-serpent identity, Evergreen WebView2 rendering, `0-MB` tab hibernation, 24 isolated multi-account profiles, and a built-in profile-sandboxed AI MCP server.
+**Shawn `v1.0.1`** delivers a comprehensive Critical/High security audit remediation alongside core daily-driver browsing features for **Windows 10/11 (x64)** — including real OAuth/payment pop-up support, Find in Page (`Ctrl+F`), Print/PDF (`Ctrl+P`), Zoom UI, Download Cancellation with live speed/ETA, executable download confirmation, and anti-PID-reuse process tracking.
 
 ---
 
 ## Windows Release Artifacts
-- **`Shawn-Setup-x64.exe`** *(Recommended)* — 1-Click Zero-UAC Windows installer (`%LOCALAPPDATA%\Programs\Shawn\Shawn.exe`), creating Desktop & Start Menu shortcuts and registering Shawn as a Windows Default Browser.
+- **`Shawn-Setup-x64.exe`** *(Recommended)* — 1-Click Zero-UAC Windows installer (`%LOCALAPPDATA%\Programs\Shawn\Shawn.exe`), creating Desktop & Start Menu shortcuts and registering Shawn as a Windows Default Browser (`--open-url -- "%1"`).
 - **`Shawn-Portable-x64.exe`** — Standalone portable executable (`Shawn.exe --mcp` ready out of the box).
 - **`Shawn-Windows-x64.exe`** — Standard standalone Windows x64 binary for OTA updates.
 - **`SHA256SUMS.txt`** — Cryptographic SHA-256 checksums for all release binaries.
 
 ---
 
-## Highlights in `v1.0.0`
+## What's New in `v1.0.1`
 
-- **Ultra-Lightweight Native Rust Core + `0-MB` Sleeping Tabs**: `~16 MB` shell footprint, Win32 `EmptyWorkingSet`, `EcoQoS`, Gaming RAM Caps (`500 MB / 800 MB / 1.2 GB`), and Audio-Only Mode.
-- **End-to-End Security & Privacy Hardening (P0 + P1 + P2)**:
-  - Strict Shell CSP (`img-src data:; connect-src 'none'`), isolated in-tab raster-only favicons, tamper-resistant frozen JS bridges, and 256-bit per-tab nonces.
-  - Fail-closed per-profile `HTTP`/`SOCKS5` proxy relays with DPAPI fail-closed encryption, memory zeroization, and full proxy routing across tabs, translator, and `yt-dlp`.
-  - System32-pinned binary & DLL loading (CWE-427 safe), per-hop HTTPS host allowlists, DNS-resolved SSRF guards, RLO filename sanitization, NTFS `Mark-of-the-Web`, and SHA-256 + Authenticode OTA verification.
-  - `StrictOriginIsolation`, native WebView2 Tracking Prevention, W3C GPC, Per-Site Permission Firewall, HTTPS-First, IDN Homograph Guard, Live Phishing Feed, and Full-Profile Panic Wipe.
-- **Productivity & AI**:
-  - 24 isolated profiles with drag-and-drop reordering, 1-click Microsoft Edge / Chrome / Brave / Cốc Cốc bookmark import, CSP-immune native Rust Translator (`EN ↔ VI`), 4-thread Turbo Media Downloader, and zero-Node.js Rust MCP Server (`--mcp`).
+### Security Hardening (Critical & High Remediation)
+- **IPC & Bridge Defense**: Null-prototype JSON serialization immune to `Object.prototype` hijacking, exact host matching, and mandatory 256-bit per-tab nonce verification across all privileged tab IPC messages.
+- **Crash & Injection Fixes**: Char-safe UTF-8 handling in shield logs & Unicode bookmark folder renames, MCP password redaction fix (`bab_read_page`), hardened CLI parser blocking protocol argument injection, CWD-isolated `yt-dlp` (`--ignore-config`, `--proto -all,+http,+https`) and `System32`-pinned uninstaller, and Shell UI `.textContent` XSS fix.
+- **Network, Proxy & OTA Security**: Fail-closed profile proxy routing for Turbo downloads and MCP translation, fail-closed DNS-resolved SSRF and DoH checks, local proxy DNS-rebinding (`403 Forbidden`) and header-smuggling rejection, remote UNC `file://` blocking, container ID traversal validation, full-chain Authenticode revocation checking (`WTD_REVOKE_WHOLECHAIN`) + leaf signer SHA-256 thumbprint pinning, and repository-scoped HTTPS-443 update URL enforcement.
+
+### Daily-Driver Features & QA Fixes
+- **Real OAuth & Payment Pop-ups**: Preserves live `window.opener` and `postMessage()` for trusted SSO/payment pop-ups while closing the arbitrary-domain `/oauth` popup bypass.
+- **Core Browser Ergonomics**: Non-mutating **Find in Page (`Ctrl+F`)**, **Print / Save as PDF (`Ctrl+P`)**, **Zoom controls (`Ctrl++`/`-`/`0`)** with Omnibox badge, **Fullscreen (`F11`)**, **Reload (`F5`/`Ctrl+R`)** with animated loading bar & Stop toggle, **20-tab Closed Tab Stack (`Ctrl+Shift+T`)**, closed-Shadow-DOM **Link Hover URL Preview**, and opt-in **Developer Tools (`F12`)**.
+- **Downloads & Reliability**: Live download **Cancel**, real-time speed (`MB/s`) & ETA, confirmation banner for drive-by high-risk executables, Page Digest `reading_mins` fix, atomic middle-click bookmark opening, safe `.invalid` phishing test URLs, and Windows `GetProcessTimes` + Job Object process protection.
 
 ---
 
 ## Verification
-- Windows target typecheck (`x86_64-pc-windows-gnu`): **PASS (0 errors)**
-- Automated Security & E2E Scenarios (`cargo test`): **12/12 scenarios PASS**
+- Windows target typecheck (`x86_64-pc-windows-gnu`): **PASS (0 errors, 0 warnings)**
+- Automated Security & E2E Scenarios (`cargo test`): **14/14 scenarios PASS**
 - Headless Engine & Security Self-Test (`shawn --self-test`): **33/33 stages PASS**

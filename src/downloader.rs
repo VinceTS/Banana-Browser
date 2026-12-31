@@ -13,9 +13,9 @@ use std::net::{IpAddr, ToSocketAddrs};
 use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use url::Url;
 #[cfg(target_os = "windows")]
 use windows::core::{HSTRING, PCWSTR};
@@ -23,8 +23,9 @@ use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WinHttpSetOption, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
-    WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
+    WinHttpSetOption, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    WINHTTP_ACCESS_TYPE_NAMED_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
+    WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
     WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_CONTENT_RANGE, WINHTTP_QUERY_FLAG_NUMBER,
     WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
 };
@@ -82,10 +83,12 @@ pub struct DownloadJobSnapshot {
     pub filename: String,
     pub save_path: String,
     pub mode_label: String,
-    /// `"downloading"` | `"completed"` | `"error"`
+    /// `"downloading"` | `"completed"` | `"cancelled"` | `"error"`
     pub status: String,
     pub downloaded_mb: f64,
     pub total_mb: f64,
+    pub speed_mbps: f64,
+    pub eta_secs: Option<u64>,
     pub progress_pct: u8,
     pub threads: u8,
     pub finished_at: u64,
@@ -137,6 +140,8 @@ struct DownloadJobInternal {
     status: String,
     downloaded_bytes: Arc<AtomicU64>,
     total_bytes: Arc<AtomicU64>,
+    started_at: Instant,
+    cancel_flag: Arc<AtomicBool>,
     progress_override: Option<u8>,
     threads: u8,
     finished_at: u64,
@@ -222,6 +227,8 @@ impl MediaDownloadManager {
                         status,
                         downloaded_bytes: Arc::new(AtomicU64::new(rec.size_bytes)),
                         total_bytes: Arc::new(AtomicU64::new(rec.size_bytes)),
+                        started_at: Instant::now(),
+                        cancel_flag: Arc::new(AtomicBool::new(false)),
                         progress_override: pct,
                         threads: 1,
                         finished_at: rec.finished_at,
@@ -481,6 +488,8 @@ impl MediaDownloadManager {
                 status: "completed".to_string(),
                 downloaded_bytes: Arc::new(AtomicU64::new(size_bytes)),
                 total_bytes: Arc::new(AtomicU64::new(size_bytes)),
+                started_at: Instant::now(),
+                cancel_flag: Arc::new(AtomicBool::new(false)),
                 progress_override: Some(100),
                 threads: 1,
                 finished_at: now_unix_secs(),
@@ -488,6 +497,26 @@ impl MediaDownloadManager {
             });
         }
         persist_download_jobs(&self.data_dir, &self.jobs);
+    }
+
+    /// Cancels an in-flight download job cleanly (stopping worker threads / yt-dlp and cleaning temp files).
+    pub fn cancel_job(&self, job_id: u64) -> bool {
+        let mut cancelled = false;
+        if let Ok(mut list) = self.jobs.lock() {
+            if let Some(j) = list.iter_mut().find(|x| x.id == job_id) {
+                if j.status == "downloading" {
+                    j.cancel_flag.store(true, Ordering::Release);
+                    j.status = "cancelled".to_string();
+                    j.finished_at = now_unix_secs();
+                    j.error = Some("Cancelled by user".to_string());
+                    cancelled = true;
+                }
+            }
+        }
+        if cancelled {
+            persist_download_jobs(&self.data_dir, &self.jobs);
+        }
+        cancelled
     }
 
     pub fn snapshot(&self, active_tab_id: u64) -> MediaDownloaderSnapshot {
@@ -529,6 +558,19 @@ impl MediaDownloadManager {
                         } else {
                             0
                         };
+                        let (speed_mbps, eta_secs) = if j.status == "downloading" && dl > 0 {
+                            let elapsed = j.started_at.elapsed().as_secs_f64().max(0.25);
+                            let bps = (dl as f64) / elapsed;
+                            let mbps = round2(bps / (1024.0 * 1024.0));
+                            let eta = if tot > dl && bps > 1024.0 {
+                                Some(((tot - dl) as f64 / bps).ceil() as u64)
+                            } else {
+                                None
+                            };
+                            (mbps, eta)
+                        } else {
+                            (0.0, None)
+                        };
                         let file_exists = j.status == "downloading" || j.save_path.exists();
                         let is_executable_risk = is_high_risk_executable_path(&j.save_path);
                         DownloadJobSnapshot {
@@ -539,6 +581,8 @@ impl MediaDownloadManager {
                             status: j.status.clone(),
                             downloaded_mb: round2(dl as f64 / (1024.0 * 1024.0)),
                             total_mb: round2(tot as f64 / (1024.0 * 1024.0)),
+                            speed_mbps,
+                            eta_secs,
                             progress_pct: pct,
                             threads: j.threads,
                             finished_at: j.finished_at,
@@ -568,6 +612,7 @@ impl MediaDownloadManager {
         self: &Arc<Self>,
         raw_url: String,
         suggested_title: Option<String>,
+        relay_port: Option<u16>,
         on_notify: F,
     ) -> u64
     where
@@ -593,6 +638,7 @@ impl MediaDownloadManager {
         let job_id = self.next_job_id.fetch_add(1, Ordering::Relaxed);
         let dl_counter = Arc::new(AtomicU64::new(0));
         let tot_counter = Arc::new(AtomicU64::new(0));
+        let cancel_flag = Arc::new(AtomicBool::new(false));
 
         if let Ok(mut list) = self.jobs.lock() {
             list.push(DownloadJobInternal {
@@ -607,6 +653,8 @@ impl MediaDownloadManager {
                 status: "downloading".to_string(),
                 downloaded_bytes: dl_counter.clone(),
                 total_bytes: tot_counter.clone(),
+                started_at: Instant::now(),
+                cancel_flag: cancel_flag.clone(),
                 progress_override: None,
                 threads: 1,
                 finished_at: now_unix_secs(),
@@ -619,7 +667,15 @@ impl MediaDownloadManager {
         let data_dir_ref = self.data_dir.clone();
         std::thread::spawn(move || {
             let outcome = if is_hls {
-                download_open_hls_playlist(&raw_url, &save_path, &dl_counter, &jobs_ref, job_id)
+                download_open_hls_playlist(
+                    &raw_url,
+                    &save_path,
+                    &dl_counter,
+                    &jobs_ref,
+                    job_id,
+                    relay_port,
+                    &cancel_flag,
+                )
             } else {
                 execute_4thread_or_stream_download(
                     &raw_url,
@@ -628,28 +684,36 @@ impl MediaDownloadManager {
                     &tot_counter,
                     &jobs_ref,
                     job_id,
+                    relay_port,
+                    &cancel_flag,
                 )
             };
 
             if let Ok(mut list) = jobs_ref.lock() {
                 if let Some(j) = list.iter_mut().find(|x| x.id == job_id) {
                     j.finished_at = now_unix_secs();
-                    match outcome {
-                        Ok(()) => {
-                            if crate::dns::current_smartscreen_guard() {
-                                apply_mark_of_the_web(&j.save_path, &raw_url);
+                    if cancel_flag.load(Ordering::Acquire) {
+                        let _ = fs::remove_file(&j.save_path);
+                        j.status = "cancelled".to_string();
+                        j.error = Some("Cancelled by user".to_string());
+                    } else {
+                        match outcome {
+                            Ok(()) => {
+                                if crate::dns::current_smartscreen_guard() {
+                                    apply_mark_of_the_web(&j.save_path, &raw_url);
+                                }
+                                let final_len = fs::metadata(&j.save_path).map(|m| m.len()).unwrap_or(0);
+                                j.downloaded_bytes.store(final_len, Ordering::Relaxed);
+                                if j.total_bytes.load(Ordering::Relaxed) == 0 {
+                                    j.total_bytes.store(final_len, Ordering::Relaxed);
+                                }
+                                j.status = "completed".to_string();
+                                j.progress_override = Some(100);
                             }
-                            let final_len = fs::metadata(&j.save_path).map(|m| m.len()).unwrap_or(0);
-                            j.downloaded_bytes.store(final_len, Ordering::Relaxed);
-                            if j.total_bytes.load(Ordering::Relaxed) == 0 {
-                                j.total_bytes.store(final_len, Ordering::Relaxed);
+                            Err(err) => {
+                                j.status = "error".to_string();
+                                j.error = Some(err);
                             }
-                            j.status = "completed".to_string();
-                            j.progress_override = Some(100);
-                        }
-                        Err(err) => {
-                            j.status = "error".to_string();
-                            j.error = Some(err);
                         }
                     }
                 }
@@ -811,6 +875,7 @@ impl MediaDownloadManager {
             "yt-dlp HD Video (MP4)"
         };
 
+        let cancel_flag = Arc::new(AtomicBool::new(false));
         if let Ok(mut list) = self.jobs.lock() {
             list.push(DownloadJobInternal {
                 id: job_id,
@@ -824,6 +889,8 @@ impl MediaDownloadManager {
                 status: "downloading".to_string(),
                 downloaded_bytes: Arc::new(AtomicU64::new(0)),
                 total_bytes: Arc::new(AtomicU64::new(0)),
+                started_at: Instant::now(),
+                cancel_flag: cancel_flag.clone(),
                 progress_override: Some(2),
                 threads: 4,
                 finished_at: now_unix_secs(),
@@ -837,25 +904,51 @@ impl MediaDownloadManager {
         std::thread::spawn(move || {
             let out_template = dl_dir.join("%(title).90s.%(ext)s");
             let out_str = out_template.to_string_lossy().into_owned();
+            let safe_tools_dir = data_dir_ref.join("tools");
+            let _ = fs::create_dir_all(&safe_tools_dir);
 
             #[cfg(target_os = "windows")]
             let (has_node, has_ffmpeg, enriched_path) = {
                 let where_exe = crate::installer::windows_system32_exe("where.exe");
-                let n = Command::new(&where_exe)
-                    .arg("node.exe")
-                    .stdin(Stdio::null())
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .output()
-                    .map(|o| o.status.success())
-                    .unwrap_or(false);
-                let f = Command::new(&where_exe)
-                    .arg("ffmpeg.exe")
-                    .stdin(Stdio::null())
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .output()
-                    .map(|o| o.status.success())
-                    .unwrap_or(false);
-                (n, f, None::<String>)
+                let sys32_dir = where_exe.parent().map(Path::to_path_buf);
+                let canon_dl = dl_dir.canonicalize().ok();
+                let canon_tmp = std::env::temp_dir().canonicalize().ok();
+                let resolve_safe_tool = |tool_name: &str| -> bool {
+                    let mut wcmd = Command::new(&where_exe);
+                    if let Some(ref sdir) = sys32_dir {
+                        wcmd.current_dir(sdir);
+                    }
+                    let Ok(out) = wcmd
+                        .arg(tool_name)
+                        .stdin(Stdio::null())
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .output()
+                    else {
+                        return false;
+                    };
+                    if !out.status.success() {
+                        return false;
+                    }
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    let Some(first_line) = stdout.lines().next().map(str::trim).filter(|l| !l.is_empty()) else {
+                        return false;
+                    };
+                    let Ok(canon) = Path::new(first_line).canonicalize() else {
+                        return false;
+                    };
+                    // Reject binaries planted in user Downloads or shared %TEMP%
+                    if canon_dl.as_ref().map_or(false, |d| canon.starts_with(d))
+                        || canon_tmp.as_ref().map_or(false, |t| canon.starts_with(t))
+                    {
+                        return false;
+                    }
+                    true
+                };
+                (
+                    resolve_safe_tool("node.exe"),
+                    resolve_safe_tool("ffmpeg.exe"),
+                    None::<String>,
+                )
             };
 
             #[cfg(not(target_os = "windows"))]
@@ -879,6 +972,9 @@ impl MediaDownloadManager {
             };
 
             let mut cmd = Command::new(&ytdlp_exe);
+            // P0 Security: Run yt-dlp from private app tools dir (never user Downloads/CWD)
+            // and disable config files + non-HTTP(S) protocols to block CWD planting & --exec abuse.
+            cmd.current_dir(&safe_tools_dir);
             // Explicit Stdio::null() stdin + UTF-8 IO prevents PyInstaller Errno 22 when no console is attached
             cmd.stdin(Stdio::null());
             cmd.stdout(Stdio::piped());
@@ -892,6 +988,9 @@ impl MediaDownloadManager {
             cmd.creation_flags(CREATE_NO_WINDOW);
 
             cmd.args([
+                "--ignore-config",
+                "--proto",
+                "-all,+http,+https",
                 "--no-mtime",
                 "--encoding",
                 "utf-8",
@@ -913,7 +1012,11 @@ impl MediaDownloadManager {
                 cmd.args(["--js-runtimes", "node"]);
             }
 
-            if clean_page_url.to_ascii_lowercase().contains("tiktok.com") {
+            let is_tiktok_host = Url::parse(&clean_page_url)
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                .map_or(false, |h| h == "tiktok.com" || h.ends_with(".tiktok.com"));
+            if is_tiktok_host {
                 cmd.args([
                     "--referer",
                     "https://www.tiktok.com/",
@@ -945,99 +1048,118 @@ impl MediaDownloadManager {
             cmd.arg("--");
             cmd.arg(&clean_page_url);
 
-            let result = match cmd.spawn() {
-                Ok(mut child) => {
-                    let stderr_handle = child.stderr.take().map(|err_pipe| {
-                        std::thread::spawn(move || {
-                            let reader = BufReader::new(err_pipe);
-                            let mut last_err = String::new();
-                            for l in reader.lines().map_while(Result::ok) {
-                                let t = l.trim();
-                                if t.starts_with("ERROR:")
-                                    || t.contains("OSError:")
-                                    || (!t.is_empty() && !t.starts_with("WARNING:") && last_err.is_empty())
-                                {
-                                    last_err = t.to_string();
+            let result = if cancel_flag.load(Ordering::Acquire) {
+                Err("Cancelled by user".to_string())
+            } else {
+                match cmd.spawn() {
+                    Ok(mut child) => {
+                        let stderr_handle = child.stderr.take().map(|err_pipe| {
+                            std::thread::spawn(move || {
+                                let reader = BufReader::new(err_pipe);
+                                let mut last_err = String::new();
+                                for l in reader.lines().map_while(Result::ok) {
+                                    let t = l.trim();
+                                    if t.starts_with("ERROR:")
+                                        || t.contains("OSError:")
+                                        || (!t.is_empty() && !t.starts_with("WARNING:") && last_err.is_empty())
+                                    {
+                                        last_err = t.to_string();
+                                    }
                                 }
-                            }
-                            last_err
-                        })
-                    });
+                                last_err
+                            })
+                        });
 
-                    if let Some(stdout) = child.stdout.take() {
-                        let mut reader = BufReader::new(stdout);
-                        let mut raw_buf = Vec::with_capacity(512);
-                        while reader.read_until(b'\n', &mut raw_buf).unwrap_or(0) > 0 {
-                            let line = String::from_utf8_lossy(&raw_buf)
-                                .trim_end_matches(&['\r', '\n'][..])
-                                .to_string();
-                            raw_buf.clear();
-                            if let Some(raw_p) = parse_ytdlp_destination_path(&line) {
-                                // P0 Security: Strictly confine yt-dlp reported destination paths inside `dl_dir`!
-                                if let Some(safe_p) = validate_path_within_dir(&raw_p, &dl_dir) {
+                        if let Some(stdout) = child.stdout.take() {
+                            let mut reader = BufReader::new(stdout);
+                            let mut raw_buf = Vec::with_capacity(512);
+                            while reader.read_until(b'\n', &mut raw_buf).unwrap_or(0) > 0 {
+                                if cancel_flag.load(Ordering::Acquire) {
+                                    let _ = child.kill();
+                                    break;
+                                }
+                                let line = String::from_utf8_lossy(&raw_buf)
+                                    .trim_end_matches(&['\r', '\n'][..])
+                                    .to_string();
+                                raw_buf.clear();
+                                if let Some(raw_p) = parse_ytdlp_destination_path(&line) {
+                                    // P0 Security: Strictly confine yt-dlp reported destination paths inside `dl_dir`!
+                                    if let Some(safe_p) = validate_path_within_dir(&raw_p, &dl_dir) {
+                                        if let Ok(mut list) = jobs_ref.lock() {
+                                            if let Some(j) = list.iter_mut().find(|x| x.id == job_id) {
+                                                if let Some(name) =
+                                                    safe_p.file_name().and_then(|s| s.to_str())
+                                                {
+                                                    j.filename = name.to_string();
+                                                }
+                                                j.save_path = safe_p;
+                                            }
+                                        }
+                                        on_notify();
+                                    }
+                                } else if let Some((pct, opt_total_bytes)) = parse_ytdlp_progress(&line) {
                                     if let Ok(mut list) = jobs_ref.lock() {
                                         if let Some(j) = list.iter_mut().find(|x| x.id == job_id) {
-                                            if let Some(name) =
-                                                safe_p.file_name().and_then(|s| s.to_str())
-                                            {
-                                                j.filename = name.to_string();
+                                            j.progress_override = Some(pct.min(99));
+                                            if let Some(tot) = opt_total_bytes {
+                                                j.total_bytes.store(tot, Ordering::Relaxed);
+                                                let dl = ((tot as f64) * (pct as f64) / 100.0) as u64;
+                                                j.downloaded_bytes.store(dl, Ordering::Relaxed);
                                             }
-                                            j.save_path = safe_p;
-                                        }
-                                    }
-                                    on_notify();
-                                }
-                            } else if let Some((pct, opt_total_bytes)) = parse_ytdlp_progress(&line) {
-                                if let Ok(mut list) = jobs_ref.lock() {
-                                    if let Some(j) = list.iter_mut().find(|x| x.id == job_id) {
-                                        j.progress_override = Some(pct.min(99));
-                                        if let Some(tot) = opt_total_bytes {
-                                            j.total_bytes.store(tot, Ordering::Relaxed);
-                                            let dl = ((tot as f64) * (pct as f64) / 100.0) as u64;
-                                            j.downloaded_bytes.store(dl, Ordering::Relaxed);
                                         }
                                     }
                                 }
                             }
                         }
-                    }
-                    let err_detail = stderr_handle
-                        .and_then(|h| h.join().ok())
-                        .unwrap_or_default();
-                    match child.wait() {
-                        Ok(st) if st.success() => Ok(()),
-                        Ok(st) => {
-                            if err_detail.is_empty() {
-                                Err(format!("yt-dlp exited with status {st}"))
-                            } else {
-                                Err(err_detail)
-                            }
+                        if cancel_flag.load(Ordering::Acquire) {
+                            let _ = child.kill();
                         }
-                        Err(e) => Err(format!("yt-dlp wait error: {e}")),
+                        let err_detail = stderr_handle
+                            .and_then(|h| h.join().ok())
+                            .unwrap_or_default();
+                        match child.wait() {
+                            Ok(_) if cancel_flag.load(Ordering::Acquire) => {
+                                Err("Cancelled by user".to_string())
+                            }
+                            Ok(st) if st.success() => Ok(()),
+                            Ok(st) => {
+                                if err_detail.is_empty() {
+                                    Err(format!("yt-dlp exited with status {st}"))
+                                } else {
+                                    Err(err_detail)
+                                }
+                            }
+                            Err(e) => Err(format!("yt-dlp wait error: {e}")),
+                        }
                     }
+                    Err(e) => Err(format!("Failed launching yt-dlp.exe: {e}")),
                 }
-                Err(e) => Err(format!("Failed launching yt-dlp.exe: {e}")),
             };
 
             if let Ok(mut list) = jobs_ref.lock() {
                 if let Some(j) = list.iter_mut().find(|x| x.id == job_id) {
                     j.finished_at = now_unix_secs();
-                    match result {
-                        Ok(()) => {
-                            if j.save_path.is_file() {
-                                if crate::dns::current_smartscreen_guard() {
-                                    apply_mark_of_the_web(&j.save_path, &clean_page_url);
+                    if cancel_flag.load(Ordering::Acquire) {
+                        j.status = "cancelled".to_string();
+                        j.error = Some("Cancelled by user".to_string());
+                    } else {
+                        match result {
+                            Ok(()) => {
+                                if j.save_path.is_file() {
+                                    if crate::dns::current_smartscreen_guard() {
+                                        apply_mark_of_the_web(&j.save_path, &clean_page_url);
+                                    }
+                                    let sz = fs::metadata(&j.save_path).map(|m| m.len()).unwrap_or(0);
+                                    j.downloaded_bytes.store(sz, Ordering::Relaxed);
+                                    j.total_bytes.store(sz, Ordering::Relaxed);
                                 }
-                                let sz = fs::metadata(&j.save_path).map(|m| m.len()).unwrap_or(0);
-                                j.downloaded_bytes.store(sz, Ordering::Relaxed);
-                                j.total_bytes.store(sz, Ordering::Relaxed);
+                                j.status = "completed".to_string();
+                                j.progress_override = Some(100);
                             }
-                            j.status = "completed".to_string();
-                            j.progress_override = Some(100);
-                        }
-                        Err(err) => {
-                            j.status = "error".to_string();
-                            j.error = Some(err);
+                            Err(err) => {
+                                j.status = "error".to_string();
+                                j.error = Some(err);
+                            }
                         }
                     }
                 }
@@ -1052,14 +1174,25 @@ impl MediaDownloadManager {
 
 /// Detects direct TikTok CDN MP4 stream URLs (`v16-webapp-prime.tiktok.com/video/tos/...` or `tiktokcdn.com`).
 pub fn is_tiktok_cdn_video_url(raw_url: &str) -> bool {
-    let lower = raw_url.to_ascii_lowercase();
-    let is_tt_host = lower.contains("tiktokcdn")
-        || lower.contains("webapp-prime.tiktok")
-        || lower.contains("tiktokv.com")
-        || lower.contains("byteoversea.com");
+    let Ok(parsed) = Url::parse(raw_url.trim()) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    let is_tt_host = host == "tiktokcdn.com"
+        || host.ends_with(".tiktokcdn.com")
+        || host == "tiktokcdn-us.com"
+        || host.ends_with(".tiktokcdn-us.com")
+        || host == "tiktokv.com"
+        || host.ends_with(".tiktokv.com")
+        || host == "byteoversea.com"
+        || host.ends_with(".byteoversea.com")
+        || host.ends_with(".tiktok.com");
     if !is_tt_host {
         return false;
     }
+    let lower = raw_url.to_ascii_lowercase();
     let is_video_stream = lower.contains("/video/tos/")
         || lower.contains("mime_type=video_mp4")
         || lower.contains("vr_type=");
@@ -1190,23 +1323,43 @@ pub fn validate_path_within_dir(candidate: &Path, allowed_dir: &Path) -> Option<
 pub fn is_safe_public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
+            let o = v4.octets();
+            let is_this_network = o[0] == 0; // 0.0.0.0/8
+            let is_cgnat = o[0] == 100 && (o[1] & 0b1100_0000) == 64; // 100.64.0.0/10
+            let is_benchmark = o[0] == 198 && (o[1] & 0xFE) == 18; // 198.18.0.0/15
+            let is_reserved_future = o[0] >= 240; // 240.0.0.0/4
             !(v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
                 || v4.is_unspecified()
                 || v4.is_broadcast()
                 || v4.is_multicast()
-                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 64))
+                || is_this_network
+                || is_cgnat
+                || is_benchmark
+                || is_reserved_future)
         }
         IpAddr::V6(v6) => {
             let segs = v6.segments();
             let is_unique_local = (segs[0] & 0xFE00) == 0xFC00;
             let is_link_local = (segs[0] & 0xFFC0) == 0xFE80;
+            let is_nat64 = segs[0] == 0x0064 && segs[1] == 0xFF9B; // 64:ff9b::/96
+            let is_6to4 = segs[0] == 0x2002; // 2002::/16
+            let is_ipv4_compat = segs[0] == 0
+                && segs[1] == 0
+                && segs[2] == 0
+                && segs[3] == 0
+                && segs[4] == 0
+                && segs[5] == 0
+                && (segs[6] != 0 || segs[7] > 1);
             if v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
                 || is_unique_local
                 || is_link_local
+                || is_nat64
+                || is_6to4
+                || is_ipv4_compat
             {
                 return false;
             }
@@ -1240,6 +1393,8 @@ pub fn is_safe_public_http_url(raw_url: &str) -> bool {
         || clean == "localhost"
         || clean.ends_with(".localhost")
         || clean.ends_with(".local")
+        || clean.ends_with(".lan")
+        || clean.ends_with(".home.arpa")
         || clean.ends_with(".internal")
     {
         return false;
@@ -1247,12 +1402,16 @@ pub fn is_safe_public_http_url(raw_url: &str) -> bool {
     if let Ok(ip) = clean.parse::<IpAddr>() {
         return is_safe_public_ip(ip);
     }
+    // Reject single-label intranet hostnames without a dot (e.g. `http://intranet/`)
+    if !clean.contains('.') {
+        return false;
+    }
     true
 }
 
-/// Extends `is_safe_public_http_url` with DNS resolution verification so public hostnames
+/// Extends `is_safe_public_http_url` with fail-closed DNS resolution verification so public hostnames
 /// pointing to `127.0.0.1`, `192.168.x.x`, or `169.254.169.254` (DNS rebinding / nip.io SSRF)
-/// are rejected before any outbound download socket opens.
+/// — as well as unresolvable hostnames — are rejected before any outbound download socket opens.
 pub fn is_safe_public_http_url_resolved(raw_url: &str) -> bool {
     if !is_safe_public_http_url(raw_url) {
         return false;
@@ -1270,28 +1429,37 @@ pub fn is_safe_public_http_url_resolved(raw_url: &str) -> bool {
     let port = parsed
         .port_or_known_default()
         .unwrap_or(if parsed.scheme() == "https" { 443 } else { 80 });
-    if let Ok(addrs) = (clean, port).to_socket_addrs() {
-        let mut saw_any = false;
-        for addr in addrs {
-            saw_any = true;
-            if !is_safe_public_ip(addr.ip()) {
-                return false;
-            }
-        }
-        if !saw_any {
+    let Ok(addrs) = (clean, port).to_socket_addrs() else {
+        // P0 Security: Fail-closed when DNS resolution fails (no silent bypass on lookup error!)
+        return false;
+    };
+    let mut saw_any = false;
+    for addr in addrs {
+        saw_any = true;
+        if !is_safe_public_ip(addr.ip()) {
             return false;
         }
     }
-    true
+    saw_any
+}
+
+/// Validates a download target URL: checks resolved public IPs when connecting directly,
+/// or syntactic public HTTP(S) host/IP allowlist when routing through a profile proxy relay.
+fn is_safe_download_hop_url(raw_url: &str, relay_port: Option<u16>) -> bool {
+    if relay_port.is_some() {
+        is_safe_public_http_url(raw_url)
+    } else {
+        is_safe_public_http_url_resolved(raw_url)
+    }
 }
 
 /// Probes whether the remote HTTP/HTTPS server supports `206 Partial Content` byte ranges
 /// and determines exact total file size (with per-hop SSRF & redirect validation).
 #[cfg(target_os = "windows")]
-fn probe_range_support(raw_url: &str) -> Result<(bool, u64), String> {
+fn probe_range_support(raw_url: &str, relay_port: Option<u16>) -> Result<(bool, u64), String> {
     let mut current_url = raw_url.trim().to_string();
     for _hop in 0..=MAX_DOWNLOAD_REDIRECTS {
-        if !is_safe_public_http_url_resolved(&current_url) {
+        if !is_safe_download_hop_url(&current_url, relay_port) {
             return Err("Blocked unsafe, non-HTTP(S), or local/private download URL.".into());
         }
         let parsed = Url::parse(&current_url).map_err(|e| format!("Invalid URL: {e}"))?;
@@ -1308,10 +1476,22 @@ fn probe_range_support(raw_url: &str) -> Result<(bool, u64), String> {
 
         unsafe {
             let agent = HSTRING::from("Shawn/1.0 (Windows NT 10.0; Win64; x64)");
+            let (access_type, proxy_hstr) = if let Some(rp) = relay_port {
+                (
+                    WINHTTP_ACCESS_TYPE_NAMED_PROXY,
+                    Some(HSTRING::from(format!("http=127.0.0.1:{rp};https=127.0.0.1:{rp}"))),
+                )
+            } else {
+                (WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None)
+            };
+            let proxy_pwstr = proxy_hstr
+                .as_ref()
+                .map(|h| PCWSTR(h.as_ptr()))
+                .unwrap_or(PCWSTR::null());
             let h_session = WinHttpHandle(WinHttpOpen(
                 &agent,
-                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                PCWSTR::null(),
+                access_type,
+                proxy_pwstr,
                 PCWSTR::null(),
                 0,
             ));
@@ -1442,10 +1622,15 @@ fn stream_url_to_file(
     progress_counter: &AtomicU64,
     total_out: Option<&AtomicU64>,
     max_bytes: Option<u64>,
+    relay_port: Option<u16>,
+    cancel_flag: &AtomicBool,
 ) -> Result<u64, String> {
     let mut current_url = raw_url.trim().to_string();
     for _hop in 0..=MAX_DOWNLOAD_REDIRECTS {
-        if !is_safe_public_http_url_resolved(&current_url) {
+        if cancel_flag.load(Ordering::Acquire) {
+            return Err("Cancelled by user".into());
+        }
+        if !is_safe_download_hop_url(&current_url, relay_port) {
             return Err("Blocked unsafe, non-HTTP(S), or local/private download URL.".into());
         }
         let parsed = Url::parse(&current_url).map_err(|e| format!("Invalid URL: {e}"))?;
@@ -1462,10 +1647,22 @@ fn stream_url_to_file(
 
         unsafe {
             let agent = HSTRING::from("Shawn/1.0 (Windows NT 10.0; Win64; x64)");
+            let (access_type, proxy_hstr) = if let Some(rp) = relay_port {
+                (
+                    WINHTTP_ACCESS_TYPE_NAMED_PROXY,
+                    Some(HSTRING::from(format!("http=127.0.0.1:{rp};https=127.0.0.1:{rp}"))),
+                )
+            } else {
+                (WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None)
+            };
+            let proxy_pwstr = proxy_hstr
+                .as_ref()
+                .map(|h| PCWSTR(h.as_ptr()))
+                .unwrap_or(PCWSTR::null());
             let h_session = WinHttpHandle(WinHttpOpen(
                 &agent,
-                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                PCWSTR::null(),
+                access_type,
+                proxy_pwstr,
                 PCWSTR::null(),
                 0,
             ));
@@ -1573,6 +1770,11 @@ fn stream_url_to_file(
             let mut chunk = vec![0u8; 65_536];
 
             loop {
+                if cancel_flag.load(Ordering::Acquire) {
+                    drop(out_file);
+                    let _ = fs::remove_file(dest_file);
+                    return Err("Cancelled by user".into());
+                }
                 let mut avail: u32 = 0;
                 WinHttpQueryDataAvailable(h_req.0, &mut avail)
                     .map_err(|e| format!("QueryDataAvailable failed: {e}"))?;
@@ -1612,31 +1814,39 @@ fn stream_url_to_file(
 }
 
 #[cfg(not(target_os = "windows"))]
-fn resolve_safe_redirect_url_unix(raw_url: &str) -> Result<(String, u32, Option<u64>, u64), String> {
+fn resolve_safe_redirect_url_unix(
+    raw_url: &str,
+    relay_port: Option<u16>,
+) -> Result<(String, u32, Option<u64>, u64), String> {
     let mut current_url = raw_url.trim().to_string();
     for _hop in 0..=MAX_DOWNLOAD_REDIRECTS {
-        if !is_safe_public_http_url_resolved(&current_url) {
+        if !is_safe_download_hop_url(&current_url, relay_port) {
             return Err("Blocked unsafe, non-HTTP(S), or local/private download URL.".to_string());
         }
         // Do NOT pass `-L`: manually validate every redirect hop against SSRF guard.
-        let output = Command::new("/usr/bin/curl")
-            .args([
-                "-sS",
-                "--proto",
-                "=http,https",
-                "--max-time",
-                "15",
-                "-A",
-                "Shawn/1.0 (Windows NT 10.0; Win64; x64)",
-                "-r",
-                "0-0",
-                "-D",
-                "-",
-                "-o",
-                "/dev/null",
-                "--",
-                &current_url,
-            ])
+        let mut cmd = Command::new("/usr/bin/curl");
+        cmd.args([
+            "-q",
+            "-g",
+            "-sS",
+            "--proto",
+            "=http,https",
+            "--max-time",
+            "15",
+            "-A",
+            "Shawn/1.0 (Windows NT 10.0; Win64; x64)",
+            "-r",
+            "0-0",
+            "-D",
+            "-",
+            "-o",
+            "/dev/null",
+        ]);
+        if let Some(rp) = relay_port {
+            cmd.args(["-x", &format!("http://127.0.0.1:{rp}")]);
+        }
+        cmd.args(["--", &current_url]);
+        let output = cmd
             .stdin(Stdio::null())
             .output()
             .map_err(|e| format!("curl probe failed: {e}"))?;
@@ -1698,9 +1908,9 @@ fn resolve_safe_redirect_url_unix(raw_url: &str) -> Result<(String, u32, Option<
 }
 
 #[cfg(not(target_os = "windows"))]
-fn probe_range_support(raw_url: &str) -> Result<(bool, u64), String> {
+fn probe_range_support(raw_url: &str, relay_port: Option<u16>) -> Result<(bool, u64), String> {
     let (_final_url, last_status, content_range_total, content_length) =
-        resolve_safe_redirect_url_unix(raw_url)?;
+        resolve_safe_redirect_url_unix(raw_url, relay_port)?;
     if last_status == 206 {
         if let Some(total) = content_range_total {
             return Ok((true, total));
@@ -1720,9 +1930,15 @@ fn stream_url_to_file(
     progress_counter: &AtomicU64,
     total_out: Option<&AtomicU64>,
     max_bytes: Option<u64>,
+    relay_port: Option<u16>,
+    cancel_flag: &AtomicBool,
 ) -> Result<u64, String> {
-    let (final_url, _status, cr_total, cl_total) = resolve_safe_redirect_url_unix(raw_url)?;
-    if !is_safe_public_http_url_resolved(&final_url) {
+    if cancel_flag.load(Ordering::Acquire) {
+        return Err("Cancelled by user".to_string());
+    }
+    let (final_url, _status, cr_total, cl_total) =
+        resolve_safe_redirect_url_unix(raw_url, relay_port)?;
+    if !is_safe_download_hop_url(&final_url, relay_port) {
         return Err("Blocked unsafe, non-HTTP(S), or local/private download URL.".to_string());
     }
     let probed_total = cr_total.unwrap_or(cl_total);
@@ -1734,6 +1950,8 @@ fn stream_url_to_file(
 
     let mut cmd = Command::new("/usr/bin/curl");
     cmd.args([
+        "-q",
+        "-g",
         "-fsS",
         "--proto",
         "=http,https",
@@ -1744,6 +1962,9 @@ fn stream_url_to_file(
         "-A",
         "Shawn/1.0 (Windows NT 10.0; Win64; x64)",
     ]);
+    if let Some(rp) = relay_port {
+        cmd.args(["-x", &format!("http://127.0.0.1:{rp}")]);
+    }
     if let Some((start, end)) = byte_range {
         cmd.args(["-r", &format!("{start}-{end}")]);
     }
@@ -1764,6 +1985,13 @@ fn stream_url_to_file(
     if let Some(mut stdout) = child.stdout.take() {
         let mut chunk = vec![0u8; 65_536];
         loop {
+            if cancel_flag.load(Ordering::Acquire) {
+                let _ = child.kill();
+                let _ = child.wait();
+                drop(out_file);
+                let _ = fs::remove_file(dest_file);
+                return Err("Cancelled by user".to_string());
+            }
             let read = stdout
                 .read(&mut chunk)
                 .map_err(|e| format!("Network stream read error: {e}"))?;
@@ -1797,6 +2025,15 @@ fn stream_url_to_file(
     Ok(written_total)
 }
 
+fn job_temp_sibling(save_path: &Path, job_id: u64, suffix: &str) -> PathBuf {
+    let fname = save_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("download");
+    let temp_name = format!("{fname}.shawn_job{job_id}.{suffix}");
+    save_path.with_file_name(temp_name)
+}
+
 /// Executes a 4-Thread Parallel Chunked `WinHTTP` Range Download when supported (`>= 512 KB`),
 /// falling back seamlessly to single-stream download otherwise.
 fn execute_4thread_or_stream_download(
@@ -1806,11 +2043,17 @@ fn execute_4thread_or_stream_download(
     tot_counter: &Arc<AtomicU64>,
     jobs_ref: &Arc<Mutex<Vec<DownloadJobInternal>>>,
     job_id: u64,
+    relay_port: Option<u16>,
+    cancel_flag: &AtomicBool,
 ) -> Result<(), String> {
-    if !is_safe_public_http_url_resolved(raw_url) {
+    if cancel_flag.load(Ordering::Acquire) {
+        return Err("Cancelled by user".to_string());
+    }
+    if !is_safe_download_hop_url(raw_url, relay_port) {
         return Err("Blocked unsafe, non-HTTP(S), or local/private download URL.".to_string());
     }
-    let (supports_range, probed_total) = probe_range_support(raw_url).unwrap_or((false, 0));
+    let (supports_range, probed_total) =
+        probe_range_support(raw_url, relay_port).unwrap_or((false, 0));
     if probed_total > 0 {
         tot_counter.store(probed_total, Ordering::Relaxed);
     }
@@ -1825,7 +2068,7 @@ fn execute_4thread_or_stream_download(
 
         let part_size = probed_total / 4;
         let part_paths: Vec<PathBuf> = (0..4)
-            .map(|i| save_path.with_extension(format!("part{i}")))
+            .map(|i| job_temp_sibling(save_path, job_id, &format!("part{i}")))
             .collect();
 
         let parallel_ok = std::thread::scope(|s| {
@@ -1848,14 +2091,23 @@ fn execute_4thread_or_stream_download(
                         counter_ref,
                         None,
                         expected_part_max,
+                        relay_port,
+                        cancel_flag,
                     )
                 }));
             }
             handles.into_iter().all(|h| h.join().ok().and_then(|r| r.ok()).is_some())
         });
 
+        if cancel_flag.load(Ordering::Acquire) {
+            for p in &part_paths {
+                let _ = fs::remove_file(p);
+            }
+            return Err("Cancelled by user".to_string());
+        }
+
         if parallel_ok {
-            let final_tmp = save_path.with_extension("merging");
+            let final_tmp = job_temp_sibling(save_path, job_id, "merging");
             let merge_res = (|| -> Result<(), String> {
                 let mut out =
                     File::create(&final_tmp).map_err(|e| format!("Merge create failed: {e}"))?;
@@ -1890,6 +2142,10 @@ fn execute_4thread_or_stream_download(
         }
     }
 
+    if cancel_flag.load(Ordering::Acquire) {
+        return Err("Cancelled by user".to_string());
+    }
+
     // Fallback: Single-Stream Direct Download
     dl_counter.store(0, Ordering::Relaxed);
     if let Ok(mut list) = jobs_ref.lock() {
@@ -1898,8 +2154,21 @@ fn execute_4thread_or_stream_download(
             j.threads = 1;
         }
     }
-    let tmp = save_path.with_extension("part");
-    stream_url_to_file(raw_url, None, &tmp, dl_counter, Some(tot_counter), None)?;
+    let tmp = job_temp_sibling(save_path, job_id, "part");
+    stream_url_to_file(
+        raw_url,
+        None,
+        &tmp,
+        dl_counter,
+        Some(tot_counter),
+        None,
+        relay_port,
+        cancel_flag,
+    )?;
+    if cancel_flag.load(Ordering::Acquire) {
+        let _ = fs::remove_file(&tmp);
+        return Err("Cancelled by user".to_string());
+    }
     let _ = fs::remove_file(save_path);
     fs::rename(&tmp, save_path).map_err(|e| format!("Rename failed: {e}"))?;
     Ok(())
@@ -1913,16 +2182,21 @@ fn download_open_hls_playlist(
     dl_counter: &Arc<AtomicU64>,
     jobs_ref: &Arc<Mutex<Vec<DownloadJobInternal>>>,
     job_id: u64,
+    relay_port: Option<u16>,
+    cancel_flag: &AtomicBool,
 ) -> Result<(), String> {
     const MAX_HLS_PLAYLIST_BYTES: u64 = 2 * 1024 * 1024;
     const MAX_HLS_SEGMENTS: usize = 2_000;
     const MAX_HLS_SEGMENT_BYTES: u64 = 32 * 1024 * 1024;
     const MAX_HLS_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
-    if !is_safe_public_http_url_resolved(playlist_url) {
+    if cancel_flag.load(Ordering::Acquire) {
+        return Err("Cancelled by user".into());
+    }
+    if !is_safe_download_hop_url(playlist_url, relay_port) {
         return Err("Blocked unsafe or private HLS playlist URL.".into());
     }
-    let tmp_m3u8 = save_path.with_extension("m3u8.tmp");
+    let tmp_m3u8 = job_temp_sibling(save_path, job_id, "m3u8.tmp");
     let dummy = AtomicU64::new(0);
     stream_url_to_file(
         playlist_url,
@@ -1931,6 +2205,8 @@ fn download_open_hls_playlist(
         &dummy,
         None,
         Some(MAX_HLS_PLAYLIST_BYTES),
+        relay_port,
+        cancel_flag,
     )?;
     let mut text = fs::read_to_string(&tmp_m3u8).unwrap_or_default();
     let _ = fs::remove_file(&tmp_m3u8);
@@ -1950,7 +2226,7 @@ fn download_open_hls_playlist(
             .last()
             .ok_or("No variant stream found in master m3u8")?;
         let variant_url = base_url.join(variant).map_err(|e| e.to_string())?;
-        if !is_safe_public_http_url_resolved(variant_url.as_str()) {
+        if !is_safe_download_hop_url(variant_url.as_str(), relay_port) {
             return Err("Blocked unsafe or non-public HLS variant URL (SSRF guard).".into());
         }
         base_url = variant_url.clone();
@@ -1961,6 +2237,8 @@ fn download_open_hls_playlist(
             &dummy,
             None,
             Some(MAX_HLS_PLAYLIST_BYTES),
+            relay_port,
+            cancel_flag,
         )?;
         text = fs::read_to_string(&tmp_m3u8).unwrap_or_default();
         let _ = fs::remove_file(&tmp_m3u8);
@@ -1988,13 +2266,19 @@ fn download_open_hls_playlist(
         ));
     }
 
-    let seg_tmp = save_path.with_extension("seg.tmp");
-    let merge_tmp = save_path.with_extension("hls.tmp");
+    let seg_tmp = job_temp_sibling(save_path, job_id, "seg.tmp");
+    let merge_tmp = job_temp_sibling(save_path, job_id, "hls.tmp");
     let mut out = File::create(&merge_tmp).map_err(|e| format!("Cannot create output: {e}"))?;
     let total_segs = segments.len();
     let mut total_written = 0u64;
 
     for (idx, seg_url) in segments.iter().enumerate() {
+        if cancel_flag.load(Ordering::Acquire) {
+            let _ = fs::remove_file(&seg_tmp);
+            drop(out);
+            let _ = fs::remove_file(&merge_tmp);
+            return Err("Cancelled by user".into());
+        }
         let seg_bytes = stream_url_to_file(
             seg_url,
             None,
@@ -2002,6 +2286,8 @@ fn download_open_hls_playlist(
             dl_counter,
             None,
             Some(MAX_HLS_SEGMENT_BYTES),
+            relay_port,
+            cancel_flag,
         )?;
         total_written = total_written.saturating_add(seg_bytes);
         if total_written > MAX_HLS_TOTAL_BYTES {
@@ -2528,6 +2814,26 @@ pub fn is_high_risk_executable_path(path: &Path) -> bool {
             | "xsl"
             | "py"
             | "pyw"
+            | "msc"
+            | "xll"
+            | "xlam"
+            | "ppam"
+            | "sldm"
+            | "potm"
+            | "appinstaller"
+            | "msixbundle"
+            | "appxbundle"
+            | "rdp"
+            | "mht"
+            | "mhtml"
+            | "website"
+            | "vb"
+            | "shs"
+            | "xbap"
+            | "iqy"
+            | "slk"
+            | "psd1"
+            | "searchconnector-ms"
     )
 }
 

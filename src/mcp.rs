@@ -457,7 +457,7 @@ pub fn call_bridge_endpoint(
     writeln!(stream, "{encoded}").map_err(|e| format!("Bridge send failed: {e}"))?;
     stream.flush().ok();
 
-    let mut reader = BufReader::new(stream);
+    let mut reader = BufReader::new(stream.take(4 * 1024 * 1024));
     let mut resp_line = String::new();
     reader
         .read_line(&mut resp_line)
@@ -899,31 +899,8 @@ pub fn run_mcp_stdio_server(data_dir: &Path) -> i32 {
 
     while let Ok(Some((msg, mode))) = read_next_mcp_message(&mut reader) {
         let maybe_resp = process_mcp_jsonrpc_message(&msg, |tool_name, args| {
-            // `bab_translate_text` can even run headlessly via Rust TLS without needing a live window!
-            if tool_name == "bab_translate_text" {
-                let text = args
-                    .get("text")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim();
-                if text.is_empty() {
-                    return Err("Parameter `text` cannot be empty.".to_string());
-                }
-                let target_lang = args
-                    .get("target_lang")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("vi");
-                let out = crate::translator::translate_batch_native(
-                    target_lang,
-                    &[text.to_string()],
-                    None,
-                )?;
-                return Ok(json!({
-                    "target_lang": target_lang,
-                    "translated": out.into_iter().next().unwrap_or_default()
-                }));
-            }
-
+            // Always route through the running Shawn bridge when MCP is enabled so profile proxy
+            // settings and the user's MCP kill-switch are strictly respected!
             let ep = ensure_running_bab_bridge(data_dir)?;
             call_bridge_endpoint(&ep, tool_name, args)
         });

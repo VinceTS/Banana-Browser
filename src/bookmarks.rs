@@ -367,6 +367,7 @@ impl BookmarkManager {
         let old_prefix = format!("{old_low}/");
 
         let mut moved_bookmarks = 0usize;
+        let old_seg_count = old_clean.split('/').count();
         for b in &mut self.items {
             if effective_bookmark_container_id(&b.container_id) != cid {
                 continue;
@@ -377,9 +378,15 @@ impl BookmarkManager {
                 b.folder = new_clean.clone();
                 moved_bookmarks += 1;
             } else if cur_low.starts_with(&old_prefix) {
-                let suffix = &cur[old_clean.len() + 1..];
-                b.folder = format!("{new_clean}/{suffix}");
-                moved_bookmarks += 1;
+                let suffix = cur
+                    .split('/')
+                    .skip(old_seg_count)
+                    .collect::<Vec<_>>()
+                    .join("/");
+                if !suffix.is_empty() {
+                    b.folder = format!("{new_clean}/{suffix}");
+                    moved_bookmarks += 1;
+                }
             }
         }
 
@@ -394,9 +401,15 @@ impl BookmarkManager {
                 f.folder = new_clean.clone();
                 matched_explicit = true;
             } else if cur_low.starts_with(&old_prefix) {
-                let suffix = &cur[old_clean.len() + 1..];
-                f.folder = format!("{new_clean}/{suffix}");
-                matched_explicit = true;
+                let suffix = cur
+                    .split('/')
+                    .skip(old_seg_count)
+                    .collect::<Vec<_>>()
+                    .join("/");
+                if !suffix.is_empty() {
+                    f.folder = format!("{new_clean}/{suffix}");
+                    matched_explicit = true;
+                }
             }
         }
 
@@ -1840,6 +1853,7 @@ impl BookmarkManager {
 
                 // Include any explicit empty subfolders directly inside `target`
                 let prefix_low = format!("{target_lower}/");
+                let target_seg_count = target.split('/').count();
                 for f in &self.folders {
                     if effective_bookmark_container_id(&f.container_id) != cid {
                         continue;
@@ -1847,8 +1861,11 @@ impl BookmarkManager {
                     let cf = sanitize_folder_path(&f.folder);
                     let cf_low = cf.to_lowercase();
                     if cf_low.starts_with(&prefix_low) {
-                        let sub_tail = cf[target.len() + 1..].trim();
-                        let sub_head = sub_tail.split('/').next().unwrap_or("").trim();
+                        let sub_head = cf
+                            .split('/')
+                            .nth(target_seg_count)
+                            .unwrap_or("")
+                            .trim();
                         if !sub_head.is_empty() {
                             let full_sub = format!("{target}/{sub_head}");
                             let sub_lbl_check = format!("📁 {sub_head}");

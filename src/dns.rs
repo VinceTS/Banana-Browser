@@ -258,15 +258,38 @@ pub fn sync_webview2_local_state_doh(data_dir: &Path, container_ids: &[String], 
     }
 }
 
-/// Parses the first valid IPv4 (`type == 1`) answer and TTL from an `application/dns-json` response.
+/// Outcome of DoH resolution allowing callers to distinguish DoH-disabled from DoH-failed (fail-closed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DohResolveOutcome {
+    Disabled,
+    Resolved(IpAddr),
+    Failed,
+}
+
+/// Parses the first valid, routable IPv4 (`type == 1`) answer and TTL from an `application/dns-json` response.
+/// Rejects DNS error responses (`Status != 0`) and sinkhole/local/unspecified IPs (`0.0.0.0`, `127.0.0.0/8`, `169.254.0.0/16`).
 pub fn parse_doh_json_ipv4(raw_json: &str) -> Option<(IpAddr, u64)> {
     let parsed: serde_json::Value = serde_json::from_str(raw_json).ok()?;
+    if let Some(status) = parsed.get("Status").and_then(|v| v.as_u64()) {
+        if status != 0 {
+            return None;
+        }
+    }
     let answers = parsed.get("Answer")?.as_array()?;
     for ans in answers {
         let rtype = ans.get("type").and_then(|v| v.as_u64()).unwrap_or(0);
         if rtype == 1 {
             if let Some(ip_str) = ans.get("data").and_then(|v| v.as_str()) {
                 if let Ok(v4) = ip_str.trim().parse::<Ipv4Addr>() {
+                    if v4.is_unspecified()
+                        || v4.octets()[0] == 0
+                        || v4.is_loopback()
+                        || v4.is_link_local()
+                        || v4.is_broadcast()
+                        || v4.is_multicast()
+                    {
+                        continue;
+                    }
                     let ttl = ans
                         .get("TTL")
                         .and_then(|v| v.as_u64())
@@ -280,38 +303,42 @@ pub fn parse_doh_json_ipv4(raw_json: &str) -> Option<(IpAddr, u64)> {
     None
 }
 
-/// Resolves `host` via the currently active DoH provider (with a 512-entry in-memory TTL cache)
-/// when `SecureDnsMode` is enabled and `host` is not already an IP literal or `localhost`.
-pub fn resolve_host_if_doh_active(host: &str) -> Option<IpAddr> {
+/// Resolves `host` via the currently active DoH provider (with a 512-entry in-memory TTL cache),
+/// returning `DohResolveOutcome::Failed` instead of silently downgrading when DoH is active.
+pub fn resolve_host_with_doh_status(host: &str) -> DohResolveOutcome {
     let mode = current_secure_dns_mode();
     if !mode.is_enabled() {
-        return None;
+        return DohResolveOutcome::Disabled;
     }
     let clean = host.trim().trim_matches(['[', ']']).to_ascii_lowercase();
     if clean.is_empty() || clean == "localhost" || clean.ends_with(".local") {
-        return None;
+        return DohResolveOutcome::Disabled;
     }
     if let Ok(ip) = clean.parse::<IpAddr>() {
-        return Some(ip);
+        return DohResolveOutcome::Resolved(ip);
     }
 
     let now = Instant::now();
     if let Ok(guard) = doh_cache().lock() {
         if let Some(&(ip, exp)) = guard.get(&clean) {
             if exp > now {
-                return Some(ip);
+                return DohResolveOutcome::Resolved(ip);
             }
         }
     }
 
     let encoded_host: String = url::form_urlencoded::byte_serialize(clean.as_bytes()).collect();
     let query_url = format!("{}?name={encoded_host}&type=A", mode.json_resolve_base());
-    let (status, bytes) = doh_https_get_json(&query_url).ok()?;
+    let Ok((status, bytes)) = doh_https_get_json(&query_url) else {
+        return DohResolveOutcome::Failed;
+    };
     if status != 200 {
-        return None;
+        return DohResolveOutcome::Failed;
     }
     let body = String::from_utf8_lossy(&bytes);
-    let (ip, ttl_secs) = parse_doh_json_ipv4(&body)?;
+    let Some((ip, ttl_secs)) = parse_doh_json_ipv4(&body) else {
+        return DohResolveOutcome::Failed;
+    };
 
     if let Ok(mut guard) = doh_cache().lock() {
         if guard.len() >= 512 {
@@ -322,7 +349,16 @@ pub fn resolve_host_if_doh_active(host: &str) -> Option<IpAddr> {
         }
         guard.insert(clean, (ip, now + Duration::from_secs(ttl_secs)));
     }
-    Some(ip)
+    DohResolveOutcome::Resolved(ip)
+}
+
+/// Resolves `host` via the currently active DoH provider (compatibility helper).
+#[allow(dead_code)]
+pub fn resolve_host_if_doh_active(host: &str) -> Option<IpAddr> {
+    match resolve_host_with_doh_status(host) {
+        DohResolveOutcome::Resolved(ip) => Some(ip),
+        _ => None,
+    }
 }
 
 /// 1-Click Live DoH Handshake & Latency Probe (zero ISP DNS leak — connects directly to literal DoH IP over TLS 1.3).
@@ -525,6 +561,9 @@ fn doh_https_get_json(raw_url: &str) -> Result<(u32, Vec<u8>), String> {
 
     let mut child = Command::new("/usr/bin/curl")
         .args([
+            "-q",
+            "--noproxy",
+            "*",
             "-sS",
             "--proto",
             "=https",

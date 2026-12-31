@@ -2252,6 +2252,45 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
     display: none;
   }
+  .nav-row {
+    position: relative;
+  }
+  #page-load-bar {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 2px;
+    width: 100%;
+    background: linear-gradient(90deg, transparent 0%, #38BDF8 35%, #4ADE80 65%, transparent 100%);
+    background-size: 200% 100%;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 160ms ease;
+  }
+  #page-load-bar.active {
+    opacity: 1;
+    animation: shawnLoadSweep 1.15s linear infinite;
+  }
+  @keyframes shawnLoadSweep {
+    0% { background-position: 100% 0; }
+    100% { background-position: -100% 0; }
+  }
+  .sub-utility-bar {
+    display: none;
+    align-items: center;
+    gap: 8px;
+    height: 38px;
+    padding: 0 12px;
+    background: var(--chrome-toolbar);
+    border-bottom: 1px solid var(--chrome-border);
+  }
+  .sub-utility-bar.open {
+    display: flex;
+  }
+  .danger-dl-bar {
+    background: rgba(127, 29, 29, 0.28);
+    border-bottom: 1px solid rgba(248, 113, 113, 0.45);
+  }
 </style>
 </head>
 <body>
@@ -2335,7 +2374,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         <polyline points="12 5 19 12 12 19"></polyline>
       </svg>
     </button>
-    <button class="chrome-icon-btn" onclick="sendCmd({type:'nav_reload'})" title="Reload (F5)">
+    <button class="chrome-icon-btn" id="btn-reload" data-loading="0" onclick="onReloadOrStopClick()" title="Reload (F5 / Ctrl+R)">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
         <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
         <polyline points="21 3 21 9 15 9"></polyline>
@@ -2360,6 +2399,8 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
       <input id="url-input" type="text" spellcheck="false" autocomplete="off"
         placeholder="Search Google or type a URL" />
+
+      <button class="omni-icon-btn" id="zoom-pill" style="display:none;width:auto;padding:0 6px;font-size:10.5px;font-weight:700;border-radius:999px" onclick="sendCmd({type:'zoom_tab', action:'reset'})" title="Reset Zoom (Ctrl+0)">100%</button>
 
       <button class="omni-icon-btn gold-active" id="media-pill" style="display:none" onclick="sendCmd({type:'toggle_deck', tab:'media'})" title="Video / Audio Detected — Click to Download">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -2435,6 +2476,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         <circle cx="12" cy="19" r="1.75"></circle>
       </svg>
     </button>
+    <div id="page-load-bar"></div>
   </div>
   <div class="omni-suggest-dropdown" id="omni-suggest-dropdown"></div>
 
@@ -2462,6 +2504,24 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         <span id="bm-all-lbl">0</span>
       </button>
     </div>
+  </div>
+
+  <!-- ================= ROW 4: FIND IN PAGE BAR (Ctrl+F) ================= -->
+  <div class="sub-utility-bar" id="find-bar">
+    <span style="font-size:11.5px;color:var(--text-muted);font-weight:600">Find:</span>
+    <input id="find-input" type="text" class="editor-field" style="width:240px;height:26px;font-size:12px" placeholder="Find in page..." oninput="submitFindQuery(true)" onkeydown="if(event.key==='Enter'){event.preventDefault();submitFindQuery(!event.shiftKey);}else if(event.key==='Escape'){event.preventDefault();sendCmd({type:'close_find_bar'});}" />
+    <span id="find-count-lbl" style="font-family:var(--mono);font-size:11px;color:var(--text-muted);min-width:44px;text-align:center">0/0</span>
+    <button type="button" class="pill-btn" id="find-case-btn" style="height:24px;padding:0 7px;font-size:10.5px" onclick="toggleFindCase()" title="Match Case">Aa</button>
+    <button type="button" class="pill-btn" style="height:24px;padding:0 7px;font-size:11px" onclick="submitFindQuery(false)" title="Previous Match (Shift+Enter)">▲</button>
+    <button type="button" class="pill-btn" style="height:24px;padding:0 7px;font-size:11px" onclick="submitFindQuery(true)" title="Next Match (Enter)">▼</button>
+    <button type="button" class="pill-btn" style="height:24px;padding:0 8px;font-size:11px;margin-left:auto" onclick="sendCmd({type:'close_find_bar'})" title="Close Find Bar (Esc)">✕</button>
+  </div>
+
+  <!-- ================= ROW 5: DANGEROUS EXECUTABLE DOWNLOAD PROMPT ================= -->
+  <div class="sub-utility-bar danger-dl-bar" id="danger-dl-bar">
+    <span id="danger-dl-msg" style="font-size:11.5px;font-weight:600;color:#FCA5A5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">⚠️ Executable download paused for confirmation.</span>
+    <button type="button" class="pill-btn active-green" style="height:24px;padding:0 10px;font-size:11px" onclick="sendCmd({type:'confirm_dangerous_download', allow:false})">Block</button>
+    <button type="button" class="pill-btn" style="height:24px;padding:0 10px;font-size:11px;color:#FCA5A5" onclick="sendCmd({type:'confirm_dangerous_download', allow:true})">Download Anyway</button>
   </div>
 
   <!-- Click-outside backdrop on New Tab + Right Side Rail when docked beside live webpage -->
@@ -2600,6 +2660,43 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
               <span data-i18n="btn_hib_bg">Sleep Background Tabs</span>
             </span>
             <span class="cmenu-badge">0 MB</span>
+          </button>
+
+          <button class="cmenu-item" onclick="sendCmd({type:'open_find_bar'}); sendCmd({type:'close_deck'})">
+            <span class="cmenu-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <span>Find in Page</span>
+            </span>
+            <span class="cmenu-kbd">Ctrl+F</span>
+          </button>
+
+          <button class="cmenu-item" onclick="sendCmd({type:'print_active_tab'}); sendCmd({type:'close_deck'})">
+            <span class="cmenu-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+              <span>Print / Save as PDF</span>
+            </span>
+            <span class="cmenu-kbd">Ctrl+P</span>
+          </button>
+
+          <div class="cmenu-item" style="cursor:default">
+            <span class="cmenu-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+              <span>Zoom</span>
+            </span>
+            <div class="lang-seg" style="gap:2px">
+              <button type="button" onclick="sendCmd({type:'zoom_tab', action:'out'})" title="Zoom Out (Ctrl+-)">−</button>
+              <button type="button" id="menu-zoom-pct" onclick="sendCmd({type:'zoom_tab', action:'reset'})" title="Reset Zoom (Ctrl+0)">100%</button>
+              <button type="button" onclick="sendCmd({type:'zoom_tab', action:'in'})" title="Zoom In (Ctrl++)">+</button>
+              <button type="button" onclick="sendCmd({type:'toggle_fullscreen'}); sendCmd({type:'close_deck'})" title="Fullscreen (F11)">⛶</button>
+            </div>
+          </div>
+
+          <button class="cmenu-item" id="menu-devtools-toggle" onclick="sendCmd({type:'toggle_devtools_setting'})">
+            <span class="cmenu-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+              <span>Developer Tools (F12)</span>
+            </span>
+            <span class="cmenu-badge" id="menu-badge-devtools">OFF</span>
           </button>
 
           <button class="cmenu-item" onclick="sendCmd({type:'nav_home'})">
@@ -2945,7 +3042,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
           <div class="deck-card">
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
               <span style="font-size:11.5px;color:var(--text-muted)" data-i18n="recent_blocked_lbl">Recent Blocked Requests</span>
-              <button class="pill-btn" style="height:22px;padding:0 8px;font-size:10.5px" id="btn-test-phishing" onclick="sendCmd({type:'navigate', url:'https://vietcombank-verify-login.com/login'})">Test Phishing</button>
+              <button class="pill-btn" style="height:22px;padding:0 8px;font-size:10.5px" id="btn-test-phishing" onclick="sendCmd({type:'navigate', url:'https://vietcombank-verify-login.invalid/login'})">Test Phishing</button>
             </div>
             <div class="log-list" id="shield-logs" style="max-height:105px">
               <div style="color:var(--text-dim)" id="shield-empty-msg">No ad or tracker requests blocked yet in this session.</div>
@@ -3414,7 +3511,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       { url: 'https://news.ycombinator.com', svg: 'globe', tag: 'Tech News', name: 'Hacker News', host: 'news.ycombinator.com' },
       { url: 'https://medium.com', svg: 'book', tag: 'DoH Ready', name: 'Medium', host: 'medium.com' },
       { url: 'https://www.google.com', svg: 'search', tag: 'Default Search', name: 'Google Search', host: 'google.com' },
-      { url: 'https://vietcombank-verify-login.com/auth', svg: 'shield', tag: 'Anti-Scam', name: 'Phishing Guard', host: 'Offline <0.01ms' }
+      { url: 'https://vietcombank-verify-login.invalid/auth', svg: 'shield', tag: 'Anti-Scam', name: 'Phishing Guard', host: 'Offline <0.01ms' }
     ],
     vi: [
       { url: 'https://www.youtube.com', svg: 'play', tag: '4K60 · 0 Ads', name: 'YouTube', host: 'youtube.com' },
@@ -3424,7 +3521,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       { url: 'https://banhang.shopee.vn', svg: 'store', tag: 'Multi-Shop', name: 'Shopee Seller', host: 'banhang.shopee.vn' },
       { url: 'https://medium.com', svg: 'book', tag: '1-Click DoH', name: 'Medium', host: 'medium.com' },
       { url: 'https://github.com/VinceTS/Banana-Browser', svg: 'code', tag: 'Mã Nguồn Mở', name: 'Shawn GitHub', host: 'github.com' },
-      { url: 'https://vietcombank-verify-login.com/xac-minh', svg: 'shield', tag: 'Chống Lừa Đảo', name: 'Test Phishing', host: 'Chặn <0.01ms' }
+      { url: 'https://vietcombank-verify-login.invalid/xac-minh', svg: 'shield', tag: 'Chống Lừa Đảo', name: 'Test Phishing', host: 'Chặn <0.01ms' }
     ]
   };
 
@@ -3672,7 +3769,9 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
       const iconWrap = document.createElement('span');
       iconWrap.className = 'speed-icon';
-      const fbSvg = SVG_ICONS[item.svg] || fallbackSvgForUrl(item.url, activeBmCid);
+      const fbSvg = (item.svg && Object.prototype.hasOwnProperty.call(SVG_ICONS, item.svg))
+        ? SVG_ICONS[item.svg]
+        : fallbackSvgForUrl(item.url, activeBmCid);
       iconWrap.innerHTML = fbSvg;
       top.appendChild(iconWrap);
 
@@ -4442,15 +4541,76 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   attachOmniboxAutocomplete('hero-search-input', 'hero');
 
   let isMacPlatform = false;
+  let findMatchCase = false;
+
+  function onReloadOrStopClick() {
+    const btn = document.getElementById('btn-reload');
+    if (btn && btn.dataset.loading === '1') {
+      sendCmd({ type: 'nav_stop' });
+    } else {
+      sendCmd({ type: 'nav_reload' });
+    }
+  }
+
+  function submitFindQuery(forward) {
+    const inp = document.getElementById('find-input');
+    const q = inp ? inp.value : '';
+    sendCmd({ type: 'find_in_page', query: q, forward: forward !== false, match_case: findMatchCase });
+  }
+
+  function toggleFindCase() {
+    findMatchCase = !findMatchCase;
+    const btn = document.getElementById('find-case-btn');
+    if (btn) btn.classList.toggle('active-gold', findMatchCase);
+    submitFindQuery(true);
+  }
+
+  window.__bananaFocusFindInput = function() {
+    const inp = document.getElementById('find-input');
+    if (inp) {
+      inp.focus();
+      inp.select();
+    }
+  };
 
   window.addEventListener('keydown', (e) => {
     const primaryMod = e.ctrlKey;
     if (e.key === 'Escape' && document.getElementById('hp-modal-backdrop').classList.contains('open')) {
       e.preventDefault();
       closeHomepageModal();
+    } else if (e.key === 'Escape' && lastState && lastState.find_bar_open) {
+      e.preventDefault();
+      sendCmd({ type: 'close_find_bar' });
     } else if (e.key === 'Escape' && lastState && lastState.deck_open) {
       e.preventDefault();
       sendCmd({ type: 'close_deck' });
+    } else if (e.key === 'F5' || (primaryMod && !e.shiftKey && !e.altKey && (e.code === 'KeyR' || e.key === 'r' || e.key === 'R'))) {
+      e.preventDefault();
+      sendCmd({ type: 'nav_reload' });
+    } else if (e.key === 'F11') {
+      e.preventDefault();
+      sendCmd({ type: 'toggle_fullscreen' });
+    } else if (e.key === 'F12' || (primaryMod && e.shiftKey && !e.altKey && (e.code === 'KeyI' || e.key === 'I' || e.key === 'i'))) {
+      e.preventDefault();
+      sendCmd({ type: 'open_devtools' });
+    } else if (primaryMod && !e.shiftKey && !e.altKey && (e.code === 'KeyF' || e.key === 'f' || e.key === 'F')) {
+      e.preventDefault();
+      sendCmd({ type: 'open_find_bar' });
+    } else if (primaryMod && !e.shiftKey && !e.altKey && (e.code === 'KeyP' || e.key === 'p' || e.key === 'P')) {
+      e.preventDefault();
+      sendCmd({ type: 'print_active_tab' });
+    } else if (primaryMod && e.shiftKey && !e.altKey && (e.code === 'KeyT' || e.key === 'T' || e.key === 't')) {
+      e.preventDefault();
+      sendCmd({ type: 'undo_close_tab' });
+    } else if (primaryMod && !e.altKey && (e.key === '=' || e.key === '+' || e.code === 'Equal' || e.code === 'NumpadAdd')) {
+      e.preventDefault();
+      sendCmd({ type: 'zoom_tab', action: 'in' });
+    } else if (primaryMod && !e.altKey && (e.key === '-' || e.code === 'Minus' || e.code === 'NumpadSubtract')) {
+      e.preventDefault();
+      sendCmd({ type: 'zoom_tab', action: 'out' });
+    } else if (primaryMod && !e.shiftKey && !e.altKey && (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0')) {
+      e.preventDefault();
+      sendCmd({ type: 'zoom_tab', action: 'reset' });
     } else if (e.altKey && e.key === 'Home') {
       e.preventDefault();
       sendCmd({ type: 'nav_home' });
@@ -4932,11 +5092,13 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     const q = ((filterInp && filterInp.value) || '').trim().toLowerCase();
 
     if (jobs.length === 0) {
-      jobsBox.innerHTML = `<div style="color:var(--text-dim);padding:6px 0;white-space:normal;line-height:1.45;font-size:11.5px">${
-        isEn
-          ? `No download history yet. Files save directly to: ${m.downloads_dir}`
-          : `Chưa có lịch sử tải về. Các tệp tải xuống sẽ lưu tại: ${m.downloads_dir}`
-      }</div>`;
+      jobsBox.textContent = '';
+      const emptyDiv = document.createElement('div');
+      emptyDiv.style.cssText = 'color:var(--text-dim);padding:6px 0;white-space:normal;line-height:1.45;font-size:11.5px';
+      emptyDiv.textContent = isEn
+        ? `No download history yet. Files save directly to: ${m.downloads_dir || 'Downloads'}`
+        : `Chưa có lịch sử tải về. Các tệp tải xuống sẽ lưu tại: ${m.downloads_dir || 'Downloads'}`;
+      jobsBox.appendChild(emptyDiv);
       return;
     }
 
@@ -5032,6 +5194,19 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         }
       }
 
+      if (j.status === 'downloading' && j.id) {
+        const cancelBtn = document.createElement('button');
+        cancelBtn.className = 'pill-btn';
+        cancelBtn.style.height = '20px';
+        cancelBtn.style.fontSize = '10px';
+        cancelBtn.style.padding = '0 7px';
+        cancelBtn.style.color = '#F87171';
+        cancelBtn.title = isEn ? 'Cancel download' : 'Hủy tải xuống';
+        cancelBtn.textContent = isEn ? 'Cancel' : 'Hủy';
+        cancelBtn.onclick = () => sendCmd({ type: 'cancel_download', id: j.id });
+        right.appendChild(cancelBtn);
+      }
+
       if (j.status !== 'downloading') {
         const rmBtn = document.createElement('button');
         rmBtn.className = 'tab-close';
@@ -5055,10 +5230,20 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       sub.style.color = 'var(--text-muted)';
       sub.style.marginTop = '3px';
 
-      const statusCol = j.status === 'completed' ? '#34D399' : (j.status === 'error' ? '#F87171' : '#8AB4F8');
+      const statusCol = j.status === 'completed'
+        ? '#34D399'
+        : (j.status === 'cancelled' ? '#FBBF24' : (j.status === 'error' ? '#F87171' : '#8AB4F8'));
+      const speedPart = (j.speed_mbps && j.speed_mbps > 0) ? ` · ${j.speed_mbps} MB/s` : '';
+      const etaPart = (j.eta_secs !== null && j.eta_secs !== undefined && j.eta_secs > 0)
+        ? ` · ~${j.eta_secs}s`
+        : '';
       const sizeStr = j.status === 'completed'
         ? `${j.downloaded_mb} MB`
-        : (j.status === 'error' ? (j.error || 'Failed') : `${j.progress_pct}% · ${j.downloaded_mb} MB`);
+        : (j.status === 'cancelled'
+          ? (isEn ? 'Cancelled' : 'Đã hủy')
+          : (j.status === 'error'
+            ? (j.error || 'Failed')
+            : `${j.progress_pct}% · ${j.downloaded_mb} MB${speedPart}${etaPart}`));
       const timeStr = formatDownloadTimestamp(j.finished_at, isEn);
 
       const leftMeta = document.createElement('span');
@@ -5166,9 +5351,12 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   window.__bananaShowDigest = function(digest) {
     const isEn = currentLang === 'en';
     switchDeckTab('digest');
+    const mins = (digest.reading_mins !== undefined && digest.reading_mins !== null)
+      ? digest.reading_mins
+      : (digest.read_minutes || 1);
     document.getElementById('digest-title').textContent = isEn
-      ? `${digest.title} (~${digest.read_minutes} min read · ${digest.word_count} words)`
-      : `${digest.title} (~${digest.read_minutes} phút đọc · ${digest.word_count} từ)`;
+      ? `${digest.title} (~${mins} min read · ${digest.word_count} words)`
+      : `${digest.title} (~${mins} phút đọc · ${digest.word_count} từ)`;
     const box = document.getElementById('digest-bullets');
     box.innerHTML = '';
     if (!digest.bullets || digest.bullets.length === 0) {
@@ -6272,6 +6460,66 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     const activeTab = state.tabs.find(t => t.id === state.active_tab_id);
     const isLiveWeb = !!(activeTab && activeTab.url !== 'banana://newtab' && !activeTab.hibernated);
     document.body.classList.toggle('live-web', isLiveWeb);
+
+    // Phase 2: Loading Progress Bar & Stop/Reload Toggle
+    const isLoading = !!(isLiveWeb && state.active_is_loading);
+    const loadBar = document.getElementById('page-load-bar');
+    if (loadBar) loadBar.classList.toggle('active', isLoading);
+    const reloadBtn = document.getElementById('btn-reload');
+    if (reloadBtn) {
+      reloadBtn.dataset.loading = isLoading ? '1' : '0';
+      reloadBtn.title = isLoading
+        ? (isEn ? 'Stop loading (Esc)' : 'Dừng tải trang (Esc)')
+        : (isEn ? 'Reload (F5 / Ctrl+R)' : 'Tải lại (F5 / Ctrl+R)');
+      reloadBtn.innerHTML = isLoading
+        ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>'
+        : '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"></path><polyline points="21 3 21 9 15 9"></polyline></svg>';
+    }
+
+    // Phase 2: Zoom Pill + Menu Zoom Label
+    const zoomPct = state.active_zoom_pct || 100;
+    const zoomPill = document.getElementById('zoom-pill');
+    if (zoomPill) {
+      zoomPill.style.display = (isLiveWeb && zoomPct !== 100) ? 'inline-flex' : 'none';
+      zoomPill.textContent = `${zoomPct}%`;
+    }
+    const menuZoomPct = document.getElementById('menu-zoom-pct');
+    if (menuZoomPct) menuZoomPct.textContent = `${zoomPct}%`;
+
+    // Phase 2: Find-in-Page Bar
+    const findBar = document.getElementById('find-bar');
+    if (findBar) {
+      findBar.classList.toggle('open', !!state.find_bar_open);
+      const findCount = document.getElementById('find-count-lbl');
+      if (findCount) {
+        const tot = state.find_total_matches || 0;
+        const act = state.find_active_match || 0;
+        findCount.textContent = tot > 0 ? `${act}/${tot}` : '0/0';
+      }
+    }
+
+    // Phase 2: Dangerous Executable Download Confirmation Bar
+    const dangerBar = document.getElementById('danger-dl-bar');
+    if (dangerBar) {
+      const hasDanger = !!(state.pending_dangerous_download_file);
+      dangerBar.classList.toggle('open', hasDanger);
+      if (hasDanger) {
+        const lbl = document.getElementById('danger-dl-msg');
+        if (lbl) {
+          lbl.textContent = isEn
+            ? `⚠️ Executable download blocked pending confirmation: ${state.pending_dangerous_download_file}`
+            : `⚠️ Đã tạm chặn tải tệp thực thi nguy hiểm chờ xác nhận: ${state.pending_dangerous_download_file}`;
+        }
+      }
+    }
+
+    // Phase 2: DevTools Toggle Badge
+    const dtBadge = document.getElementById('menu-badge-devtools');
+    if (dtBadge) {
+      const dtOn = !!state.enable_devtools;
+      dtBadge.textContent = dtOn ? 'ON' : 'OFF';
+      dtBadge.classList.toggle('green', dtOn);
+    }
 
     // Popover / Side Panel visibility & contextual active toolbar icon highlighting
     const deck = document.getElementById('command-deck');
@@ -7506,8 +7754,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
             if (ev.button === 1) {
               ev.preventDefault();
               const cid = state.default_container_id || 'personal';
-              sendCmd({ type: 'new_tab_in_container', container_id: cid });
-              setTimeout(() => sendCmd({ type: 'navigate', url: node.url }), 40);
+              sendCmd({ type: 'open_url_in_new_tab', url: node.url, container_id: cid, background: true });
             }
           };
           btn.appendChild(createBookmarkFaviconNode(node.url));

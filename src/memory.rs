@@ -50,23 +50,76 @@ fn snapshot_extra_pids() -> Vec<u32> {
 #[cfg(target_os = "windows")]
 mod os_impl {
     use super::snapshot_extra_pids;
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
     use std::mem::size_of;
-    use windows::Win32::Foundation::CloseHandle;
+    use std::sync::OnceLock;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, FILETIME};
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
         TH32CS_SNAPPROCESS,
+    };
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
     use windows::Win32::System::ProcessStatus::{
         EmptyWorkingSet, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
     };
     use windows::Win32::System::Threading::{
-        GetCurrentProcessId, OpenProcess, SetPriorityClass, SetProcessInformation,
-        BELOW_NORMAL_PRIORITY_CLASS, PROCESS_INFORMATION_CLASS,
+        GetCurrentProcess, GetCurrentProcessId, GetProcessTimes, OpenProcess, SetPriorityClass,
+        SetProcessInformation, BELOW_NORMAL_PRIORITY_CLASS, PROCESS_INFORMATION_CLASS,
         PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
         PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION,
         PROCESS_SET_QUOTA, PROCESS_VM_READ,
     };
+
+    static BROWSER_JOB_HANDLE: OnceLock<usize> = OnceLock::new();
+
+    /// Attaches the browser process to a Windows Job Object with `KILL_ON_JOB_CLOSE`
+    /// so child WebView2/helper processes stay cleanly grouped with Shawn's lifecycle.
+    pub fn init_browser_job_object() {
+        let _ = BROWSER_JOB_HANDLE.get_or_init(|| unsafe {
+            let Ok(job) = CreateJobObjectW(None, PCWSTR::null()) else {
+                return 0;
+            };
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let _ = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const _,
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            if AssignProcessToJobObject(job, GetCurrentProcess()).is_err() {
+                let _ = CloseHandle(job);
+                return 0;
+            }
+            job.0 as usize
+        });
+    }
+
+    fn filetime_to_u64(ft: FILETIME) -> u64 {
+        ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)
+    }
+
+    fn query_process_creation_time(pid: u32) -> Option<u64> {
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let mut creation = FILETIME::default();
+            let mut exit = FILETIME::default();
+            let mut kernel = FILETIME::default();
+            let mut user = FILETIME::default();
+            let ok = GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user).is_ok();
+            let _ = CloseHandle(handle);
+            if ok {
+                Some(filetime_to_u64(creation))
+            } else {
+                None
+            }
+        }
+    }
 
     pub fn collect_banana_process_tree() -> (u32, Vec<u32>) {
         let root_pid = unsafe { GetCurrentProcessId() };
@@ -91,14 +144,31 @@ mod os_impl {
         }
 
         let mut tree: HashSet<u32> = HashSet::new();
+        let mut creation_times: HashMap<u32, u64> = HashMap::new();
         tree.insert(root_pid);
+        if let Some(root_ct) = query_process_creation_time(root_pid) {
+            creation_times.insert(root_pid, root_ct);
+        }
         for extra in snapshot_extra_pids() {
             tree.insert(extra);
+            if let Some(ct) = query_process_creation_time(extra) {
+                creation_times.insert(extra, ct);
+            }
         }
         loop {
             let mut added = false;
             for &(pid, ppid) in &pairs {
                 if tree.contains(&ppid) && !tree.contains(&pid) {
+                    // Anti-PID-reuse guard: a genuine descendant cannot have started before its parent!
+                    if let (Some(&parent_ct), Some(child_ct)) = (
+                        creation_times.get(&ppid),
+                        query_process_creation_time(pid),
+                    ) {
+                        if child_ct < parent_ct {
+                            continue;
+                        }
+                        creation_times.insert(pid, child_ct);
+                    }
                     tree.insert(pid);
                     added = true;
                 }
@@ -173,6 +243,7 @@ mod os_impl {
 // ============================================================================
 #[cfg(not(target_os = "windows"))]
 mod os_impl {
+    pub fn init_browser_job_object() {}
     pub fn collect_banana_process_tree() -> (u32, Vec<u32>) {
         let pid = std::process::id();
         (pid, vec![pid])
@@ -181,6 +252,11 @@ mod os_impl {
         16 * 1024 * 1024
     }
     pub fn trim_os_processes(_root_pid: u32, _pids: &[u32], _enable_eco_qos: bool) {}
+}
+
+/// Initializes the OS process job object (Windows) so child processes stay cleanly scoped.
+pub fn init_browser_job_object() {
+    os_impl::init_browser_job_object();
 }
 
 /// Samples real-time physical RAM consumption of Banana Browser and compares it against

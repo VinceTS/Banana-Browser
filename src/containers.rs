@@ -145,6 +145,9 @@ impl ContainerManager {
             (Self::default_profiles(), Vec::new())
         };
 
+        // Filter out any tampered/path-traversal profile IDs loaded from profiles.json (SEC-10)
+        profiles.retain(|p| is_safe_container_id(&p.id));
+
         // Self-healing invariant: guarantee `personal` and `private` always exist and badges are populated
         if !profiles.iter().any(|p| p.id == "personal") {
             profiles.insert(0, Self::default_profiles().remove(0));
@@ -248,13 +251,15 @@ impl ContainerManager {
     }
 
     pub fn container_dir(&self, id: &str) -> PathBuf {
-        self.base_dir.join("containers").join(id)
+        let safe_id = if is_safe_container_id(id) { id } else { "personal" };
+        self.base_dir.join("containers").join(safe_id)
     }
 
     pub fn get_profile(&self, id: &str) -> ContainerProfile {
         self.profiles
             .iter()
             .find(|p| p.id == id)
+            .or_else(|| self.profiles.iter().find(|p| p.id == "personal"))
             .cloned()
             .unwrap_or_else(|| self.profiles[0].clone())
     }
@@ -496,14 +501,19 @@ impl ContainerManager {
     /// Lazily initializes an OS-isolated `WebContext` per Container ID so Cookies,
     /// LocalStorage, IndexedDB, and Login Sessions are 100% separated within a single window.
     pub fn context_mut(&mut self, container_id: &str) -> &mut WebContext {
-        self.pending_wipe_ids.retain(|x| x != container_id);
-        if !self.contexts.contains_key(container_id) {
-            let dir = self.container_dir(container_id);
+        let safe_id = if is_safe_container_id(container_id) {
+            container_id
+        } else {
+            "personal"
+        };
+        self.pending_wipe_ids.retain(|x| x != safe_id);
+        if !self.contexts.contains_key(safe_id) {
+            let dir = self.container_dir(safe_id);
             let _ = fs::create_dir_all(&dir);
             let ctx = WebContext::new(Some(dir));
-            self.contexts.insert(container_id.to_string(), ctx);
+            self.contexts.insert(safe_id.to_string(), ctx);
         }
-        self.contexts.get_mut(container_id).unwrap()
+        self.contexts.get_mut(safe_id).unwrap()
     }
 }
 

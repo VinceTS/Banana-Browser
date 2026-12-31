@@ -1,6 +1,6 @@
 [package]
 name = "shawn"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "Shawn - Ultra-lightweight, Hardened Rust Multi-Profile, Adblock, Media Downloader & Profile-Scoped AI MCP Browser for Windows"
 authors = ["VinceTS"]
@@ -19,6 +19,8 @@ windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Networking_WinHttp",
     "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
     "Win32_Security_WinTrust",
     "Win32_System_Com",
     "Win32_System_Registry",

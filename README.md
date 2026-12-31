@@ -2,13 +2,13 @@
 
 <img src="assets/shawn_icon_256.png" alt="Shawn Browser Logo" width="120" height="120" />
 
-# Shawn (`v1.0.0`)
+# Shawn (`v1.0.1`)
 
 **Ultra-Lightweight, Security-Hardened Rust Desktop Browser for Windows 10/11**
 
 *Evergreen WebView2 · `0-MB` Tab Hibernation · End-to-End Security Hardening · 24 Isolated Multi-Account Profiles with Per-Profile DPAPI Proxy · Manifest V3-Immune `adblock-rust` · 1-Click Encrypted DNS (`DoH + ECH`) · Native Rust Translator (`EN ↔ VI`) · 4-Thread Media Downloader · Profile-Sandboxed AI MCP Server (`--mcp`)*
 
-[![Version: v1.0.0](https://img.shields.io/badge/Version-v1.0.0-39FF14?style=flat-square&labelColor=0D1510)](Cargo.toml)
+[![Version: v1.0.1](https://img.shields.io/badge/Version-v1.0.1-39FF14?style=flat-square&labelColor=0D1510)](Cargo.toml)
 [![Platform: Windows 10/11 x64](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-16A34A?style=flat-square&labelColor=0D1510)](Cargo.toml)
 [![Engine: Rust + WebView2](https://img.shields.io/badge/Engine-Rust%20%2B%20Evergreen%20WebView2-22C55E?style=flat-square&labelColor=0D1510&logo=rust)](Cargo.toml)
 [![Security: Audited & Hardened](https://img.shields.io/badge/Security-P0%20%2B%20P1%20%2B%20P2%20Hardened-10B981?style=flat-square&labelColor=0D1510)](src/shield.rs)

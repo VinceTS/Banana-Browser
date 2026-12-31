@@ -235,7 +235,7 @@ mod win_impl {
     pub fn register_default_browser_capabilities(target_exe: &Path) {
         let exe_str = target_exe.to_string_lossy().into_owned();
         let icon_val = format!("\"{exe_str}\",0");
-        let open_cmd = format!("\"{exe_str}\" \"%1\"");
+        let open_cmd = format!("\"{exe_str}\" --open-url -- \"%1\"");
         let bare_cmd = format!("\"{exe_str}\"");
 
         // 1. URL Protocol ProgID (`ShawnURL` for http / https)
@@ -495,11 +495,22 @@ mod win_impl {
         refresh_shell_icons();
 
         let install_dir = default_install_dir();
-        if install_dir.exists() {
-            // Avoid cmd.exe string injection from LOCALAPPDATA: pass install_dir via env var.
-            let _ = Command::new(windows_system32_exe("cmd.exe"))
+        if env::var_os("LOCALAPPDATA").is_some() && install_dir.exists() {
+            // Avoid CWD binary planting (`ping.exe`/`.bat`) and cmd.exe injection:
+            // resolve System32 `ping.exe`, set CWD to System32, and pass paths via env vars.
+            let sys32_cmd = windows_system32_exe("cmd.exe");
+            let sys32_ping = windows_system32_exe("ping.exe");
+            let mut cleanup_cmd = Command::new(&sys32_cmd);
+            if let Some(sys32_dir) = sys32_cmd.parent() {
+                cleanup_cmd.current_dir(sys32_dir);
+            }
+            let _ = cleanup_cmd
+                .env("SHAWN_PING_EXE", &sys32_ping)
                 .env("SHAWN_CLEANUP_DIR", &install_dir)
-                .args(["/C", "ping 127.0.0.1 -n 2 > nul & rmdir /s /q \"%SHAWN_CLEANUP_DIR%\""])
+                .args([
+                    "/C",
+                    "\"%SHAWN_PING_EXE%\" 127.0.0.1 -n 2 > nul & rmdir /s /q \"%SHAWN_CLEANUP_DIR%\"",
+                ])
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn();
         }

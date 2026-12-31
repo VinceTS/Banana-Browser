@@ -157,6 +157,7 @@ const BUILTIN_FILTER_RULES: &[&str] = &[
 
 /// Offline Vietnam & Global Anti-Phishing domain blocklist (ChongLuaDao style seed + heuristics).
 const BUILTIN_PHISHING_DOMAINS: &[&str] = &[
+    "vietcombank-verify-login.invalid",
     "vietcombank-verify-login.com",
     "techcombank-baomat247.com",
     "mbbank-xacminh-tai-khoan.com",
@@ -576,8 +577,8 @@ impl ShieldEngine {
             .ok()
             .and_then(|u| u.host_str().map(|h| h.to_string()))
             .unwrap_or_else(|| "unknown".to_string());
-        let preview = if url_str.len() > 84 {
-            format!("{}...", &url_str[..84])
+        let preview = if url_str.chars().count() > 84 {
+            format!("{}...", url_str.chars().take(84).collect::<String>())
         } else {
             url_str.to_string()
         };
@@ -896,6 +897,7 @@ pub fn attach_webview2_network_shield<F>(
         let contexts = [
             COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
             COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
             COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
             COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
             COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING,
@@ -943,7 +945,8 @@ pub fn attach_webview2_network_shield<F>(
                 let _ = args.ResourceContext(&mut ctx);
                 let req_type = match ctx {
                     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT => "script",
-                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST => "xhr",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST
+                    | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH => "xhr",
                     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE => "image",
                     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA => "media",
                     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING => "ping",
@@ -1251,7 +1254,20 @@ pub fn attach_webview2_security_and_permissions<F>(
                     .ok()
                     .and_then(|map| map.get(&host).cloned())
                     .unwrap_or_default();
-                let decision = policy.decision_for(perm_name).to_string();
+                let mut decision = policy.decision_for(perm_name).to_string();
+
+                // P0 Security: Never carry an HTTPS "allow" grant over to an insecure plaintext http://
+                // non-localhost origin (blocks MITM camera/microphone/clipboard/geolocation hijacking).
+                let is_insecure_remote_http = Url::parse(&uri).ok().map_or(false, |u| {
+                    u.scheme() == "http"
+                        && !matches!(
+                            u.host_str().map(|h| h.trim_matches(['[', ']']).to_ascii_lowercase()).as_deref(),
+                            Some("localhost") | Some("127.0.0.1") | Some("::1")
+                        )
+                });
+                if decision == "allow" && is_insecure_remote_http {
+                    decision = "deny".to_string();
+                }
 
                 let state = match decision.as_str() {
                     "allow" => COREWEBVIEW2_PERMISSION_STATE_ALLOW,
@@ -1395,6 +1411,49 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
   const __bananaJsonStringify = JSON.stringify;
   const __bananaObjAssign = Object.assign;
   const __bananaDefineProp = Object.defineProperty;
+  const __bananaObjCreate = Object.create;
+  const __bananaObjKeys = Object.keys;
+  const __bananaArrayIsArray = Array.isArray;
+  const __bananaIsFinite = Number.isFinite;
+  // Tamper-resistant serializer immune to untrusted page Object.prototype.toJSON,
+  // Array.prototype.toJSON, and Object.prototype property setters!
+  const __bananaSafeJson = (val, depth = 0) => {
+    if (depth > 8 || val === null || val === undefined) return 'null';
+    const t = typeof val;
+    if (t === 'boolean') return val ? 'true' : 'false';
+    if (t === 'number') return __bananaIsFinite(val) ? String(val) : 'null';
+    if (t === 'string') return __bananaJsonStringify(val);
+    if (__bananaArrayIsArray(val)) {
+      let out = '[';
+      for (let i = 0; i < val.length; i++) {
+        if (i > 0) out += ',';
+        const elem = val[i];
+        out += (elem === undefined || typeof elem === 'function' || typeof elem === 'symbol')
+          ? 'null'
+          : __bananaSafeJson(elem, depth + 1);
+      }
+      return out + ']';
+    }
+    if (t === 'object') {
+      const keys = __bananaObjKeys(val);
+      let out = '{';
+      let first = true;
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        const v = val[k];
+        if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;
+        if (!first) out += ',';
+        first = false;
+        out += __bananaJsonStringify(String(k)) + ':' + __bananaSafeJson(v, depth + 1);
+      }
+      return out + '}';
+    }
+    return 'null';
+  };
+  const __bananaIsHostOrSub = (host, domain) => {
+    const h = String(host || '').toLowerCase();
+    return h === domain || h.endsWith('.' + domain);
+  };
   const __bananaFreezeGlobal = (propName, value) => {
     try {
       __bananaDefineProp(window, propName, {
@@ -1413,7 +1472,16 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
   const __bananaSendPrivilegedIpc = (obj) => {
     if (!__bananaPostNativeIpc) return;
     try {
-      __bananaPostNativeIpc(__bananaJsonStringify(__bananaObjAssign({}, obj, { nonce: __bananaTabNonce })));
+      const safePayload = __bananaObjCreate(null);
+      if (obj && typeof obj === 'object') {
+        const keys = __bananaObjKeys(obj);
+        for (let i = 0; i < keys.length; i++) {
+          const k = keys[i];
+          __bananaDefineProp(safePayload, k, { value: obj[k], enumerable: true, configurable: true, writable: true });
+        }
+      }
+      __bananaDefineProp(safePayload, 'nonce', { value: __bananaTabNonce, enumerable: true, configurable: true, writable: true });
+      __bananaPostNativeIpc(__bananaSafeJson(safePayload));
     } catch (_) {}
   };
 
@@ -1578,22 +1646,22 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
   // Non-intrusive YouTube skippable-ad fast-forward helper
   let lastYtAdReportedAt = 0;
   setInterval(() => {
-    if (!location.hostname.includes('youtube.com')) return;
+    if (!__bananaIsHostOrSub(location.hostname, 'youtube.com')) return;
     const skipBtn = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
     if (skipBtn) {
       skipBtn.click();
-      if (window.ipc && Date.now() - lastYtAdReportedAt > 2500) {
+      if (__bananaPostNativeIpc && Date.now() - lastYtAdReportedAt > 2500) {
         lastYtAdReportedAt = Date.now();
-        window.ipc.postMessage(JSON.stringify({ type: 'shield_blocked', kind: 'AD', url: 'https://www.youtube.com/pagead/instream-skip', kb: 160 }));
+        __bananaSendPrivilegedIpc({ type: 'shield_blocked', kind: 'AD', url: 'https://www.youtube.com/pagead/instream-skip', kb: 160 });
       }
     }
     const adShowing = document.querySelector('.ad-showing video');
     if (adShowing && isFinite(adShowing.duration) && adShowing.duration > 0 && adShowing.duration < 120) {
       adShowing.muted = true;
       adShowing.currentTime = adShowing.duration;
-      if (window.ipc && Date.now() - lastYtAdReportedAt > 2500) {
+      if (__bananaPostNativeIpc && Date.now() - lastYtAdReportedAt > 2500) {
         lastYtAdReportedAt = Date.now();
-        window.ipc.postMessage(JSON.stringify({ type: 'shield_blocked', kind: 'AD', url: 'https://www.youtube.com/api/stats/ads', kb: 220 }));
+        __bananaSendPrivilegedIpc({ type: 'shield_blocked', kind: 'AD', url: 'https://www.youtube.com/api/stats/ads', kb: 220 });
       }
     }
   }, 900);
@@ -1804,19 +1872,19 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
     notifyTranslateState(true, lang);
 
     if (__bananaPostNativeIpc) {
-      __bananaPostNativeIpc(__bananaJsonStringify({
+      __bananaPostNativeIpc(__bananaSafeJson({
         type: 'toast',
         message: isEn
           ? ('🌐 Translating ' + candidates.length + ' paragraphs → ' + targetLabel + '...')
           : ('🌐 Đang dịch ' + candidates.length + ' đoạn trên trang → ' + targetLabel + '...')
       }));
-      __bananaPostNativeIpc(__bananaJsonStringify({
+      __bananaSendPrivilegedIpc({
         type: 'translate_request',
         req_id: reqId,
         kind: 'page',
         target_lang: lang,
         texts
-      }));
+      });
     }
   });
 
@@ -1948,13 +2016,13 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
       const reqId = nextTransReqId++;
       pendingSelReqId = reqId;
       if (__bananaPostNativeIpc) {
-        __bananaPostNativeIpc(__bananaJsonStringify({
+        __bananaSendPrivilegedIpc({
           type: 'translate_request',
           req_id: reqId,
           kind: 'selection',
           target_lang: activeSelTargetLang,
           texts: [activeSelSourceText]
-        }));
+        });
       }
     });
 
@@ -2102,15 +2170,18 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
       const p = (uObj.pathname + uObj.search).toLowerCase();
       const trustedHosts = [
         'accounts.google.com', 'pay.google.com', 'docs.google.com', 'drive.google.com',
-        'appleid.apple.com', 'login.microsoftonline.com', 'login.live.com',
-        'github.com', 'gitlab.com', 'id.zalo.me', 'oauth.zaloapp.com', 'chat.zalo.me',
-        'paypal.com', 'checkout.stripe.com', 'billing.stripe.com',
-        'vnpayment.vn', 'momo.vn', 'payment.momo.vn', 'zalopay.vn', 'onepay.vn', 'payos.vn', 'sepay.vn'
+        'appleid.apple.com', 'login.microsoftonline.com', 'login.live.com', 'account.microsoft.com',
+        'github.com', 'gitlab.com', 'okta.com', 'auth0.com',
+        'id.zalo.me', 'oauth.zaloapp.com', 'chat.zalo.me',
+        'paypal.com', 'checkout.stripe.com', 'billing.stripe.com', 'shop.app',
+        'vnpayment.vn', 'momo.vn', 'payment.momo.vn', 'zalopay.vn', 'onepay.vn',
+        'payos.vn', 'sepay.vn', 'napas.com.vn', 'shopeepay.vn'
       ];
       if (trustedHosts.some(th => h === th || h.endsWith('.' + th))) return true;
       if ((h === 'facebook.com' || h.endsWith('.facebook.com')) && /\/(dialog|oauth|login|sharer|v\d+\.\d+\/dialog)/.test(p)) return true;
+      if ((h === 'discord.com' || h.endsWith('.discord.com')) && /\/oauth2/.test(p)) return true;
+      if ((h === 'twitter.com' || h === 'api.twitter.com' || h === 'x.com') && /\/(oauth|i\/oauth2)/.test(p)) return true;
       if ((h === 'youtube.com' || h === 'youtu.be') && (p.startsWith('/watch') || p.startsWith('/shorts'))) return true;
-      if (/\/(oauth2?|authorize|openid|sso|saml)(\/|\?|$)/.test(p)) return true;
       return false;
     };
     const resolveHttpPopupUrl = (rawHref) => {
@@ -2149,12 +2220,12 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
         const hrefObj = tgt.tagName === 'A' ? resolveHttpPopupUrl(tgt.getAttribute('href') || tgt.href) : null;
         tgt.style.setProperty('pointer-events', 'none', 'important');
         tgt.remove();
-        if (hrefObj && window.ipc) {
-          window.ipc.postMessage(JSON.stringify({
+        if (hrefObj && __bananaPostNativeIpc) {
+          __bananaSendPrivilegedIpc({
             type: 'popup_blocked',
             url: hrefObj.href,
             reason: 'invisible_overlay'
-          }));
+          });
         }
         return;
       }
@@ -2190,12 +2261,12 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
         if (!isTrustedAuthOrPaymentUrl(uObj) && (bananaPopupMode === 'strict' || !sameRoot)) {
           e.preventDefault();
           e.stopImmediatePropagation();
-          if (window.ipc) {
-            window.ipc.postMessage(JSON.stringify({
+          if (__bananaPostNativeIpc) {
+            __bananaSendPrivilegedIpc({
               type: 'popup_blocked',
               url: uObj.href,
               reason: isSynthetic ? 'synthetic_click' : 'invisible_overlay'
-            }));
+            });
           }
           return;
         }
@@ -2214,11 +2285,24 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
     document.addEventListener('click', onSmartLinkClick, true);
     document.addEventListener('auxclick', onSmartLinkClick, true);
 
-    // Layer 3: Cross-Platform `window.open` Firewall (stops auto-timers & cross-domain click-hijacks!)
-    window.open = function(rawUrl, target) {
+    // Layer 3: Cross-Platform `window.open` Firewall with Real Child Popups for OAuth/Payment/Print
+    // Save native `window.open` before replacing so genuine OAuth/3DS/PayPal popups keep live `window.opener`!
+    const __bananaNativeOpen = (typeof window.open === 'function') ? window.open.bind(window) : null;
+    window.open = function(rawUrl, target, features) {
       const tgt = String(target || '_blank').toLowerCase();
       const hasGesture = (navigator.userActivation && navigator.userActivation.isActive) || (Date.now() - lastUserGestureAt < 1300);
-      const uObj = resolveHttpPopupUrl(typeof rawUrl === 'string' ? rawUrl : (rawUrl && rawUrl.href ? rawUrl.href : ''));
+      const rawStr = typeof rawUrl === 'string' ? rawUrl.trim() : (rawUrl && rawUrl.href ? String(rawUrl.href).trim() : '');
+
+      // Allow genuine user-triggered `window.open('', ...)` / `about:blank` popups (OAuth/3DS/print flows
+      // that open a blank popup window synchronously during click and navigate/write into it with `window.opener`).
+      if ((!rawStr || /^about:blank$/i.test(rawStr)) && hasGesture && __bananaNativeOpen) {
+        if (bananaPopupMode === 'off' || isCurrentSiteWhitelisted() || !lastClickedNonLinkMedia) {
+          return __bananaNativeOpen(rawStr || 'about:blank', target || '_blank', features || '');
+        }
+        return null;
+      }
+
+      const uObj = resolveHttpPopupUrl(rawStr);
       if (!uObj) return null;
 
       if (tgt === '_self' || tgt === '_top' || tgt === '_parent') {
@@ -2229,26 +2313,33 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
       const whitelisted = isCurrentSiteWhitelisted();
       const trustedDest = isTrustedAuthOrPaymentUrl(uObj);
       const sameRoot = registrableRoot(location.hostname) === registrableRoot(uObj.hostname);
+      const wantsPopupFeatures = typeof features === 'string' && /(?:width|height|popup)\s*=/i.test(features);
 
       if (bananaPopupMode !== 'off' && !whitelisted) {
         if (!hasGesture) {
-          if (window.ipc) {
-            window.ipc.postMessage(JSON.stringify({ type: 'popup_blocked', url: uObj.href, reason: 'auto_timer' }));
+          if (__bananaPostNativeIpc) {
+            __bananaSendPrivilegedIpc({ type: 'popup_blocked', url: uObj.href, reason: 'auto_timer' });
           }
           return null;
         }
         if (bananaPopupMode === 'strict' && !trustedDest) {
-          if (window.ipc) {
-            window.ipc.postMessage(JSON.stringify({ type: 'popup_blocked', url: uObj.href, reason: 'strict_mode' }));
+          if (__bananaPostNativeIpc) {
+            __bananaSendPrivilegedIpc({ type: 'popup_blocked', url: uObj.href, reason: 'strict_mode' });
           }
           return null;
         }
         if (bananaPopupMode === 'smart' && !trustedDest && !sameRoot && lastClickedNonLinkMedia) {
-          if (window.ipc) {
-            window.ipc.postMessage(JSON.stringify({ type: 'popup_blocked', url: uObj.href, reason: 'click_hijack' }));
+          if (__bananaPostNativeIpc) {
+            __bananaSendPrivilegedIpc({ type: 'popup_blocked', url: uObj.href, reason: 'click_hijack' });
           }
           return null;
         }
+      }
+
+      // Preserve genuine Chromium/WebView2 child popup (`window.opener` + `postMessage`) for OAuth/payment/dialog popups!
+      if (__bananaNativeOpen && (trustedDest || (wantsPopupFeatures && (whitelisted || sameRoot || hasGesture)))) {
+        const childWin = __bananaNativeOpen(uObj.href, target || '_blank', features || '');
+        if (childWin) return childWin;
       }
 
       if (__bananaPostNativeIpc) {
@@ -2262,12 +2353,207 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
       }
       return null;
     };
+
+    // Layer 4: Tamper-Resistant Closed-Shadow-DOM Link Hover URL Preview Pill (Anti-Phishing Visibility)
+    let hoverHostEl = null;
+    let hoverTextEl = null;
+    let hoverHideTimer = null;
+    const ensureHoverPreview = () => {
+      if (hoverTextEl && hoverHostEl && hoverHostEl.isConnected) return hoverTextEl;
+      if (!document.documentElement) return null;
+      hoverHostEl = document.createElement('div');
+      hoverHostEl.setAttribute('data-shawn-hover-preview', '1');
+      hoverHostEl.style.cssText = 'position:fixed!important;left:0!important;bottom:0!important;z-index:2147483647!important;pointer-events:none!important;margin:0!important;padding:0!important;';
+      const shadow = hoverHostEl.attachShadow ? hoverHostEl.attachShadow({ mode: 'closed' }) : hoverHostEl;
+      const box = document.createElement('div');
+      box.style.cssText = 'display:none;max-width:54vw;padding:3px 9px;border-radius:0 6px 0 0;background:rgba(24,27,34,0.94);color:#E8EAED;border-top:1px solid rgba(255,255,255,0.14);border-right:1px solid rgba(255,255,255,0.14);font:500 11.5px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 2px 10px rgba(0,0,0,0.35);';
+      shadow.appendChild(box);
+      document.documentElement.appendChild(hoverHostEl);
+      hoverTextEl = box;
+      return hoverTextEl;
+    };
+    const showHoverUrl = (href) => {
+      if (hoverHideTimer) { clearTimeout(hoverHideTimer); hoverHideTimer = null; }
+      const el = ensureHoverPreview();
+      if (!el) return;
+      let label = String(href || '').trim();
+      if (!label) { el.style.display = 'none'; return; }
+      try { label = decodeURI(label); } catch (_) {}
+      el.textContent = label.length > 220 ? (label.slice(0, 217) + '...') : label;
+      el.style.display = 'block';
+    };
+    const hideHoverUrl = () => {
+      if (hoverHideTimer) clearTimeout(hoverHideTimer);
+      hoverHideTimer = setTimeout(() => {
+        if (hoverTextEl) hoverTextEl.style.display = 'none';
+      }, 60);
+    };
+    document.addEventListener('mouseover', (e) => {
+      const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+      if (a && a.href) showHoverUrl(a.href);
+      else hideHoverUrl();
+    }, true);
+    document.addEventListener('mouseout', (e) => {
+      if (!e.relatedTarget) hideHoverUrl();
+    }, true);
+    document.addEventListener('focusin', (e) => {
+      const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+      if (a && a.href) showHoverUrl(a.href);
+    }, true);
+    document.addEventListener('focusout', hideHoverUrl, true);
+    window.addEventListener('blur', hideHoverUrl, true);
+    window.addEventListener('scroll', hideHoverUrl, { passive: true, capture: true });
   }
+
+  // 4C. Non-Mutating Find-in-Page Engine (CSS Custom Highlight API + window.find fallback)
+  let __shawnFindRanges = [];
+  let __shawnFindIdx = -1;
+  let __shawnFindLastQuery = '';
+  let __shawnFindLastCase = false;
+  let __shawnFindStyleInjected = false;
+
+  const ensureFindHighlightStyle = () => {
+    if (__shawnFindStyleInjected || !document.head) return;
+    __shawnFindStyleInjected = true;
+    const st = document.createElement('style');
+    st.id = '__shawn_find_hl_style';
+    st.textContent = '::highlight(shawn-find-all){background:#FDE047;color:#111827;}::highlight(shawn-find-active){background:#F97316;color:#FFFFFF;}';
+    document.head.appendChild(st);
+  };
+
+  __bananaFreezeGlobal('__bananaClearFind', function() {
+    __shawnFindRanges = [];
+    __shawnFindIdx = -1;
+    __shawnFindLastQuery = '';
+    try {
+      if (window.CSS && CSS.highlights) {
+        CSS.highlights.delete('shawn-find-all');
+        CSS.highlights.delete('shawn-find-active');
+      }
+    } catch (_) {}
+    if (__bananaPostNativeIpc) {
+      __bananaSendPrivilegedIpc({ type: 'find_result', active: 0, total: 0 });
+    }
+  });
+
+  __bananaFreezeGlobal('__bananaFindInPage', function(rawQuery, forward, matchCase) {
+    const q = String(rawQuery || '');
+    const fwd = forward !== false;
+    const cs = !!matchCase;
+    if (!q) {
+      window.__bananaClearFind();
+      return;
+    }
+    const supportsHighlights = !!(window.CSS && CSS.highlights && typeof window.Highlight === 'function');
+    if (supportsHighlights && document.body) {
+      ensureFindHighlightStyle();
+      const needRebuild = (q !== __shawnFindLastQuery) || (cs !== __shawnFindLastCase) || __shawnFindRanges.length === 0;
+      if (needRebuild) {
+        __shawnFindLastQuery = q;
+        __shawnFindLastCase = cs;
+        __shawnFindRanges = [];
+        __shawnFindIdx = -1;
+        const needle = cs ? q : q.toLowerCase();
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+          acceptNode(node) {
+            const p = node.parentElement;
+            if (!p) return NodeFilter.FILTER_REJECT;
+            const tag = p.tagName;
+            if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') {
+              return NodeFilter.FILTER_REJECT;
+            }
+            if (!node.nodeValue || node.nodeValue.length < q.length) return NodeFilter.FILTER_SKIP;
+            if (p.offsetParent === null && getComputedStyle(p).position !== 'fixed') return NodeFilter.FILTER_SKIP;
+            return NodeFilter.FILTER_ACCEPT;
+          }
+        });
+        let curNode;
+        while ((curNode = walker.nextNode()) && __shawnFindRanges.length < 1500) {
+          const text = cs ? curNode.nodeValue : curNode.nodeValue.toLowerCase();
+          let from = 0;
+          let pos;
+          while ((pos = text.indexOf(needle, from)) !== -1 && __shawnFindRanges.length < 1500) {
+            const r = document.createRange();
+            r.setStart(curNode, pos);
+            r.setEnd(curNode, pos + q.length);
+            __shawnFindRanges.push(r);
+            from = pos + Math.max(1, q.length);
+          }
+        }
+      }
+
+      const total = __shawnFindRanges.length;
+      if (total === 0) {
+        try {
+          CSS.highlights.delete('shawn-find-all');
+          CSS.highlights.delete('shawn-find-active');
+        } catch (_) {}
+        __bananaSendPrivilegedIpc({ type: 'find_result', active: 0, total: 0 });
+        return;
+      }
+
+      if (__shawnFindIdx < 0) {
+        __shawnFindIdx = fwd ? 0 : total - 1;
+      } else {
+        __shawnFindIdx = fwd ? ((__shawnFindIdx + 1) % total) : ((__shawnFindIdx - 1 + total) % total);
+      }
+      const activeRange = __shawnFindRanges[__shawnFindIdx];
+      try {
+        CSS.highlights.set('shawn-find-all', new Highlight(...__shawnFindRanges));
+        CSS.highlights.set('shawn-find-active', new Highlight(activeRange));
+      } catch (_) {}
+      try {
+        const anchorEl = activeRange.startContainer && activeRange.startContainer.parentElement;
+        if (anchorEl && anchorEl.scrollIntoView) {
+          anchorEl.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+        }
+      } catch (_) {}
+      __bananaSendPrivilegedIpc({ type: 'find_result', active: __shawnFindIdx + 1, total });
+      return;
+    }
+
+    // Fallback: native window.find()
+    try {
+      const ok = window.find(q, cs, !fwd, true, false, true, false);
+      __bananaSendPrivilegedIpc({ type: 'find_result', active: ok ? 1 : 0, total: ok ? 1 : 0 });
+    } catch (_) {
+      __bananaSendPrivilegedIpc({ type: 'find_result', active: 0, total: 0 });
+    }
+  });
 
   window.addEventListener('keydown', (e) => {
     if (!e.isTrusted) return;
     const primaryMod = e.ctrlKey;
-    if (e.ctrlKey && e.key === 'Tab') {
+    if (e.key === 'F5' || (primaryMod && !e.shiftKey && !e.altKey && (e.code === 'KeyR' || e.key === 'r' || e.key === 'R'))) {
+      e.preventDefault();
+      __bananaSendPrivilegedIpc({ type: 'hotkey', action: 'reload_tab' });
+    } else if (e.key === 'F11') {
+      e.preventDefault();
+      __bananaSendPrivilegedIpc({ type: 'hotkey', action: 'toggle_fullscreen' });
+    } else if (e.key === 'F12' || (primaryMod && e.shiftKey && !e.altKey && (e.code === 'KeyI' || e.key === 'I' || e.key === 'i'))) {
+      e.preventDefault();
+      __bananaSendPrivilegedIpc({ type: 'hotkey', action: 'open_devtools' });
+    } else if (primaryMod && !e.shiftKey && !e.altKey && (e.code === 'KeyF' || e.key === 'f' || e.key === 'F')) {
+      e.preventDefault();
+      __bananaSendPrivilegedIpc({ type: 'hotkey', action: 'find_in_page' });
+    } else if (primaryMod && !e.shiftKey && !e.altKey && (e.code === 'KeyP' || e.key === 'p' || e.key === 'P')) {
+      e.preventDefault();
+      __bananaSendPrivilegedIpc({ type: 'hotkey', action: 'print_page' });
+    } else if (primaryMod && e.shiftKey && !e.altKey && (e.code === 'KeyT' || e.key === 'T' || e.key === 't')) {
+      e.preventDefault();
+      __bananaSendPrivilegedIpc({ type: 'hotkey', action: 'reopen_closed_tab' });
+    } else if (primaryMod && !e.altKey && (e.key === '=' || e.key === '+' || e.code === 'Equal' || e.code === 'NumpadAdd')) {
+      e.preventDefault();
+      __bananaSendPrivilegedIpc({ type: 'hotkey', action: 'zoom_in' });
+    } else if (primaryMod && !e.altKey && (e.key === '-' || e.code === 'Minus' || e.code === 'NumpadSubtract')) {
+      e.preventDefault();
+      __bananaSendPrivilegedIpc({ type: 'hotkey', action: 'zoom_out' });
+    } else if (primaryMod && !e.shiftKey && !e.altKey && (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0')) {
+      e.preventDefault();
+      __bananaSendPrivilegedIpc({ type: 'hotkey', action: 'zoom_reset' });
+    } else if (e.key === 'Escape' && __shawnFindLastQuery) {
+      __bananaSendPrivilegedIpc({ type: 'hotkey', action: 'close_find_bar' });
+    } else if (e.ctrlKey && e.key === 'Tab') {
       e.preventDefault();
       __bananaSendPrivilegedIpc({ type: 'hotkey', action: e.shiftKey ? 'prev_tab' : 'next_tab' });
     } else if (primaryMod && e.shiftKey && !e.altKey && (e.code === 'KeyA' || e.key === 'A' || e.key === 'a')) {
@@ -2304,7 +2590,7 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
     }
   });
 
-  // 4C. Omnibox suggestion dropdown is rendered strictly inside the privileged shell_webview
+  // 4D. Omnibox suggestion dropdown is rendered strictly inside the privileged shell_webview
   // (zero history/bookmark/tab data is ever exposed into untrusted webpage DOM/JS).
 
   // 5. Instant Offline Page / YouTube Key-Point Digest Extractor
@@ -2327,16 +2613,15 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
     const wordCount = (document.body?.innerText || '').split(/\s+/).filter(Boolean).length;
     const readMin = Math.max(1, Math.round(wordCount / 220));
 
-    if (window.ipc) {
-      window.ipc.postMessage(JSON.stringify({
-        type: 'page_digest',
-        title,
-        url: location.href,
-        read_minutes: readMin,
-        word_count: wordCount,
-        bullets: unique
-      }));
-    }
+    __bananaSendPrivilegedIpc({
+      type: 'page_digest',
+      title,
+      url: location.href,
+      reading_mins: readMin,
+      read_minutes: readMin,
+      word_count: wordCount,
+      bullets: unique
+    });
   };
   // 6. Real-Time SPA URL Sync + TikTok / YouTube / Reels / Open HTML5 Media Sniffer (100% DRM-Respecting)
   let lastReportedHref = location.href;
@@ -2367,7 +2652,7 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
 
   // Extracts the exact TikTok video permalink & direct CDN stream for the currently visible video card (works on /foryou, /@user, and /video/ID!)
   const detectTikTokActiveVideo = (activeVid) => {
-    if (!location.hostname.includes('tiktok.com')) return null;
+    if (!__bananaIsHostOrSub(location.hostname, 'tiktok.com')) return null;
     let permalink = null;
     if (/\/@[^/]+\/(video|photo)\/\d+/.test(location.pathname)) {
       permalink = location.origin + location.pathname;
@@ -2447,36 +2732,36 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
     } catch (err) {
       // Fallback to yt-dlp extraction using Rust-held URL authorized by one-time nonce
       if (__bananaPostNativeIpc && fallbackNonce) {
-        __bananaPostNativeIpc(__bananaJsonStringify({
-          type: 'fallback_ytdlp',
-          nonce: String(fallbackNonce)
-        }));
+        const fbPayload = __bananaObjCreate(null);
+        __bananaDefineProp(fbPayload, 'type', { value: 'fallback_ytdlp', enumerable: true });
+        __bananaDefineProp(fbPayload, 'nonce', { value: String(fallbackNonce), enumerable: true });
+        __bananaPostNativeIpc(__bananaSafeJson(fbPayload));
       }
     }
   });
 
   const scanHtml5MediaElements = () => {
-    if (!window.ipc) return;
+    if (!__bananaPostNativeIpc) return;
 
     // Report page video availability for contextual toolbar icons (0% GPU / PiP)
     const allVideos = Array.from(document.querySelectorAll('video'));
     const hasVideo = allVideos.length > 0;
     if (window.__bananaLastHasVideo !== hasVideo) {
       window.__bananaLastHasVideo = hasVideo;
-      window.ipc.postMessage(JSON.stringify({ type: 'video_presence', has_video: hasVideo }));
+      __bananaPostNativeIpc(__bananaSafeJson({ type: 'video_presence', has_video: hasVideo }));
     }
 
     const activeVid = findActiveViewportVideo();
     const host = location.hostname.toLowerCase();
 
     // A) TikTok Specialized Detection (For-You Feed + Profile + Direct Video URL)
-    if (host.includes('tiktok.com')) {
+    if (__bananaIsHostOrSub(host, 'tiktok.com')) {
       const tt = detectTikTokActiveVideo(activeVid);
       if (tt) {
         const res = (activeVid && activeVid.videoHeight > 0) ? (activeVid.videoHeight + 'p') : 'HD';
         if (tt.directCdnUrl && !reportedMedia.has(tt.directCdnUrl)) {
           reportedMedia.add(tt.directCdnUrl);
-          window.ipc.postMessage(JSON.stringify({
+          __bananaSendPrivilegedIpc({
             type: 'media_detected',
             url: tt.directCdnUrl,
             page_permalink: tt.permalink || location.href,
@@ -2485,11 +2770,11 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
             format_override: 'TIKTOK MP4',
             in_page_fetch: true,
             is_media: true
-          }));
+          });
         }
         if (tt.permalink && !reportedMedia.has(tt.permalink)) {
           reportedMedia.add(tt.permalink);
-          window.ipc.postMessage(JSON.stringify({
+          __bananaSendPrivilegedIpc({
             type: 'media_detected',
             url: tt.permalink,
             page_permalink: tt.permalink,
@@ -2498,13 +2783,13 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
             format_override: 'TIKTOK HD',
             use_ytdlp: true,
             is_media: true
-          }));
+          });
         }
       }
     }
 
     // B) YouTube Watch & Shorts Detection (MSE blob: streams -> auto-register active video permalink + live title/res refresh!)
-    if (host.includes('youtube.com') && (location.pathname === '/watch' || location.pathname.startsWith('/shorts/'))) {
+    if (__bananaIsHostOrSub(host, 'youtube.com') && (location.pathname === '/watch' || location.pathname.startsWith('/shorts/'))) {
       let cleanYtUrl = location.origin + location.pathname;
       if (location.pathname === '/watch') {
         const vParam = new URLSearchParams(location.search).get('v');
@@ -2518,7 +2803,7 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
 
       if (reportedYtMeta.get(cleanYtUrl) !== metaSig) {
         reportedYtMeta.set(cleanYtUrl, metaSig);
-        window.ipc.postMessage(JSON.stringify({
+        __bananaSendPrivilegedIpc({
           type: 'media_detected',
           url: cleanYtUrl,
           page_permalink: cleanYtUrl,
@@ -2527,19 +2812,19 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
           format_override: 'YOUTUBE MP4',
           use_ytdlp: true,
           is_media: true
-        }));
+        });
       }
     }
 
     // C) Facebook Reels / Watch & X / Instagram Video Permalinks
     if (
-      (host.includes('facebook.com') && /\/(reel|watch|videos)\b/.test(location.pathname + location.search)) ||
-      ((host.includes('x.com') || host.includes('twitter.com')) && location.pathname.includes('/status/') && hasVideo) ||
-      (host.includes('instagram.com') && /\/(reel|p)\//.test(location.pathname) && hasVideo)
+      (__bananaIsHostOrSub(host, 'facebook.com') && /\/(reel|watch|videos)\b/.test(location.pathname + location.search)) ||
+      ((__bananaIsHostOrSub(host, 'x.com') || __bananaIsHostOrSub(host, 'twitter.com')) && location.pathname.includes('/status/') && hasVideo) ||
+      (__bananaIsHostOrSub(host, 'instagram.com') && /\/(reel|p)\//.test(location.pathname) && hasVideo)
     ) {
       if (!reportedMedia.has(location.href)) {
         reportedMedia.add(location.href);
-        window.ipc.postMessage(JSON.stringify({
+        __bananaSendPrivilegedIpc({
           type: 'media_detected',
           url: location.href,
           page_permalink: location.href,
@@ -2548,7 +2833,7 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
           format_override: 'SOCIAL HD',
           use_ytdlp: true,
           is_media: true
-        }));
+        });
       }
     }
 
@@ -2564,8 +2849,16 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
       for (const u of candidates) {
         if ((u.startsWith('http://') || u.startsWith('https://')) && !reportedMedia.has(u)) {
           reportedMedia.add(u);
-          const isTikTokCdn = /tiktokcdn|tiktokv\.com|webapp-prime\.tiktok|byteoversea/i.test(u);
-          window.ipc.postMessage(JSON.stringify({
+          let isTikTokCdn = false;
+          try {
+            const mh = new URL(u).hostname.toLowerCase();
+            isTikTokCdn = __bananaIsHostOrSub(mh, 'tiktokcdn.com')
+              || __bananaIsHostOrSub(mh, 'tiktokcdn-us.com')
+              || __bananaIsHostOrSub(mh, 'tiktokv.com')
+              || __bananaIsHostOrSub(mh, 'byteoversea.com')
+              || mh.endsWith('.tiktok.com');
+          } catch (_) {}
+          __bananaSendPrivilegedIpc({
             type: 'media_detected',
             url: u,
             title: document.title || '',
@@ -2573,7 +2866,7 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
             format_override: isTikTokCdn ? 'TIKTOK MP4' : '',
             in_page_fetch: isTikTokCdn,
             is_media: true
-          }));
+          });
         }
       }
     });
@@ -2673,14 +2966,14 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
   __bananaFreezeGlobal('__bananaMcpExec', function(reqId, nonce, action, params) {
     const sendMcpReply = (ok, data, error) => {
       if (__bananaPostNativeIpc) {
-        __bananaPostNativeIpc(__bananaJsonStringify({
-          type: 'mcp_dom_result',
-          req_id: reqId,
-          nonce: String(nonce || ''),
-          ok: !!ok,
-          data: data || {},
-          error: error || ''
-        }));
+        const mcpPayload = __bananaObjCreate(null);
+        __bananaDefineProp(mcpPayload, 'type', { value: 'mcp_dom_result', enumerable: true });
+        __bananaDefineProp(mcpPayload, 'req_id', { value: reqId, enumerable: true });
+        __bananaDefineProp(mcpPayload, 'nonce', { value: String(nonce || ''), enumerable: true });
+        __bananaDefineProp(mcpPayload, 'ok', { value: !!ok, enumerable: true });
+        __bananaDefineProp(mcpPayload, 'data', { value: data || __bananaObjCreate(null), enumerable: true });
+        __bananaDefineProp(mcpPayload, 'error', { value: error || '', enumerable: true });
+        __bananaPostNativeIpc(__bananaSafeJson(mcpPayload));
       }
     };
 
@@ -2727,10 +3020,15 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
           if (nextRef > 140 || !isElVisible(el)) return;
           const tag = el.tagName.toLowerCase();
           const typeAttr = (el.getAttribute('type') || '').toLowerCase();
+          const isPasswordField = typeAttr === 'password'
+            || (el.getAttribute('autocomplete') || '').toLowerCase().includes('password');
+          const safeValForLabel = (isPasswordField || tag === 'input' || tag === 'textarea' || tag === 'select')
+            ? ''
+            : (el.value || '');
           const label = (
             el.getAttribute('aria-label') ||
             el.innerText ||
-            el.value ||
+            safeValForLabel ||
             el.getAttribute('placeholder') ||
             el.getAttribute('title') ||
             el.getAttribute('name') ||
@@ -2745,7 +3043,7 @@ pub const CONTENT_ENHANCER_JS: &str = r#"
             const entry = { ref: idNum, tag: typeAttr ? `${tag}(${typeAttr})` : tag, label };
             if (href && /^https?:/i.test(href)) entry.href = href.slice(0, 160);
             if ((tag === 'input' || tag === 'textarea' || tag === 'select') && el.value) {
-              entry.value = typeAttr === 'password' ? '***' : String(el.value).slice(0, 80);
+              entry.value = isPasswordField ? '***' : String(el.value).slice(0, 80);
             }
             interactive.push(entry);
           }
@@ -2953,14 +3251,18 @@ pub fn is_trusted_oauth_or_payment_popup(target_host: &str, parsed: &Url) -> boo
         "appleid.apple.com",
         "login.microsoftonline.com",
         "login.live.com",
+        "account.microsoft.com",
         "github.com",
         "gitlab.com",
+        "okta.com",
+        "auth0.com",
         "id.zalo.me",
         "oauth.zaloapp.com",
         "chat.zalo.me",
         "paypal.com",
         "checkout.stripe.com",
         "billing.stripe.com",
+        "shop.app",
         "vnpayment.vn",
         "momo.vn",
         "payment.momo.vn",
@@ -2968,6 +3270,8 @@ pub fn is_trusted_oauth_or_payment_popup(target_host: &str, parsed: &Url) -> boo
         "onepay.vn",
         "payos.vn",
         "sepay.vn",
+        "napas.com.vn",
+        "shopeepay.vn",
     ];
     if TRUSTED_AUTH_PAY_HOSTS
         .iter()
@@ -2990,16 +3294,24 @@ pub fn is_trusted_oauth_or_payment_popup(target_host: &str, parsed: &Url) -> boo
     {
         return true;
     }
+    if (target_host == "discord.com" || target_host.ends_with(".discord.com"))
+        && path_q.contains("/oauth2")
+    {
+        return true;
+    }
+    if (target_host == "twitter.com"
+        || target_host == "api.twitter.com"
+        || target_host == "x.com")
+        && (path_q.contains("/oauth") || path_q.contains("/i/oauth2"))
+    {
+        return true;
+    }
     if (target_host == "youtube.com" || target_host == "youtu.be")
         && (path_q.starts_with("/watch") || path_q.starts_with("/shorts"))
     {
         return true;
     }
-    path_q.contains("/oauth")
-        || path_q.contains("/authorize")
-        || path_q.contains("/openid")
-        || path_q.contains("/sso")
-        || path_q.contains("/saml")
+    false
 }
 
 /// Deterministic Stage 19 Self-Test verifying Smart / Strict / Off Popup Blocking,

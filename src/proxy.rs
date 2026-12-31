@@ -475,12 +475,22 @@ pub fn spawn_ephemeral_relay(spec: ParsedProxySpec) -> Result<EphemeralRelayGuar
 }
 
 fn connect_tcp_timeout(host: &str, port: u16, timeout: Duration) -> io::Result<TcpStream> {
-    if let Some(doh_ip) = crate::dns::resolve_host_if_doh_active(host) {
-        let addr = std::net::SocketAddr::new(doh_ip, port);
-        if let Ok(s) = TcpStream::connect_timeout(&addr, timeout) {
+    match crate::dns::resolve_host_with_doh_status(host) {
+        crate::dns::DohResolveOutcome::Resolved(doh_ip) => {
+            let addr = std::net::SocketAddr::new(doh_ip, port);
+            let s = TcpStream::connect_timeout(&addr, timeout)?;
             let _ = s.set_nodelay(true);
             return Ok(s);
         }
+        crate::dns::DohResolveOutcome::Failed => {
+            // P0 Security: Fail-closed when Secure DNS (DoH) is active — never silently downgrade
+            // to plaintext UDP/53 DNS where an on-path attacker could spoof the proxy host and steal credentials!
+            return Err(io::Error::new(
+                io::ErrorKind::AddrNotAvailable,
+                "Secure DNS (DoH) resolution failed (fail-closed; refusing plaintext DNS fallback)",
+            ));
+        }
+        crate::dns::DohResolveOutcome::Disabled => {}
     }
     let mut addrs = (host, port).to_socket_addrs()?;
     let mut last_err = None;
@@ -716,6 +726,20 @@ fn handle_local_proxy_client(
         return Ok(());
     }
 
+    // Collect & validate header lines (reject bare CR/LF smuggling).
+    let raw_headers: Vec<&str> = lines.filter(|l| !l.is_empty()).collect();
+    if req_line.contains('\r')
+        || req_line.contains('\n')
+        || raw_headers
+            .iter()
+            .any(|l| l.contains('\r') || l.contains('\n'))
+    {
+        let _ = client.write_all(
+            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        return Ok(());
+    }
+
     let timeout = Duration::from_secs(10);
 
     // Branch 1: HTTPS / WebSocket `CONNECT host:port HTTP/1.1`
@@ -745,17 +769,31 @@ fn handle_local_proxy_client(
         return Ok(());
     }
 
+    // Anti-DNS-Rebinding Guard (SEC-09):
+    // Real proxy clients always send absolute-form `http://...` URIs on non-CONNECT requests.
+    // Browsers performing DNS-rebinding `fetch()` send origin-form (`/path`), so reject anything
+    // that is not an explicit absolute `http://` proxy request with 403 Forbidden!
+    if !target_uri.to_ascii_lowercase().starts_with("http://") {
+        let _ = client.write_all(
+            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nX-Shawn-Proxy-Error: Direct origin-form requests rejected\r\nConnection: close\r\n\r\n",
+        );
+        return Ok(());
+    }
+
     // Branch 2: Plain HTTP forward request (`GET http://example.com/path HTTP/1.1`)
     if spec.scheme == ProxyScheme::Http {
         // Forward straight to upstream HTTP proxy with `Proxy-Authorization` injected
         let mut remote = connect_tcp_timeout(&spec.host, spec.port, timeout)?;
         let mut rebuilt = format!("{method} {target_uri} {http_ver}\r\n");
-        for line in lines {
-            if line.is_empty() {
-                continue;
-            }
-            let lower = line.to_ascii_lowercase();
-            if lower.starts_with("proxy-authorization:") {
+        for line in &raw_headers {
+            let hdr_name = line
+                .split_once(':')
+                .map(|(n, _)| n.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            if matches!(
+                hdr_name.as_str(),
+                "proxy-authorization" | "proxy-connection" | "connection"
+            ) {
                 continue;
             }
             rebuilt.push_str(line);
@@ -765,7 +803,7 @@ fn handle_local_proxy_client(
             let b64 = base64_encode(format!("{u}:{p}").as_bytes());
             rebuilt.push_str(&format!("Proxy-Authorization: Basic {b64}\r\n"));
         }
-        rebuilt.push_str("\r\n");
+        rebuilt.push_str("Connection: close\r\n\r\n");
         remote.write_all(rebuilt.as_bytes())?;
         if !body_prefix.is_empty() {
             remote.write_all(&body_prefix)?;
@@ -779,12 +817,15 @@ fn handle_local_proxy_client(
     let mut remote = connect_via_socks5(&spec, &host, port, timeout)?;
 
     let mut rebuilt = format!("{method} {origin_path} {http_ver}\r\n");
-    for line in lines {
-        if line.is_empty() {
-            continue;
-        }
-        let lower = line.to_ascii_lowercase();
-        if lower.starts_with("proxy-connection:") || lower.starts_with("proxy-authorization:") {
+    for line in &raw_headers {
+        let hdr_name = line
+            .split_once(':')
+            .map(|(n, _)| n.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        if matches!(
+            hdr_name.as_str(),
+            "proxy-authorization" | "proxy-connection" | "connection"
+        ) {
             continue;
         }
         rebuilt.push_str(line);
@@ -945,102 +986,62 @@ pub fn test_proxy_connectivity(raw_proxy: &str) -> ProxyTestOutcome {
     let started = Instant::now();
     let proxy_arg = format!("http://127.0.0.1:{relay_port}");
 
-    // Try system `curl.exe` (resolved via System32 to prevent CWD binary planting) over HTTPS first (`ipinfo.io/json`),
-    // falling back to bounded raw HTTP probe. Redirects disabled (`--max-redirs 0`) and stdout strictly bounded to 64 KB.
+    // Try system `curl.exe` (resolved via System32 to prevent CWD binary planting) strictly over HTTPS
+    // (`ipinfo.io/json`, falling back to `api.ipify.org?format=json`). Redirects disabled (`--max-redirs 0`),
+    // `~/.curlrc` disabled (`-q`), and stdout strictly bounded to 64 KB.
     let curl_bin = if cfg!(target_os = "windows") {
         crate::installer::windows_system32_exe("curl.exe")
     } else {
         std::path::PathBuf::from("/usr/bin/curl")
     };
 
-    let mut cmd = Command::new(&curl_bin);
-    cmd.args([
-        "-fsS",
-        "--proto",
-        "=https",
-        "--max-redirs",
-        "0",
-        "--max-filesize",
-        "65536",
-        "--max-time",
-        "7",
-        "-x",
-        &proxy_arg,
-        "--",
+    for probe_url in [
         "https://ipinfo.io/json",
-    ]);
-    cmd.stdin(Stdio::null());
-    cmd.stdout(Stdio::piped());
-    cmd.stderr(Stdio::null());
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-
-    if let Ok(mut child) = cmd.spawn() {
-        let mut raw_stdout = Vec::new();
-        if let Some(stdout) = child.stdout.take() {
-            let mut limited = stdout.take(65_536);
-            let _ = limited.read_to_end(&mut raw_stdout);
+        "https://api.ipify.org?format=json",
+    ] {
+        let mut cmd = Command::new(&curl_bin);
+        cmd.args([
+            "-q",
+            "-fsS",
+            "--proto",
+            "=https",
+            "--max-redirs",
+            "0",
+            "--max-filesize",
+            "65536",
+            "--max-time",
+            "7",
+            "-x",
+            &proxy_arg,
+            "--",
+            probe_url,
+        ]);
+        cmd.stdin(Stdio::null());
+        cmd.stdout(Stdio::piped());
+        cmd.stderr(Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
         }
-        if child.wait().map_or(false, |st| st.success()) {
-            if let Ok(info) = serde_json::from_slice::<IpInfoJson>(&raw_stdout) {
-                let ip = if !info.ip.is_empty() {
-                    info.ip
-                } else {
-                    info.query
-                };
-                let cc = if !info.country.is_empty() {
-                    info.country
-                } else {
-                    info.country_code
-                };
-                if !ip.is_empty() {
-                    let ms = started.elapsed().as_millis() as u64;
-                    let cc_suffix = if cc.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" ({cc})")
-                    };
-                    return ProxyTestOutcome {
-                        ok: true,
-                        ip: ip.clone(),
-                        country: cc,
-                        latency_ms: ms,
-                        scheme: scheme_lbl.clone(),
-                        message_en: format!(
-                            "✅ {scheme_lbl} Proxy OK · Exit IP: {ip}{cc_suffix} · {ms} ms"
-                        ),
-                        message_vi: format!(
-                            "✅ {scheme_lbl} Proxy hoạt động tốt · IP ra: {ip}{cc_suffix} · {ms} ms"
-                        ),
-                    };
-                }
+
+        if let Ok(mut child) = cmd.spawn() {
+            let mut raw_stdout = Vec::new();
+            if let Some(stdout) = child.stdout.take() {
+                let mut limited = stdout.take(65_536);
+                let _ = limited.read_to_end(&mut raw_stdout);
             }
-        }
-    }
-
-    // Fallback: Direct bounded HTTP probe (capped at 64 KB to prevent OOM DoS)
-    if let Ok(mut s) = connect_tcp_timeout("127.0.0.1", relay_port, Duration::from_secs(6)) {
-        let _ = s.set_read_timeout(Some(Duration::from_secs(6)));
-        let _ = s.set_write_timeout(Some(Duration::from_secs(6)));
-        let req = "GET http://ip-api.com/json/?fields=query,countryCode HTTP/1.1\r\nHost: ip-api.com\r\nConnection: close\r\n\r\n";
-        if s.write_all(req.as_bytes()).is_ok() {
-            let mut resp = Vec::new();
-            let _ = s.take(65_536).read_to_end(&mut resp);
-            if let Some(pos) = find_double_crlf(&resp) {
-                let body = &resp[pos + 4..];
-                if let Ok(info) = serde_json::from_slice::<IpInfoJson>(body) {
-                    let ip = if !info.query.is_empty() {
-                        info.query
-                    } else {
+            if child.wait().map_or(false, |st| st.success()) {
+                if let Ok(info) = serde_json::from_slice::<IpInfoJson>(&raw_stdout) {
+                    let ip = if !info.ip.is_empty() {
                         info.ip
-                    };
-                    let cc = if !info.country_code.is_empty() {
-                        info.country_code
                     } else {
+                        info.query
+                    };
+                    let cc = if !info.country.is_empty() {
                         info.country
+                    } else {
+                        info.country_code
                     };
                     if !ip.is_empty() {
                         let ms = started.elapsed().as_millis() as u64;

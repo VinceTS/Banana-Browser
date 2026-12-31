@@ -177,8 +177,8 @@ pub fn default_speed_dial_items(lang: &str, is_msix_store: bool) -> Vec<SpeedDia
             },
             SpeedDialItem {
                 id: 7,
-                title: "Banana GitHub".into(),
-                url: "https://github.com/duongbirken2510/Banana-Browser".into(),
+                title: "Shawn GitHub".into(),
+                url: "https://github.com/VinceTS/Banana-Browser".into(),
                 tag: "Mã Nguồn Mở".into(),
                 host: "github.com".into(),
                 svg: "code".into(),
@@ -212,8 +212,8 @@ pub fn default_speed_dial_items(lang: &str, is_msix_store: bool) -> Vec<SpeedDia
             },
             SpeedDialItem {
                 id: 3,
-                title: "Banana GitHub".into(),
-                url: "https://github.com/duongbirken2510/Banana-Browser".into(),
+                title: "Shawn GitHub".into(),
+                url: "https://github.com/VinceTS/Banana-Browser".into(),
                 tag: "MIT Repo".into(),
                 host: "github.com".into(),
                 svg: "code".into(),
@@ -253,7 +253,7 @@ pub fn default_speed_dial_items(lang: &str, is_msix_store: bool) -> Vec<SpeedDia
             SpeedDialItem {
                 id: 8,
                 title: "Phishing Guard".into(),
-                url: "https://vietcombank-verify-login.com/auth".into(),
+                url: "https://vietcombank-verify-login.invalid/auth".into(),
                 tag: "Anti-Scam".into(),
                 host: "Offline <0.01ms".into(),
                 svg: "shield".into(),
