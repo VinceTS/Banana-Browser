@@ -36,15 +36,15 @@ fn find_windows_rc_exe() -> Option<PathBuf> {
 }
 
 fn main() {
-    println!("cargo:rerun-if-changed=assets/banana.ico");
-    println!("cargo:rerun-if-changed=assets/banana.rc");
+    println!("cargo:rerun-if-changed=assets/shawn.ico");
+    println!("cargo:rerun-if-changed=assets/shawn.rc");
 
     if env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() != "windows" {
         return;
     }
 
-    let rc_file = Path::new("assets/banana.rc");
-    let ico_file = Path::new("assets/banana.ico");
+    let rc_file = Path::new("assets/shawn.rc");
+    let ico_file = Path::new("assets/shawn.ico");
     if !rc_file.exists() || !ico_file.exists() {
         return;
     }
@@ -55,7 +55,7 @@ fn main() {
     };
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR missing"));
-    let res_out = out_dir.join("banana.res");
+    let res_out = out_dir.join("shawn.res");
 
     let status = Command::new(rc_exe)
         .args([
@@ -67,6 +67,6 @@ fn main() {
         .status()
         .expect("Failed to execute Windows SDK rc.exe");
 
-    assert!(status.success(), "rc.exe failed compiling assets/banana.rc");
+    assert!(status.success(), "rc.exe failed compiling assets/shawn.rc");
     println!("cargo:rustc-link-arg-bins={}", res_out.display());
 }

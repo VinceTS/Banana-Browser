@@ -6,6 +6,33 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_BOOKMARKS: usize = 2000;
+/// P2 Security cap: refuse to read oversized (>16 MB) external bookmark JSON/HTML files to prevent OOM DoS.
+const MAX_IMPORT_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Reads a UTF-8 file only if its size does not exceed `MAX_IMPORT_FILE_BYTES`.
+fn read_file_bounded(path: &Path) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_IMPORT_FILE_BYTES {
+        return None;
+    }
+    fs::read_to_string(path).ok()
+}
+
+/// Reads a Chromium/Edge profile's `Bookmarks` file with automatic fallback to `Bookmarks.bak`
+/// in case Microsoft Edge is currently holding a write lock or flushing its bookmarks file.
+fn read_chromium_profile_bookmarks(profile_dir: &Path) -> Option<String> {
+    read_file_bounded(&profile_dir.join("Bookmarks"))
+        .or_else(|| read_file_bounded(&profile_dir.join("Bookmarks.bak")))
+}
+
+fn is_safe_imported_bookmark_url(raw_url: &str) -> bool {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() || trimmed.len() > 4096 {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
 
 fn default_bookmark_container() -> String {
     "personal".to_string()
@@ -152,9 +179,13 @@ pub fn is_other_bookmarks_folder(folder: &str) -> bool {
         first_seg.as_str(),
         "other"
             | "other bookmarks"
+            | "other favorites"
             | "dấu trang khác"
+            | "mục yêu thích khác"
             | "mobile bookmarks"
+            | "mobile favorites"
             | "dấu trang trên di động"
+            | "mục yêu thích trên thiết bị di động"
             | "synced"
     )
 }
@@ -200,14 +231,23 @@ impl BookmarkManager {
             folders: self.folders.clone(),
         };
         if let Ok(json) = serde_json::to_string_pretty(&disk) {
-            let _ = fs::write(self.data_dir.join("bookmarks.json"), json);
+            let final_path = self.data_dir.join("bookmarks.json");
+            let tmp_path = self.data_dir.join("bookmarks.json.tmp");
+            if fs::write(&tmp_path, &json).is_ok() && fs::rename(&tmp_path, &final_path).is_err() {
+                let _ = fs::write(&final_path, &json);
+                let _ = fs::remove_file(&tmp_path);
+            }
         }
     }
 
     pub fn is_bookmarked_in(&self, container_id: &str, url: &str) -> bool {
         let cid = effective_bookmark_container_id(container_id);
         let key = normalize_bookmark_key(url);
-        if key.is_empty() || key.starts_with("banana://") || key == "about:blank" {
+        if key.is_empty()
+            || key.starts_with("banana://")
+            || key.starts_with("shawn://")
+            || key == "about:blank"
+        {
             return false;
         }
         self.items.iter().any(|b| {
@@ -230,7 +270,11 @@ impl BookmarkManager {
     pub fn find_bookmark_in(&self, container_id: &str, url: &str) -> Option<BookmarkEntry> {
         let cid = effective_bookmark_container_id(container_id);
         let key = normalize_bookmark_key(url);
-        if key.is_empty() || key.starts_with("banana://") || key == "about:blank" {
+        if key.is_empty()
+            || key.starts_with("banana://")
+            || key.starts_with("shawn://")
+            || key == "about:blank"
+        {
             return None;
         }
         self.items
@@ -478,6 +522,7 @@ impl BookmarkManager {
         let clean_url = url.trim();
         if clean_url.is_empty()
             || clean_url.starts_with("banana://")
+            || clean_url.starts_with("shawn://")
             || clean_url.starts_with("about:")
             || clean_url.starts_with("javascript:")
         {
@@ -750,12 +795,43 @@ impl BookmarkManager {
     }
 }
 
-/// Resolves standard Chromium-family `User Data` root folders on Windows & macOS.
+/// Resolves standard Chromium-family `User Data` root folders on Windows (and Linux for headless tests).
+/// For `"edge"`, checks Microsoft Edge Stable first and automatically falls back to Edge Beta / Dev / Canary
+/// if Stable is absent.
 fn resolve_browser_user_data_root(source_id: &str) -> Option<(String, PathBuf)> {
     #[cfg(target_os = "windows")]
     {
         let local = PathBuf::from(env::var_os("LOCALAPPDATA")?);
         match source_id {
+            "edge" => {
+                let stable = local.join("Microsoft").join("Edge").join("User Data");
+                if stable.is_dir() {
+                    return Some(("Microsoft Edge".to_string(), stable));
+                }
+                for (label, folder) in [
+                    ("Microsoft Edge Beta", "Edge Beta"),
+                    ("Microsoft Edge Dev", "Edge Dev"),
+                    ("Microsoft Edge Canary", "Edge SxS"),
+                ] {
+                    let candidate = local.join("Microsoft").join(folder).join("User Data");
+                    if candidate.is_dir() {
+                        return Some((label.to_string(), candidate));
+                    }
+                }
+                Some(("Microsoft Edge".to_string(), stable))
+            }
+            "edge_beta" => Some((
+                "Microsoft Edge Beta".to_string(),
+                local.join("Microsoft").join("Edge Beta").join("User Data"),
+            )),
+            "edge_dev" => Some((
+                "Microsoft Edge Dev".to_string(),
+                local.join("Microsoft").join("Edge Dev").join("User Data"),
+            )),
+            "edge_canary" => Some((
+                "Microsoft Edge Canary".to_string(),
+                local.join("Microsoft").join("Edge SxS").join("User Data"),
+            )),
             "brave" => Some((
                 "Brave Browser".to_string(),
                 local
@@ -767,10 +843,6 @@ fn resolve_browser_user_data_root(source_id: &str) -> Option<(String, PathBuf)> 
                 "Google Chrome".to_string(),
                 local.join("Google").join("Chrome").join("User Data"),
             )),
-            "edge" => Some((
-                "Microsoft Edge".to_string(),
-                local.join("Microsoft").join("Edge").join("User Data"),
-            )),
             "coccoc" => Some((
                 "Cốc Cốc".to_string(),
                 local.join("CocCoc").join("Browser").join("User Data"),
@@ -778,38 +850,39 @@ fn resolve_browser_user_data_root(source_id: &str) -> Option<(String, PathBuf)> 
             _ => None,
         }
     }
-    #[cfg(target_os = "macos")]
-    {
-        let support = PathBuf::from(env::var_os("HOME")?)
-            .join("Library")
-            .join("Application Support");
-        match source_id {
-            "brave" => Some((
-                "Brave Browser".to_string(),
-                support.join("BraveSoftware").join("Brave-Browser"),
-            )),
-            "chrome" => Some((
-                "Google Chrome".to_string(),
-                support.join("Google").join("Chrome"),
-            )),
-            "edge" => Some((
-                "Microsoft Edge".to_string(),
-                support.join("Microsoft Edge"),
-            )),
-            "coccoc" => Some(("Cốc Cốc".to_string(), support.join("Coccoc"))),
-            _ => None,
-        }
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(not(target_os = "windows"))]
     {
         let cfg = PathBuf::from(env::var_os("HOME")?).join(".config");
         match source_id {
+            "edge" => {
+                let stable = cfg.join("microsoft-edge");
+                if stable.is_dir() {
+                    return Some(("Microsoft Edge".to_string(), stable));
+                }
+                for (label, dir) in [
+                    ("Microsoft Edge Beta", "microsoft-edge-beta"),
+                    ("Microsoft Edge Dev", "microsoft-edge-dev"),
+                ] {
+                    let candidate = cfg.join(dir);
+                    if candidate.is_dir() {
+                        return Some((label.to_string(), candidate));
+                    }
+                }
+                Some(("Microsoft Edge".to_string(), stable))
+            }
+            "edge_beta" => Some((
+                "Microsoft Edge Beta".to_string(),
+                cfg.join("microsoft-edge-beta"),
+            )),
+            "edge_dev" => Some((
+                "Microsoft Edge Dev".to_string(),
+                cfg.join("microsoft-edge-dev"),
+            )),
             "brave" => Some((
                 "Brave Browser".to_string(),
                 cfg.join("BraveSoftware").join("Brave-Browser"),
             )),
             "chrome" => Some(("Google Chrome".to_string(), cfg.join("google-chrome"))),
-            "edge" => Some(("Microsoft Edge".to_string(), cfg.join("microsoft-edge"))),
             _ => None,
         }
     }
@@ -823,9 +896,9 @@ fn list_chromium_profiles(user_data_dir: &Path) -> Vec<(PathBuf, String)> {
     }
 
     // Read human-friendly profile names from `Local State` -> `profile.info_cache`
-    let local_state_val: Option<serde_json::Value> = fs::read_to_string(user_data_dir.join("Local State"))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok());
+    let local_state_val: Option<serde_json::Value> =
+        read_file_bounded(&user_data_dir.join("Local State"))
+            .and_then(|s| serde_json::from_str(&s).ok());
 
     let lookup_display_name = |dir_name: &str| -> String {
         if let Some(ref ls) = local_state_val {
@@ -882,12 +955,16 @@ fn collect_bookmarks_from_chromium_node(
     let node_type = node.get("type").and_then(|v| v.as_str()).unwrap_or("");
     if node_type == "url" {
         if let Some(url) = node.get("url").and_then(|v| v.as_str()) {
-            let name = node.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            out.push((
-                name.to_string(),
-                url.to_string(),
-                current_folder.to_string(),
-            ));
+            // P2 Security: strictly filter imported bookmark URIs to http:// or https://
+            // so malicious `javascript:`, `vbscript:`, `data:`, or `file:` bookmarklets are never imported.
+            if is_safe_imported_bookmark_url(url) {
+                let name = node.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                out.push((
+                    name.to_string(),
+                    url.trim().to_string(),
+                    current_folder.to_string(),
+                ));
+            }
         }
         return;
     }
@@ -895,19 +972,30 @@ fn collect_bookmarks_from_chromium_node(
     if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
         let next_folder = if node_type == "folder" {
             let fname = node.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let fname_low = fname.to_lowercase();
             let clean_seg = fname.replace('/', "·").trim().to_string();
             let guid_or_id = node.get("guid").and_then(|v| v.as_str()).unwrap_or("");
-            let is_bar_root = fname.eq_ignore_ascii_case("Bookmarks bar")
-                || fname.eq_ignore_ascii_case("Bookmark Bar")
-                || fname.eq_ignore_ascii_case("Thanh dấu trang")
-                || fname.eq_ignore_ascii_case("Favorites bar")
-                || guid_or_id == "0bc5d13f-2cba-5d74-951f-3f233fe6c908";
-            let is_other_root = fname.eq_ignore_ascii_case("Other bookmarks")
-                || fname.eq_ignore_ascii_case("Dấu trang khác")
-                || fname.eq_ignore_ascii_case("Mobile bookmarks")
-                || fname.eq_ignore_ascii_case("Dấu trang trên di động")
-                || fname.eq_ignore_ascii_case("Synced bookmarks")
-                || guid_or_id == "82b081ec-3dd3-529c-8475-ab6c344590dd"
+            let is_bar_root = matches!(
+                fname_low.as_str(),
+                "bookmarks bar"
+                    | "bookmark bar"
+                    | "thanh dấu trang"
+                    | "favorites bar"
+                    | "thanh mục yêu thích"
+                    | "thanh yêu thích"
+            ) || guid_or_id == "0bc5d13f-2cba-5d74-951f-3f233fe6c908";
+            let is_other_root = matches!(
+                fname_low.as_str(),
+                "other bookmarks"
+                    | "other favorites"
+                    | "dấu trang khác"
+                    | "mục yêu thích khác"
+                    | "mobile bookmarks"
+                    | "mobile favorites"
+                    | "dấu trang trên di động"
+                    | "mục yêu thích trên thiết bị di động"
+                    | "synced bookmarks"
+            ) || guid_or_id == "82b081ec-3dd3-529c-8475-ab6c344590dd"
                 || guid_or_id == "4cf2e351-0e85-532b-bb37-df045d8f8d0f";
 
             if is_bar_root || clean_seg.is_empty() {
@@ -964,11 +1052,11 @@ fn unescape_html_entities(s: &str) -> String {
         .replace("&gt;", ">")
 }
 
-/// Parses standard Netscape Bookmark `.html` files exported from Brave, Chrome, Safari, Firefox, or Edge,
+/// Parses standard Netscape Bookmark `.html` files exported from Microsoft Edge, Brave, Chrome, Safari, or Firefox,
 /// preserving nested `<DL><H3>Folder</H3>...</DL>` folder hierarchies.
 pub fn parse_netscape_bookmarks_html(raw_html: &str) -> Vec<(String, String, String)> {
     let mut out = Vec::new();
-    // Each stack entry is `Some(folder_segment)` or `None` for the root Bookmarks Bar `<DL>`.
+    // Each stack entry is `Some(folder_segment)` or `None` for the root Bookmarks/Favorites Bar `<DL>`.
     let mut folder_stack: Vec<Option<String>> = Vec::new();
     let mut pending_folder: Option<Option<String>> = None;
 
@@ -983,11 +1071,17 @@ pub fn parse_netscape_bookmarks_html(raw_html: &str) -> Vec<(String, String, Str
                     let folder_raw =
                         unescape_html_entities(trimmed[content_start..content_start + end_rel].trim())
                             .replace('/', "·");
+                    let folder_low = folder_raw.to_lowercase();
                     let is_bar = upper.contains("PERSONAL_TOOLBAR_FOLDER")
-                        || folder_raw.eq_ignore_ascii_case("Bookmarks bar")
-                        || folder_raw.eq_ignore_ascii_case("Bookmarks Toolbar")
-                        || folder_raw.eq_ignore_ascii_case("Favorites Bar")
-                        || folder_raw.eq_ignore_ascii_case("Thanh dấu trang");
+                        || matches!(
+                            folder_low.as_str(),
+                            "bookmarks bar"
+                                | "bookmarks toolbar"
+                                | "favorites bar"
+                                | "thanh dấu trang"
+                                | "thanh mục yêu thích"
+                                | "thanh yêu thích"
+                        );
                     pending_folder = Some(if is_bar || folder_raw.is_empty() {
                         None
                     } else {
@@ -1013,13 +1107,13 @@ pub fn parse_netscape_bookmarks_html(raw_html: &str) -> Vec<(String, String, Str
                         title = unescape_html_entities(trimmed[text_start..text_start + end_a].trim());
                     }
                 }
-                if url.starts_with("http://") || url.starts_with("https://") {
+                if is_safe_imported_bookmark_url(&url) {
                     let joined_folder: String = folder_stack
                         .iter()
                         .filter_map(|opt| opt.as_deref())
                         .collect::<Vec<_>>()
                         .join("/");
-                    out.push((title, url, joined_folder));
+                    out.push((title, url.trim().to_string(), joined_folder));
                 }
             }
         }
@@ -1034,12 +1128,13 @@ pub fn parse_netscape_bookmarks_html(raw_html: &str) -> Vec<(String, String, Str
 
 pub fn detect_installed_browsers(downloads_dir: &Path) -> Vec<DetectedBrowserSource> {
     let mut list = Vec::new();
-    for id in ["brave", "chrome", "edge", "coccoc"] {
+    // Microsoft Edge is checked first so Windows users get instant 1-click Edge Favorites import!
+    for id in ["edge", "chrome", "brave", "coccoc"] {
         if let Some((name, root)) = resolve_browser_user_data_root(id) {
             let profiles = list_chromium_profiles(&root);
             let mut bm_count = 0usize;
             for (pdir, _) in &profiles {
-                if let Ok(raw) = fs::read_to_string(pdir.join("Bookmarks")) {
+                if let Some(raw) = read_chromium_profile_bookmarks(pdir) {
                     bm_count += parse_chromium_bookmarks_json(&raw, "").len();
                 }
             }
@@ -1055,15 +1150,18 @@ pub fn detect_installed_browsers(downloads_dir: &Path) -> Vec<DetectedBrowserSou
         }
     }
 
-    // Check if there is a `bookmarks*.html` export in Downloads
+    // Check if there is a `bookmarks*.html` or Edge `favorites_*.html` export in Downloads
     let mut found_html: Option<PathBuf> = None;
     if let Ok(entries) = fs::read_dir(downloads_dir) {
         for e in entries.flatten() {
             let p = e.path();
-            let fname = e.file_name().to_string_lossy().to_ascii_lowercase();
+            let fname = e.file_name().to_string_lossy().to_lowercase();
             if p.is_file()
                 && (fname.ends_with(".html") || fname.ends_with(".htm"))
-                && (fname.contains("bookmark") || fname.contains("dấu trang") || fname.contains("favorites"))
+                && (fname.contains("bookmark")
+                    || fname.contains("dấu trang")
+                    || fname.contains("favorites")
+                    || fname.contains("mục yêu thích"))
             {
                 found_html = Some(p);
                 break;
@@ -1071,12 +1169,12 @@ pub fn detect_installed_browsers(downloads_dir: &Path) -> Vec<DetectedBrowserSou
         }
     }
     if let Some(html_path) = found_html {
-        let count = fs::read_to_string(&html_path)
+        let count = read_file_bounded(&html_path)
             .map(|s| parse_netscape_bookmarks_html(&s).len())
             .unwrap_or(0);
         list.push(DetectedBrowserSource {
             id: "html_downloads".to_string(),
-            name: "Bookmarks HTML (Downloads)".to_string(),
+            name: "Bookmarks / Edge Favorites HTML (Downloads)".to_string(),
             installed: count > 0,
             bookmarks_count: count,
             profiles_count: 1,
@@ -1087,7 +1185,7 @@ pub fn detect_installed_browsers(downloads_dir: &Path) -> Vec<DetectedBrowserSou
     list
 }
 
-/// Extracts safe, unencrypted settings from a Chromium/Brave `User Data` directory:
+/// Extracts safe, unencrypted settings from a Chromium/Edge/Brave `User Data` directory:
 /// - Custom Adblock / Brave Shields filter rules (`brave.shields` / `ad_block.custom_filters`)
 /// - Default Search Engine (`google` | `brave` | `duckduckgo` | `bing`)
 /// - Secure DNS (DoH) provider (`cloudflare` | `adguard` | `google`)
@@ -1099,7 +1197,7 @@ pub fn extract_chromium_safe_settings(
     let mut detected_dns: Option<String> = None;
 
     // 1. Inspect `Local State` (Brave Shields custom filters & DoH templates live here)
-    if let Ok(raw_ls) = fs::read_to_string(user_data_dir.join("Local State")) {
+    if let Some(raw_ls) = read_file_bounded(&user_data_dir.join("Local State")) {
         if let Ok(ls) = serde_json::from_str::<serde_json::Value>(&raw_ls) {
             // Brave custom adblock filters: `brave.ad_block.custom_filters` or `ad_block.custom_filters`
             for path in [
@@ -1146,7 +1244,7 @@ pub fn extract_chromium_safe_settings(
     }
 
     // 2. Inspect `Default/Preferences` for Search Engine & profile-level custom rules
-    if let Ok(raw_pref) = fs::read_to_string(user_data_dir.join("Default").join("Preferences")) {
+    if let Some(raw_pref) = read_file_bounded(&user_data_dir.join("Default").join("Preferences")) {
         if let Ok(pref) = serde_json::from_str::<serde_json::Value>(&raw_pref) {
             if let Some(turl) = pref
                 .get("default_search_provider_data")
@@ -1176,7 +1274,7 @@ pub fn extract_chromium_safe_settings(
     (custom_rules, detected_search, detected_dns)
 }
 
-/// Appends new custom adblock filter rules to `<banana_data_dir>/custom_filters.txt`, deduplicating existing lines.
+/// Appends new custom adblock filter rules to `<app_data_dir>/custom_filters.txt`, deduplicating existing lines.
 pub fn merge_custom_adblock_rules(banana_data_dir: &Path, incoming_rules: &[String]) -> usize {
     if incoming_rules.is_empty() {
         return 0;
@@ -1205,7 +1303,7 @@ pub fn merge_custom_adblock_rules(banana_data_dir: &Path, incoming_rules: &[Stri
     if !updated.is_empty() && !updated.ends_with('\n') {
         updated.push('\n');
     }
-    updated.push_str("# Imported from Brave Shields\n");
+    updated.push_str("# Imported custom filter rules\n");
     for line in &to_append {
         updated.push_str(line);
         updated.push('\n');
@@ -1214,11 +1312,11 @@ pub fn merge_custom_adblock_rules(banana_data_dir: &Path, incoming_rules: &[Stri
     to_append.len()
 }
 
-/// Imports Bookmarks (mapped `1:1` per Profile!), Brave Shields custom filter rules, Search Engine, and Secure DNS
-/// from an explicitly provided Chromium/Brave `User Data` directory.
-/// - `primary_container_id`: Banana Container receiving `Default` (Profile 0) bookmarks (e.g. `"personal"`).
-/// - `resolve_secondary_profile(idx, profile_name)`: returns `Some(container_id)` to map secondary Brave/Chrome
-///   profiles (`Profile 1`, `Profile 2`, ...) `1:1` into their own isolated Banana Containers, or `None` to skip secondary profiles.
+/// Imports Bookmarks/Favorites (mapped `1:1` per Profile!), custom adblock filter rules, Search Engine, and Secure DNS
+/// from an explicitly provided Microsoft Edge / Chromium / Brave `User Data` directory.
+/// - `primary_container_id`: Shawn Container receiving `Default` (Profile 0) bookmarks (e.g. `"personal"`).
+/// - `resolve_secondary_profile(idx, profile_name)`: returns `Some(container_id)` to map secondary Edge/Brave/Chrome
+///   profiles (`Profile 1`, `Profile 2`, ...) `1:1` into their own isolated Shawn Containers, or `None` to skip secondary profiles.
 pub fn import_from_chromium_dir(
     source_label: &str,
     user_data_dir: &Path,
@@ -1271,7 +1369,7 @@ pub fn import_from_chromium_dir(
         let Some(target_cid) = target_opt else {
             continue;
         };
-        if let Ok(raw_bm) = fs::read_to_string(pdir.join("Bookmarks")) {
+        if let Some(raw_bm) = read_chromium_profile_bookmarks(pdir) {
             let entries = parse_chromium_bookmarks_json(&raw_bm, "");
             for (title, url, folder) in entries {
                 if bookmarks.import_upsert_in(&target_cid, &title, &url, &folder) {
@@ -1294,8 +1392,8 @@ pub fn import_from_chromium_dir(
         extras_vi.push(format!("tách riêng {} Hồ sơ", extra_profile_names.len() + 1));
     }
     if added_rules > 0 {
-        extras_en.push(format!("{added_rules} Brave Shield rules"));
-        extras_vi.push(format!("{added_rules} luật chặn quảng cáo Brave"));
+        extras_en.push(format!("{added_rules} custom adblock rules"));
+        extras_vi.push(format!("{added_rules} luật chặn quảng cáo"));
     }
     if let Some(ref se) = search_opt {
         extras_en.push(format!("Search: {se}"));
@@ -1364,18 +1462,18 @@ pub fn import_from_source(
             return BrowserImportReport {
                 ok: false,
                 source_name: "Bookmarks HTML".to_string(),
-                message_en: "No bookmarks*.html file found in your Downloads folder.".to_string(),
-                message_vi: "Không tìm thấy tệp bookmarks*.html trong thư mục Downloads.".to_string(),
+                message_en: "No bookmarks*.html or Edge favorites*.html file found in Downloads.".to_string(),
+                message_vi: "Không tìm thấy tệp bookmarks*.html hoặc favorites*.html (Edge) trong thư mục Downloads.".to_string(),
                 ..Default::default()
             };
         };
 
-        let Ok(raw_html) = fs::read_to_string(&p) else {
+        let Some(raw_html) = read_file_bounded(&p) else {
             return BrowserImportReport {
                 ok: false,
                 source_name: "Bookmarks HTML".to_string(),
-                message_en: format!("Could not read HTML file: {}", p.display()),
-                message_vi: format!("Không đọc được tệp HTML: {}", p.display()),
+                message_en: format!("Could not read HTML file (missing or >16 MB): {}", p.display()),
+                message_vi: format!("Không đọc được tệp HTML (không tồn tại hoặc >16 MB): {}", p.display()),
                 ..Default::default()
             };
         };
@@ -1402,7 +1500,7 @@ pub fn import_from_source(
         };
     }
 
-    // Case 2: Installed Chromium/Brave browser ID (`brave` | `chrome` | `edge` | `coccoc`)
+    // Case 2: Installed Chromium/Edge/Brave browser ID (`edge` | `edge_beta` | `edge_dev` | `edge_canary` | `chrome` | `brave` | `coccoc`)
     if let Some((label, root)) = resolve_browser_user_data_root(trimmed) {
         return import_from_chromium_dir(
             &label,
@@ -1414,10 +1512,10 @@ pub fn import_from_source(
         );
     }
 
-    // Case 3: Custom directory path containing `Bookmarks` (single profile) or `User Data` (multi-profile)
+    // Case 3: Custom directory path containing `Bookmarks` / `Bookmarks.bak` (single profile) or `User Data` (multi-profile)
     let custom_dir = PathBuf::from(trimmed);
-    if custom_dir.join("Bookmarks").is_file() {
-        if let Ok(raw_bm) = fs::read_to_string(custom_dir.join("Bookmarks")) {
+    if custom_dir.join("Bookmarks").is_file() || custom_dir.join("Bookmarks.bak").is_file() {
+        if let Some(raw_bm) = read_chromium_profile_bookmarks(&custom_dir) {
             let entries = parse_chromium_bookmarks_json(&raw_bm, "");
             let mut added = 0usize;
             for (t, u, f) in entries {
@@ -1997,183 +2095,7 @@ pub fn show_native_bookmark_popup_menu(
     }
 }
 
-#[cfg(target_os = "macos")]
-static MACOS_SELECTED_CMD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-#[cfg(target_os = "macos")]
-fn ensure_macos_menu_target_class() -> Option<&'static objc2::runtime::AnyClass> {
-    use objc2::runtime::{AnyClass, AnyObject};
-    use std::ffi::{c_char, c_void, CString};
-    use std::sync::OnceLock;
-
-    static CLS: OnceLock<Option<&'static AnyClass>> = OnceLock::new();
-
-    extern "C" {
-        fn objc_allocateClassPair(
-            superclass: *const c_void,
-            name: *const c_char,
-            extra_bytes: usize,
-        ) -> *mut c_void;
-        fn class_addMethod(
-            cls: *mut c_void,
-            name: *const c_void,
-            imp: unsafe extern "C" fn(*mut AnyObject, *const c_void, *mut AnyObject),
-            types: *const c_char,
-        ) -> bool;
-        fn objc_registerClassPair(cls: *mut c_void);
-        fn sel_registerName(str: *const c_char) -> *const c_void;
-    }
-
-    unsafe extern "C" fn handle_menu_pick(
-        _this: *mut AnyObject,
-        _cmd: *const c_void,
-        sender: *mut AnyObject,
-    ) {
-        if !sender.is_null() {
-            let tag: isize = objc2::msg_send![sender, tag];
-            if tag > 0 {
-                MACOS_SELECTED_CMD.store(tag as usize, std::sync::atomic::Ordering::SeqCst);
-            }
-        }
-    }
-
-    *CLS.get_or_init(|| unsafe {
-        if let Some(existing) = AnyClass::get("BananaBookmarkMenuTarget") {
-            return Some(existing);
-        }
-        let super_cls = AnyClass::get("NSObject")?;
-        let cname = CString::new("BananaBookmarkMenuTarget").ok()?;
-        let pair = objc_allocateClassPair(
-            super_cls as *const AnyClass as *const c_void,
-            cname.as_ptr(),
-            0,
-        );
-        if pair.is_null() {
-            return AnyClass::get("BananaBookmarkMenuTarget");
-        }
-        let sel_name = CString::new("onBananaBookmarkMenuPick:").ok()?;
-        let sel_ptr = sel_registerName(sel_name.as_ptr());
-        let types = CString::new("v@:@").ok()?;
-        let _ = class_addMethod(pair, sel_ptr, handle_menu_pick, types.as_ptr());
-        objc_registerClassPair(pair);
-        AnyClass::get("BananaBookmarkMenuTarget")
-    })
-}
-
-#[cfg(target_os = "macos")]
-unsafe fn build_macos_nsmenu(
-    entries: &[PopupMenuEntry],
-    target_obj: &objc2::runtime::AnyObject,
-) -> Option<objc2::rc::Retained<objc2::runtime::AnyObject>> {
-    use objc2::{
-        msg_send, msg_send_id,
-        rc::Retained,
-        runtime::{AnyClass, AnyObject},
-        sel,
-    };
-    use objc2_foundation::NSString;
-
-    let menu_cls = AnyClass::get("NSMenu")?;
-    let item_cls = AnyClass::get("NSMenuItem")?;
-    let menu: Retained<AnyObject> = msg_send_id![menu_cls, new];
-    let _: () = msg_send![&menu, setAutoenablesItems: false];
-    let empty_key = NSString::from_str("");
-
-    for entry in entries {
-        match entry {
-            PopupMenuEntry::Separator => {
-                let sep: Retained<AnyObject> = msg_send_id![item_cls, separatorItem];
-                let _: () = msg_send![&menu, addItem: &*sep];
-            }
-            PopupMenuEntry::Action {
-                cmd_id,
-                label,
-                enabled,
-            } => {
-                let ns_title = NSString::from_str(label);
-                let item: Retained<AnyObject> = if *enabled && *cmd_id > 0 {
-                    msg_send_id![
-                        &menu,
-                        addItemWithTitle: &*ns_title,
-                        action: Some(sel!(onBananaBookmarkMenuPick:)),
-                        keyEquivalent: &*empty_key
-                    ]
-                } else {
-                    msg_send_id![
-                        &menu,
-                        addItemWithTitle: &*ns_title,
-                        action: None::<objc2::runtime::Sel>,
-                        keyEquivalent: &*empty_key
-                    ]
-                };
-                if *enabled && *cmd_id > 0 {
-                    let _: () = msg_send![&item, setTarget: Some(target_obj)];
-                    let _: () = msg_send![&item, setTag: *cmd_id as isize];
-                }
-                let _: () = msg_send![&item, setEnabled: *enabled];
-            }
-            PopupMenuEntry::Submenu { label, children } => {
-                if let Some(sub_menu) = build_macos_nsmenu(children, target_obj) {
-                    let ns_title = NSString::from_str(label);
-                    let item: Retained<AnyObject> = msg_send_id![
-                        &menu,
-                        addItemWithTitle: &*ns_title,
-                        action: None::<objc2::runtime::Sel>,
-                        keyEquivalent: &*empty_key
-                    ];
-                    let _: () = msg_send![&item, setSubmenu: Some(&*sub_menu)];
-                }
-            }
-        }
-    }
-    Some(menu)
-}
-
-#[cfg(target_os = "macos")]
-pub fn show_native_bookmark_popup_menu(
-    entries: &[PopupMenuEntry],
-    shell_webview: &wry::WebView,
-    _screen_x: i32,
-    _screen_y: i32,
-    logical_x: f64,
-    logical_y: f64,
-) -> Option<usize> {
-    use objc2::{msg_send, msg_send_id, rc::Retained, runtime::AnyObject};
-    use objc2_foundation::{NSPoint, NSRect};
-    use std::sync::atomic::Ordering;
-    use wry::WebViewExtMacOS;
-
-    if entries.is_empty() {
-        return None;
-    }
-    MACOS_SELECTED_CMD.store(0, Ordering::SeqCst);
-    let target_cls = ensure_macos_menu_target_class()?;
-
-    unsafe {
-        let target_obj: Retained<AnyObject> = msg_send_id![target_cls, new];
-        let root_menu = build_macos_nsmenu(entries, &target_obj)?;
-        let raw_wv = shell_webview.webview();
-        let flipped: bool = msg_send![&raw_wv, isFlipped];
-        let y_in_view = if flipped {
-            logical_y
-        } else {
-            let bounds: NSRect = msg_send![&raw_wv, bounds];
-            (bounds.size.height - logical_y).max(0.0)
-        };
-        let pt = NSPoint::new(logical_x, y_in_view);
-        let _: bool = msg_send![
-            &root_menu,
-            popUpMenuPositioningItem: None::<&AnyObject>,
-            atLocation: pt,
-            inView: Some(&*raw_wv)
-        ];
-    }
-
-    let picked = MACOS_SELECTED_CMD.swap(0, Ordering::SeqCst);
-    (picked > 0).then_some(picked)
-}
-
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(not(target_os = "windows"))]
 pub fn show_native_bookmark_popup_menu(
     _entries: &[PopupMenuEntry],
     _shell_webview: &wry::WebView,

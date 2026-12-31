@@ -83,7 +83,13 @@ pub fn parse_proxy_spec(raw: &str) -> Result<Option<ParsedProxySpec>, String> {
         let parsed = Url::parse(trimmed)
             .map_err(|_| "Invalid proxy URL format (expected http://host:port or socks5://host:port)".to_string())?;
         let scheme = match parsed.scheme().to_ascii_lowercase().as_str() {
-            "http" | "https" => ProxyScheme::Http,
+            "http" => ProxyScheme::Http,
+            "https" => {
+                return Err(
+                    "TLS-encrypted HTTPS proxies (https://) are not supported yet; refusing to downgrade credentials to plaintext HTTP. Use http:// or socks5://."
+                        .to_string(),
+                )
+            }
             "socks5" | "socks5h" | "socks" => ProxyScheme::Socks5,
             other => {
                 return Err(format!(
@@ -313,36 +319,6 @@ impl ProxyRelayManager {
         }
 
         let Some(spec) = parsed else {
-            // On macOS (`WKWebsiteDataStore`), when 1-Click Secure DNS (DoH) is active and no custom
-            // HTTP/SOCKS5 proxy is set, spin up a `None` Direct-DoH loopback slot so WebKit resolves
-            // hostnames through our encrypted DoH cache instead of ISP UDP/53!
-            if cfg!(target_os = "macos") && crate::dns::current_secure_dns_mode().is_enabled() {
-                let listener = TcpListener::bind("127.0.0.1:0")
-                    .map_err(|e| format!("Could not bind local DoH relay on 127.0.0.1: {e}"))?;
-                let local_port = listener
-                    .local_addr()
-                    .map_err(|e| format!("Could not query local DoH relay port: {e}"))?
-                    .port();
-                let upstream = Arc::new(RwLock::new(None));
-                let upstream_loop = upstream.clone();
-                std::thread::spawn(move || {
-                    for stream in listener.incoming().flatten() {
-                        let up_ref = upstream_loop.clone();
-                        std::thread::spawn(move || {
-                            let current_spec = up_ref.read().ok().and_then(|g| g.clone());
-                            let _ = handle_local_proxy_client(stream, current_spec);
-                        });
-                    }
-                });
-                map.insert(
-                    profile_id.to_string(),
-                    RelaySlot {
-                        local_port,
-                        upstream,
-                    },
-                );
-                return Ok(Some(local_port));
-            }
             return Ok(None);
         };
 
@@ -790,6 +766,12 @@ fn sanitize_hdr(s: &str) -> String {
 }
 
 fn pipe_bidirectional(mut client: TcpStream, mut remote: TcpStream) {
+    let idle_timeout = Some(Duration::from_secs(180));
+    let _ = client.set_read_timeout(idle_timeout);
+    let _ = client.set_write_timeout(idle_timeout);
+    let _ = remote.set_read_timeout(idle_timeout);
+    let _ = remote.set_write_timeout(idle_timeout);
+
     let Ok(mut client_reader) = client.try_clone() else {
         return;
     };
@@ -870,7 +852,7 @@ pub fn test_proxy_connectivity(raw_proxy: &str) -> ProxyTestOutcome {
     let started = Instant::now();
     let proxy_arg = format!("http://127.0.0.1:{relay_port}");
 
-    // Try system `curl` / `curl.exe` over HTTPS first (`ipinfo.io/json`), falling back to raw HTTP probe
+    // Try system `curl.exe` over HTTPS first (`ipinfo.io/json`), falling back to bounded raw HTTP probe
     let curl_bin = if cfg!(target_os = "windows") {
         "curl.exe"
     } else {
@@ -880,10 +862,17 @@ pub fn test_proxy_connectivity(raw_proxy: &str) -> ProxyTestOutcome {
     let mut cmd = Command::new(curl_bin);
     cmd.args([
         "-fsSL",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--max-filesize",
+        "65536",
         "--max-time",
         "7",
         "-x",
         &proxy_arg,
+        "--",
         "https://ipinfo.io/json",
     ]);
     cmd.stdin(Stdio::null());
@@ -931,14 +920,14 @@ pub fn test_proxy_connectivity(raw_proxy: &str) -> ProxyTestOutcome {
         }
     }
 
-    // Fallback: Direct raw HTTP probe through our local relay to `http://ip-api.com/json/?fields=query,countryCode`
+    // Fallback: Direct bounded HTTP probe (capped at 64 KB to prevent OOM DoS)
     if let Ok(mut s) = connect_tcp_timeout("127.0.0.1", relay_port, Duration::from_secs(6)) {
         let _ = s.set_read_timeout(Some(Duration::from_secs(6)));
         let _ = s.set_write_timeout(Some(Duration::from_secs(6)));
         let req = "GET http://ip-api.com/json/?fields=query,countryCode HTTP/1.1\r\nHost: ip-api.com\r\nConnection: close\r\n\r\n";
         if s.write_all(req.as_bytes()).is_ok() {
             let mut resp = Vec::new();
-            let _ = s.read_to_end(&mut resp);
+            let _ = s.take(65_536).read_to_end(&mut resp);
             if let Some(pos) = find_double_crlf(&resp) {
                 let body = &resp[pos + 4..];
                 if let Ok(info) = serde_json::from_slice::<IpInfoJson>(body) {
@@ -995,75 +984,15 @@ pub fn test_proxy_connectivity(raw_proxy: &str) -> ProxyTestOutcome {
     }
 }
 
-/// Attaches a local loopback HTTP proxy (`127.0.0.1:<local_port>`) onto a live macOS 14+ `WKWebView`'s
-/// `WKWebsiteDataStore` dynamically via `libc::dlsym` (`Network.framework` `nw_proxy_config_create_http_connect`)
-/// so older macOS 12/13 systems still launch cleanly with zero static symbol errors!
-#[cfg(target_os = "macos")]
-pub fn attach_macos_wkwebview_proxy(wv: &wry::WebView, local_port: u16) -> bool {
-    use objc2::{
-        msg_send, msg_send_id,
-        rc::Retained,
-        runtime::{AnyClass, AnyObject},
-        sel,
-    };
-    use objc2_foundation::NSString;
-    use std::ffi::{c_char, c_void, CString};
-    use wry::WebViewExtMacOS;
-
-    type FnNwEndpointCreateHost = unsafe extern "C" fn(*const c_char, *const c_char) -> *mut AnyObject;
-    type FnNwProxyCreateHttpConnect =
-        unsafe extern "C" fn(*mut AnyObject, *mut c_void) -> *mut AnyObject;
-
-    unsafe {
-        // Ensure Network.framework is loaded before dlsym lookup
-        let fw_path = CString::new("/System/Library/Frameworks/Network.framework/Network").unwrap();
-        let _ = libc::dlopen(fw_path.as_ptr(), libc::RTLD_LAZY);
-
-        let sym_ep = CString::new("nw_endpoint_create_host").unwrap();
-        let sym_http = CString::new("nw_proxy_config_create_http_connect").unwrap();
-        let ptr_ep = libc::dlsym(libc::RTLD_DEFAULT, sym_ep.as_ptr());
-        let ptr_http = libc::dlsym(libc::RTLD_DEFAULT, sym_http.as_ptr());
-        if ptr_ep.is_null() || ptr_http.is_null() {
-            return false; // macOS < 14
-        }
-
-        let raw_wv = wv.webview();
-        let config: Retained<AnyObject> = msg_send_id![&raw_wv, configuration];
-        let store: Retained<AnyObject> = msg_send_id![&config, websiteDataStore];
-
-        let has_setter: bool = msg_send![&store, respondsToSelector: sel!(setProxyConfigurations:)];
-        if !has_setter {
-            return false;
-        }
-
-        let create_ep: FnNwEndpointCreateHost = std::mem::transmute(ptr_ep);
-        let create_http: FnNwProxyCreateHttpConnect = std::mem::transmute(ptr_http);
-
-        let host_c = CString::new("127.0.0.1").unwrap();
-        let port_c = CString::new(local_port.to_string()).unwrap();
-        let ep = create_ep(host_c.as_ptr(), port_c.as_ptr());
-        if ep.is_null() {
-            return false;
-        }
-        let proxy_cfg = create_http(ep, std::ptr::null_mut());
-        if proxy_cfg.is_null() {
-            return false;
-        }
-
-        let Some(arr_cls) = AnyClass::get("NSArray") else {
-            return false;
-        };
-        let proxies: Retained<AnyObject> = msg_send_id![arr_cls, arrayWithObject: proxy_cfg];
-        let key_ns = NSString::from_str("proxyConfigurations");
-        let _: () = msg_send![&store, setValue: Some(&*proxies), forKey: &*key_ns];
-        true
-    }
-}
-
 /// Deterministic offline loopback self-test verifying:
-/// 1. Parsing of all 6 proxy formats (`ip:port:user:pass`, `socks5:ip:port:u:p`, `http://u:p@h:p`, etc.)
+/// 1. Parsing of all proxy formats + rejection of insecure `https://` downgrade
 /// 2. Full end-to-end **SOCKS5 RFC 1929 Username/Password Auth + HTTP CONNECT Tunneling** over `ProxyRelayManager`!
 pub fn run_proxy_engine_self_test() {
+    // 0. Refuse silent https:// proxy downgrade to plaintext HTTP
+    assert!(
+        parse_proxy_spec("https://user:secret@proxy.example.com:443").is_err(),
+        "https:// proxy must not be silently downgraded to plaintext HTTP"
+    );
     // 1. Parser checks
     let p1 = parse_proxy_spec("103.14.22.9:8080:shop_vn:matkhau123")
         .unwrap()

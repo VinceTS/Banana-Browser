@@ -40,40 +40,6 @@ pub struct ContainerProfile {
     pub ai_allowed: bool,
 }
 
-impl ContainerProfile {
-    /// Derives a deterministic, RFC-4122-compliant 128-bit UUID (`[u8; 16]`) for macOS 14+
-    /// `WKWebsiteDataStore::dataStoreForIdentifier`, guaranteeing hardware-isolated cookie jars per tab.
-    pub fn macos_datastore_uuid(&self) -> [u8; 16] {
-        fn splitmix64(mut x: u64) -> u64 {
-            x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            x ^ (x >> 31)
-        }
-
-        let mut h1: u64 = 0xCBF2_9CE4_8422_2325 ^ self.store_nonce.wrapping_mul(0x9E37_79B9);
-        let mut h2: u64 = 0x8422_2325_CBF2_9CE4 ^ self.store_nonce.rotate_left(17);
-        for &b in b"banana.browser.wkdatastore.v1:" {
-            h1 ^= b as u64;
-            h1 = h1.wrapping_mul(0x0100_0000_01B3);
-        }
-        for &b in self.id.as_bytes() {
-            h1 ^= b as u64;
-            h1 = h1.wrapping_mul(0x0100_0000_01B3);
-            h2 = h2.wrapping_add((b as u64).wrapping_mul(0x517C_C1B7_2722_0A95));
-            h2 = h2.rotate_left(13);
-        }
-        let lo = splitmix64(h1);
-        let hi = splitmix64(h2 ^ lo);
-        let mut out = [0u8; 16];
-        out[..8].copy_from_slice(&lo.to_be_bytes());
-        out[8..].copy_from_slice(&hi.to_be_bytes());
-        // RFC 4122 Version 4 / Variant 1 bits so NSUUID accepts canonical formatting
-        out[6] = (out[6] & 0x0F) | 0x40;
-        out[8] = (out[8] & 0x3F) | 0x80;
-        out
-    }
-}
 
 #[derive(Default, Serialize, Deserialize)]
 struct PersistedProfilesStore {
@@ -199,6 +165,7 @@ impl ContainerManager {
             if !p.incognito && p.badge.trim().is_empty() {
                 p.badge = derive_avatar_badge(&p.name_en);
             }
+            p.proxy_url = unprotect_proxy_secret(&p.proxy_url);
             p.proxy_badge = match parse_proxy_spec(&p.proxy_url) {
                 Ok(Some(spec)) => spec.display_badge(),
                 _ => {
@@ -230,13 +197,43 @@ impl ContainerManager {
         mgr
     }
 
+    /// Returns a UI-safe clone of all profiles with raw `proxy_url` credentials stripped
+    /// so plaintext proxy passwords are NEVER sent to `shell_webview` JS memory.
+    pub fn redacted_profiles_for_ui(&self) -> Vec<ContainerProfile> {
+        self.profiles
+            .iter()
+            .map(|p| {
+                let mut clean = p.clone();
+                clean.proxy_url.clear();
+                clean
+            })
+            .collect()
+    }
+
     fn save(&self) {
+        let protected_profiles: Vec<ContainerProfile> = self
+            .profiles
+            .iter()
+            .map(|p| {
+                let mut copy = p.clone();
+                if !copy.proxy_url.is_empty() {
+                    copy.proxy_url = protect_proxy_secret(&copy.proxy_url);
+                }
+                copy
+            })
+            .collect();
         let store = PersistedProfilesStore {
-            profiles: self.profiles.clone(),
+            profiles: protected_profiles,
             pending_wipe_ids: self.pending_wipe_ids.clone(),
         };
+        let path = self.base_dir.join(PROFILES_FILE);
         if let Ok(json) = serde_json::to_string_pretty(&store) {
-            let _ = fs::write(self.base_dir.join(PROFILES_FILE), json);
+            let _ = fs::write(&path, json);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+            }
         }
     }
 
@@ -511,6 +508,122 @@ fn spawn_async_dir_wiper(dir: PathBuf) {
     });
 }
 
+const DPAPI_PREFIX: &str = "dpapi_v1:";
+
+fn bytes_to_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+fn hex_to_bytes(hex: &str) -> Option<Vec<u8>> {
+    if hex.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(hex.len() / 2);
+    let raw = hex.as_bytes();
+    for pair in raw.chunks_exact(2) {
+        let hi = (pair[0] as char).to_digit(16)? as u8;
+        let lo = (pair[1] as char).to_digit(16)? as u8;
+        out.push((hi << 4) | lo);
+    }
+    Some(out)
+}
+
+/// Encrypts profile proxy credentials with Windows DPAPI (`CryptProtectData`, current-user scope)
+/// so `profiles.json` on disk never stores plaintext proxy passwords.
+fn protect_proxy_secret(raw_proxy: &str) -> String {
+    if raw_proxy.is_empty() || raw_proxy.starts_with(DPAPI_PREFIX) {
+        return raw_proxy.to_string();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::LocalFree;
+        use windows::Win32::Security::Cryptography::{
+            CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+        };
+        let mut in_bytes = raw_proxy.as_bytes().to_vec();
+        let in_blob = CRYPT_INTEGER_BLOB {
+            cbData: in_bytes.len() as u32,
+            pbData: in_bytes.as_mut_ptr(),
+        };
+        let mut out_blob = CRYPT_INTEGER_BLOB::default();
+        unsafe {
+            if CryptProtectData(
+                &in_blob,
+                None,
+                None,
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+            .is_ok()
+                && !out_blob.pbData.is_null()
+                && out_blob.cbData > 0
+            {
+                let enc = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize);
+                let encoded = format!("{DPAPI_PREFIX}{}", bytes_to_hex(enc));
+                let _ = LocalFree(windows::Win32::Foundation::HLOCAL(
+                    out_blob.pbData as *mut core::ffi::c_void,
+                ));
+                return encoded;
+            }
+        }
+    }
+    raw_proxy.to_string()
+}
+
+/// Decrypts Windows DPAPI-protected proxy strings loaded from `profiles.json`
+/// (transparently upgrading legacy plaintext entries on next save).
+fn unprotect_proxy_secret(stored: &str) -> String {
+    let Some(hex_body) = stored.strip_prefix(DPAPI_PREFIX) else {
+        return stored.to_string();
+    };
+    #[allow(unused_mut)]
+    let Some(mut cipher) = hex_to_bytes(hex_body) else {
+        return String::new();
+    };
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::LocalFree;
+        use windows::Win32::Security::Cryptography::{
+            CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+        };
+        let in_blob = CRYPT_INTEGER_BLOB {
+            cbData: cipher.len() as u32,
+            pbData: cipher.as_mut_ptr(),
+        };
+        let mut out_blob = CRYPT_INTEGER_BLOB::default();
+        unsafe {
+            if CryptUnprotectData(
+                &in_blob,
+                None,
+                None,
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+            .is_ok()
+                && !out_blob.pbData.is_null()
+                && out_blob.cbData > 0
+            {
+                let plain = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize);
+                let decoded = String::from_utf8_lossy(plain).into_owned();
+                let _ = LocalFree(windows::Win32::Foundation::HLOCAL(
+                    out_blob.pbData as *mut core::ffi::c_void,
+                ));
+                return decoded;
+            }
+        }
+    }
+    let _ = cipher;
+    String::new()
+}
+
 fn is_safe_container_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 48
@@ -598,13 +711,11 @@ pub fn verify_profile_crud_in_temp(temp_root: &Path) {
     assert!(mgr2.delete_profile("personal").is_err());
     assert!(mgr2.delete_profile("private").is_err());
 
-    // 5. Verify macOS WKWebsiteDataStore UUID isolation & rotation on clear_profile_data
-    let uuid_personal = mgr2.get_profile("personal").macos_datastore_uuid();
-    let uuid_shop1_before = mgr2.get_profile("shop1").macos_datastore_uuid();
-    assert_ne!(uuid_personal, uuid_shop1_before);
+    // 5. Verify profile data clearing increments store_nonce cleanly
+    let nonce_before = mgr2.get_profile("shop1").store_nonce;
     assert!(mgr2.clear_profile_data("shop1").is_ok());
-    let uuid_shop1_after = mgr2.get_profile("shop1").macos_datastore_uuid();
-    assert_ne!(uuid_shop1_before, uuid_shop1_after);
+    let nonce_after = mgr2.get_profile("shop1").store_nonce;
+    assert_ne!(nonce_before, nonce_after);
 
     // 6. Verify Profile Reordering (`move_profile_step`, `to_top`, `reorder_profiles`, and Private bottom anchor)
     assert!(mgr2.move_profile_step(&created.id, 0, true));

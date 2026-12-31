@@ -1,6 +1,5 @@
 use crate::installer::resolve_downloads_dir;
-#[cfg(not(target_os = "windows"))]
-use crate::updater::verify_macos_macho_executable;
+use crate::updater::{parse_sha256_manifest_for, sha256_hex};
 #[cfg(target_os = "windows")]
 use crate::updater::verify_windows_pe_executable;
 use serde::{Deserialize, Serialize};
@@ -9,6 +8,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
+use std::net::IpAddr;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -33,12 +33,15 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(target_os = "windows")]
 const OFFICIAL_YTDLP_RELEASE_URL: &str =
     "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
-#[cfg(target_os = "macos")]
-const OFFICIAL_YTDLP_RELEASE_URL: &str =
-    "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos";
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(target_os = "windows")]
+const OFFICIAL_YTDLP_ASSET_NAME: &str = "yt-dlp.exe";
+#[cfg(not(target_os = "windows"))]
 const OFFICIAL_YTDLP_RELEASE_URL: &str =
     "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp";
+#[cfg(not(target_os = "windows"))]
+const OFFICIAL_YTDLP_ASSET_NAME: &str = "yt-dlp";
+const OFFICIAL_YTDLP_SHA256_URL: &str =
+    "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS";
 
 #[cfg(target_os = "windows")]
 struct WinHttpHandle(*mut c_void);
@@ -657,8 +660,23 @@ impl MediaDownloadManager {
         job_id
     }
 
-    /// Downloads official open-source `yt-dlp` (`yt-dlp.exe` on Windows, `yt-dlp_macos` Universal on macOS)
-    /// from GitHub Releases on explicit user consent and verifies binary integrity.
+    /// Resolves a completed download job's canonical file path strictly by `job_id`
+    /// so UI actions can never open arbitrary filesystem paths outside recorded downloads.
+    pub fn resolve_completed_job_path_by_id(&self, job_id: u64) -> Option<PathBuf> {
+        let recorded = self.jobs.lock().ok().and_then(|list| {
+            list.iter()
+                .find(|j| j.id == job_id && j.status == "completed")
+                .map(|j| j.save_path.clone())
+        })?;
+        let canonical = recorded.canonicalize().ok()?;
+        if !canonical.is_file() {
+            return None;
+        }
+        Some(canonical)
+    }
+
+    /// Downloads official open-source `yt-dlp.exe` from GitHub Releases on explicit user consent
+    /// and verifies BOTH PE64 executable structure AND official `SHA2-256SUMS` cryptographic digest.
     pub fn install_external_ytdlp<F>(self: &Arc<Self>, on_done: F)
     where
         F: Fn(Result<(), String>) + Send + 'static,
@@ -668,6 +686,32 @@ impl MediaDownloadManager {
             if let Some(parent) = target.parent() {
                 let _ = fs::create_dir_all(parent);
             }
+            // 1. Fetch official SHA2-256SUMS manifest from GitHub first
+            let sums_part = target.with_extension("sha256.tmp");
+            let sum_counter = AtomicU64::new(0);
+            if let Err(e) = stream_url_to_file(
+                OFFICIAL_YTDLP_SHA256_URL,
+                None,
+                &sums_part,
+                &sum_counter,
+                None,
+            ) {
+                let _ = fs::remove_file(&sums_part);
+                on_done(Err(format!("Could not fetch official yt-dlp SHA2-256SUMS: {e}")));
+                return;
+            }
+            let manifest_txt = fs::read_to_string(&sums_part).unwrap_or_default();
+            let _ = fs::remove_file(&sums_part);
+            let Some(expected_hash) =
+                parse_sha256_manifest_for(&manifest_txt, OFFICIAL_YTDLP_ASSET_NAME)
+            else {
+                on_done(Err(
+                    "Official yt-dlp SHA2-256SUMS did not contain expected binary digest."
+                        .to_string(),
+                ));
+                return;
+            };
+
             let part = target.with_extension("part");
             let dl_counter = AtomicU64::new(0);
             let tot_counter = AtomicU64::new(0);
@@ -680,25 +724,37 @@ impl MediaDownloadManager {
             );
             match res {
                 Ok(_) => {
-                    let valid = fs::read(&part)
-                        .map(|b| {
-                            #[cfg(target_os = "windows")]
-                            {
-                                verify_windows_pe_executable(&b)
-                            }
-                            #[cfg(not(target_os = "windows"))]
-                            {
-                                b.len() >= 1_000_000
-                                    && (verify_macos_macho_executable(&b)
-                                        || b.starts_with(b"#!/")
-                                        || b.starts_with(b"PK\x03\x04"))
-                            }
-                        })
-                        .unwrap_or(false);
-                    if !valid {
+                    let bytes = match fs::read(&part) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            let _ = fs::remove_file(&part);
+                            on_done(Err(format!("Could not read downloaded yt-dlp: {e}")));
+                            return;
+                        }
+                    };
+                    let struct_ok = {
+                        #[cfg(target_os = "windows")]
+                        {
+                            verify_windows_pe_executable(&bytes)
+                        }
+                        #[cfg(not(target_os = "windows"))]
+                        {
+                            bytes.len() >= 1_000_000
+                                && (bytes.starts_with(b"\x7FELF")
+                                    || bytes.starts_with(b"#!/")
+                                    || bytes.starts_with(b"PK\x03\x04"))
+                        }
+                    };
+                    let actual_hash = sha256_hex(&bytes);
+                    let hash_ok = crate::mcp::constant_time_eq(
+                        actual_hash.as_bytes(),
+                        expected_hash.as_bytes(),
+                    );
+                    if !struct_ok || !hash_ok {
                         let _ = fs::remove_file(&part);
                         on_done(Err(
-                            "Downloaded yt-dlp binary failed integrity verification.".to_string(),
+                            "Downloaded yt-dlp binary failed SHA-256 cryptographic verification."
+                                .to_string(),
                         ));
                         return;
                     }
@@ -711,12 +767,6 @@ impl MediaDownloadManager {
                     if let Err(e) = fs::rename(&part, &target) {
                         on_done(Err(format!("Could not finalize yt-dlp binary: {e}")));
                     } else {
-                        #[cfg(target_os = "macos")]
-                        {
-                            let _ = Command::new("xattr")
-                                .args(["-d", "com.apple.quarantine", &target.to_string_lossy()])
-                                .status();
-                        }
                         on_done(Ok(()));
                     }
                 }
@@ -739,11 +789,17 @@ impl MediaDownloadManager {
     where
         F: Fn() + Send + Sync + 'static,
     {
+        if !is_safe_public_http_url(&page_url) {
+            return Err("Blocked invalid, non-HTTP(S), or local/private URL for yt-dlp.".to_string());
+        }
         let ytdlp_exe = self
             .locate_ytdlp()
             .ok_or_else(|| "External yt-dlp.exe is not installed yet.".to_string())?;
 
         let clean_page_url = normalize_social_video_url(&page_url);
+        if !is_safe_public_http_url(&clean_page_url) || clean_page_url.starts_with('-') {
+            return Err("Blocked unsafe URL for yt-dlp extraction.".to_string());
+        }
         let dl_dir = self.active_downloads_folder();
         let _ = fs::create_dir_all(&dl_dir);
 
@@ -802,25 +858,22 @@ impl MediaDownloadManager {
 
             #[cfg(not(target_os = "windows"))]
             let (has_node, has_ffmpeg, enriched_path) = {
-                // macOS GUI .app bundles launched from Finder only inherit `/usr/bin:/bin:/usr/sbin:/sbin`,
-                // so prepend Apple Silicon (`/opt/homebrew/bin`) & Intel (`/usr/local/bin`) Homebrew paths!
                 let cur_path = std::env::var("PATH").unwrap_or_default();
-                let full_path = format!("/opt/homebrew/bin:/usr/local/bin:{cur_path}");
                 let n = Command::new("/usr/bin/which")
                     .arg("node")
-                    .env("PATH", &full_path)
+                    .env("PATH", &cur_path)
                     .stdin(Stdio::null())
                     .output()
                     .map(|o| o.status.success())
                     .unwrap_or(false);
                 let f = Command::new("/usr/bin/which")
                     .arg("ffmpeg")
-                    .env("PATH", &full_path)
+                    .env("PATH", &cur_path)
                     .stdin(Stdio::null())
                     .output()
                     .map(|o| o.status.success())
                     .unwrap_or(false);
-                (n, f, Some(full_path))
+                (n, f, Some(cur_path))
             };
 
             let mut cmd = Command::new(&ytdlp_exe);
@@ -881,6 +934,8 @@ impl MediaDownloadManager {
                     "best[ext=mp4][height<=1080]/best[ext=mp4]/best",
                 ]);
             }
+            // Mandatory `--` option terminator prevents argument injection into yt-dlp
+            cmd.arg("--");
             cmd.arg(&clean_page_url);
 
             let result = match cmd.spawn() {
@@ -1341,21 +1396,92 @@ fn stream_url_to_file(
     }
 }
 
+/// Validates that a URL uses `http://` or `https://` and does NOT target loopback, link-local,
+/// or private RFC 1918 / RFC 4193 LAN addresses (preventing SSRF and `file://` local file reads
+/// via malicious `.m3u8` playlists or forged download URLs).
+pub fn is_safe_public_http_url(raw_url: &str) -> bool {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') {
+        return false;
+    }
+    let Ok(parsed) = Url::parse(trimmed) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let clean = host.trim_matches(['[', ']']).to_ascii_lowercase();
+    if clean.is_empty()
+        || clean == "localhost"
+        || clean.ends_with(".localhost")
+        || clean.ends_with(".local")
+        || clean.ends_with(".internal")
+    {
+        return false;
+    }
+    if let Ok(ip) = clean.parse::<IpAddr>() {
+        match ip {
+            IpAddr::V4(v4) => {
+                if v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_broadcast()
+                    || v4.is_multicast()
+                    || (v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 64)
+                {
+                    return false;
+                }
+            }
+            IpAddr::V6(v6) => {
+                let segs = v6.segments();
+                let is_unique_local = (segs[0] & 0xFE00) == 0xFC00;
+                let is_link_local = (segs[0] & 0xFFC0) == 0xFE80;
+                if v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || is_unique_local
+                    || is_link_local
+                {
+                    return false;
+                }
+                if let Some(mapped) = v6.to_ipv4_mapped() {
+                    if mapped.is_loopback() || mapped.is_private() || mapped.is_link_local() {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
 #[cfg(not(target_os = "windows"))]
 fn probe_range_support(raw_url: &str) -> Result<(bool, u64), String> {
+    if !is_safe_public_http_url(raw_url) {
+        return Err("Blocked unsafe, non-HTTP(S), or local/private download URL.".to_string());
+    }
     let output = Command::new("/usr/bin/curl")
         .args([
             "-sSL",
+            "--proto",
+            "=http,https",
+            "--proto-redir",
+            "=http,https",
             "--max-time",
             "15",
             "-A",
-            "BananaBrowser/0.7 (Macintosh; Apple Mac OS X 14_0) AppleWebKit/605.1.15",
+            "BananaBrowser/1.0 (Windows NT 10.0; Win64; x64)",
             "-r",
             "0-0",
             "-D",
             "-",
             "-o",
             "/dev/null",
+            "--",
             raw_url,
         ])
         .stdin(Stdio::null())
@@ -1370,7 +1496,6 @@ fn probe_range_support(raw_url: &str) -> Result<(bool, u64), String> {
     for line in headers_raw.lines() {
         let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix("HTTP/") {
-            // New HTTP response block (handles 301/302 redirects cleanly by resetting per hop)
             if let Some(code_tok) = rest.split_whitespace().nth(1) {
                 if let Ok(code) = code_tok.parse::<u32>() {
                     last_status = code;
@@ -1415,6 +1540,9 @@ fn stream_url_to_file(
     progress_counter: &AtomicU64,
     total_out: Option<&AtomicU64>,
 ) -> Result<u64, String> {
+    if !is_safe_public_http_url(raw_url) {
+        return Err("Blocked unsafe, non-HTTP(S), or local/private download URL.".to_string());
+    }
     if let Some(tot_atomic) = total_out {
         if tot_atomic.load(Ordering::Relaxed) == 0 && byte_range.is_none() {
             if let Ok((_, probed)) = probe_range_support(raw_url) {
@@ -1428,14 +1556,19 @@ fn stream_url_to_file(
     let mut cmd = Command::new("/usr/bin/curl");
     cmd.args([
         "-fsSL",
+        "--proto",
+        "=http,https",
+        "--proto-redir",
+        "=http,https",
         "--max-time",
         "3600",
         "-A",
-        "BananaBrowser/0.7 (Macintosh; Apple Mac OS X 14_0) AppleWebKit/605.1.15",
+        "BananaBrowser/1.0 (Windows NT 10.0; Win64; x64)",
     ]);
     if let Some((start, end)) = byte_range {
         cmd.args(["-r", &format!("{start}-{end}")]);
     }
+    cmd.arg("--");
     cmd.arg(raw_url);
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
@@ -1486,6 +1619,9 @@ fn execute_4thread_or_stream_download(
     jobs_ref: &Arc<Mutex<Vec<DownloadJobInternal>>>,
     job_id: u64,
 ) -> Result<(), String> {
+    if !is_safe_public_http_url(raw_url) {
+        return Err("Blocked unsafe, non-HTTP(S), or local/private download URL.".to_string());
+    }
     let (supports_range, probed_total) = probe_range_support(raw_url).unwrap_or((false, 0));
     if probed_total > 0 {
         tot_counter.store(probed_total, Ordering::Relaxed);
@@ -1581,6 +1717,9 @@ fn download_open_hls_playlist(
     jobs_ref: &Arc<Mutex<Vec<DownloadJobInternal>>>,
     job_id: u64,
 ) -> Result<(), String> {
+    if !is_safe_public_http_url(playlist_url) {
+        return Err("Blocked unsafe or private HLS playlist URL.".into());
+    }
     let tmp_m3u8 = save_path.with_extension("m3u8.tmp");
     let dummy = AtomicU64::new(0);
     stream_url_to_file(playlist_url, None, &tmp_m3u8, &dummy, None)?;
@@ -1602,6 +1741,9 @@ fn download_open_hls_playlist(
             .last()
             .ok_or("No variant stream found in master m3u8")?;
         let variant_url = base_url.join(variant).map_err(|e| e.to_string())?;
+        if !is_safe_public_http_url(variant_url.as_str()) {
+            return Err("Blocked unsafe or non-public HLS variant URL (SSRF guard).".into());
+        }
         base_url = variant_url.clone();
         stream_url_to_file(variant_url.as_str(), None, &tmp_m3u8, &dummy, None)?;
         text = fs::read_to_string(&tmp_m3u8).unwrap_or_default();
@@ -1615,11 +1757,13 @@ fn download_open_hls_playlist(
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .filter_map(|l| base_url.join(l).ok().map(Into::into))
+        .filter_map(|l| base_url.join(l).ok())
+        .map(String::from)
+        .filter(|u| is_safe_public_http_url(u))
         .collect();
 
     if segments.is_empty() {
-        return Err("No downloadable .ts segments found in playlist.".into());
+        return Err("No valid public .ts segments found in playlist.".into());
     }
 
     let seg_tmp = save_path.with_extension("seg.tmp");
@@ -1694,7 +1838,6 @@ fn parse_ytdlp_progress(line: &str) -> Option<(u8, Option<u64>)> {
     let val: f64 = token.parse().ok()?;
     let pct = val.round().clamp(0.0, 100.0) as u8;
 
-    // Parse optional total size token after `of` (e.g. `of   14.13MiB` or `of ~ 48.20MiB`)
     let mut total_bytes = None;
     if let Some(after_of) = line.split(" of ").nth(1) {
         let size_tok = after_of
@@ -1753,6 +1896,40 @@ fn derive_display_name_from_url(raw_url: &str, format: &str) -> String {
     format!("Media Stream ({format})")
 }
 
+fn is_windows_reserved_device_name(stem: &str) -> bool {
+    let upper = stem
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 pub fn build_safe_output_filename(title_hint: Option<&str>, raw_url: &str, default_ext: &str) -> String {
     let url_stem = Url::parse(raw_url)
         .ok()
@@ -1767,8 +1944,15 @@ pub fn build_safe_output_filename(title_hint: Option<&str>, raw_url: &str, defau
         .filter(|t| !t.trim().is_empty())
         .unwrap_or(&url_stem);
 
+    // Strip Unicode BiDi override characters (e.g. U+202E RLO extension spoofing) and unsafe chars
     let sanitized: String = base
         .chars()
+        .filter(|&c| {
+            !matches!(
+                c,
+                '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            )
+        })
         .map(|c| match c {
             '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
             c if c.is_control() => '_',
@@ -1781,17 +1965,19 @@ pub fn build_safe_output_filename(title_hint: Option<&str>, raw_url: &str, defau
         .take(85)
         .collect();
 
-    let clean_base = if sanitized.is_empty() {
+    let mut clean_base = if sanitized.is_empty() {
         "banana_media_download".to_string()
     } else {
         sanitized
     };
+    if is_windows_reserved_device_name(&clean_base) {
+        clean_base = format!("file_{clean_base}");
+    }
 
     let lower = clean_base.to_ascii_lowercase();
     if lower.ends_with(&format!(".{default_ext}")) {
         clean_base
     } else {
-        // Strip `.m3u8` if converting to `.ts`
         let stripped = clean_base
             .strip_suffix(".m3u8")
             .or_else(|| clean_base.strip_suffix(".M3U8"))
@@ -1846,9 +2032,7 @@ fn normalize_custom_download_path(raw: &str) -> Option<PathBuf> {
     Some(PathBuf::from(trimmed))
 }
 
-/// Opens the native OS Folder Picker dialog on a background thread (`0 KB` third-party crate bloat):
-/// - Windows 10/11: Modern Win32 COM `IFileOpenDialog` (`FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM`)
-/// - macOS: Native Finder `choose folder` dialog via `/usr/bin/osascript`
+/// Opens the native Windows 10/11 COM `IFileOpenDialog` (`FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM`).
 pub fn pick_download_folder_dialog(initial_dir: &Path, is_en: bool) -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
@@ -1907,41 +2091,7 @@ pub fn pick_download_folder_dialog(initial_dir: &Path, is_en: bool) -> Option<Pa
         }
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        let prompt = if is_en {
-            "Select Default Download Folder — Banana Browser"
-        } else {
-            "Chọn thư mục lưu file tải về mặc định — Banana Browser"
-        };
-        let escaped_dir = initial_dir
-            .to_string_lossy()
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"");
-        let script = if initial_dir.is_dir() {
-            format!(
-                r#"POSIX path of (choose folder with prompt "{prompt}" default location (POSIX file "{escaped_dir}"))"#
-            )
-        } else {
-            format!(r#"POSIX path of (choose folder with prompt "{prompt}")"#)
-        };
-        Command::new("/usr/bin/osascript")
-            .args(["-e", &script])
-            .stdin(Stdio::null())
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .and_then(|o| {
-                let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                if s.is_empty() {
-                    None
-                } else {
-                    Some(PathBuf::from(s))
-                }
-            })
-    }
-
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(not(target_os = "windows"))]
     {
         let _ = (initial_dir, is_en);
         None
@@ -1986,6 +2136,10 @@ pub fn run_download_history_self_test() {
     assert!(!snap.jobs[0].file_exists);
     assert_eq!(snap.jobs[1].filename, "Banana_Demo_1080p.mp4");
     assert!(snap.jobs[1].file_exists);
+    // Job ID resolution must succeed for existing recorded file and reject unknown/deleted IDs
+    assert!(reloaded.resolve_completed_job_path_by_id(snap.jobs[1].id).is_some());
+    assert!(reloaded.resolve_completed_job_path_by_id(snap.jobs[0].id).is_none());
+    assert!(reloaded.resolve_completed_job_path_by_id(999_999).is_none());
 
     // 3. Single item removal + full clear + reset to OS default Downloads
     assert!(reloaded.remove_history_item(snap.jobs[0].id));
@@ -1995,10 +2149,24 @@ pub fn run_download_history_self_test() {
     assert_eq!(reloaded.set_custom_downloads_dir(""), Ok(None));
     assert!(!reloaded.is_using_custom_downloads_folder());
 
-    // 4. Verify Executable Risk Classifier & NTFS Mark-of-the-Web (`Zone.Identifier`) Tagging
+    // 4. Verify Executable Risk Classifier, RLO / Reserved Name Sanitizer, SSRF Guard & MotW Tagging
     assert!(is_high_risk_executable_path(Path::new("Update_Patch.EXE")));
     assert!(is_high_risk_executable_path(Path::new("invoice_macro.ps1")));
+    assert!(is_high_risk_executable_path(Path::new("shortcut.lnk")));
+    assert!(is_high_risk_executable_path(Path::new("disk.iso")));
     assert!(!is_high_risk_executable_path(Path::new("Banana_Demo_1080p.mp4")));
+
+    let rlo_clean = build_safe_output_filename(Some("invoice_\u{202E}gpj.exe"), "https://a.com/x.mp4", "mp4");
+    assert!(!rlo_clean.contains('\u{202E}'), "RLO U+202E spoofing character must be stripped");
+    let dev_clean = build_safe_output_filename(Some("CON"), "https://a.com/x.mp4", "mp4");
+    assert!(dev_clean.starts_with("file_"), "Windows reserved device names must be prefixed");
+
+    assert!(!is_safe_public_http_url("file:///etc/passwd"));
+    assert!(!is_safe_public_http_url("http://127.0.0.1:8080/secret"));
+    assert!(!is_safe_public_http_url("http://192.168.1.1/admin"));
+    assert!(!is_safe_public_http_url("--exec=calc.exe"));
+    assert!(is_safe_public_http_url("https://cdn.example.com/video.mp4"));
+
     let motw_exe = custom_dl.join("untrusted_sample.exe");
     fs::write(&motw_exe, b"MZ-test").expect("Write sample exe");
     apply_mark_of_the_web(
@@ -2021,8 +2189,8 @@ pub fn run_download_history_self_test() {
     let _ = fs::remove_dir_all(&base);
 }
 
-/// Identifies executable, installer, or script file extensions that could carry malware/trojans,
-/// ensuring Windows Defender SmartScreen / macOS Gatekeeper reputation checks are enforced.
+/// Identifies executable, installer, archive-mount, or script file extensions that could carry
+/// malware/trojans, ensuring Windows Defender SmartScreen reputation checks are enforced.
 pub fn is_high_risk_executable_path(path: &Path) -> bool {
     let ext = path
         .extension()
@@ -2035,9 +2203,13 @@ pub fn is_high_risk_executable_path(path: &Path) -> bool {
         "exe"
             | "msi"
             | "msp"
+            | "msix"
+            | "appx"
             | "bat"
             | "cmd"
             | "ps1"
+            | "ps2"
+            | "psm1"
             | "vbs"
             | "vbe"
             | "js"
@@ -2050,9 +2222,20 @@ pub fn is_high_risk_executable_path(path: &Path) -> bool {
             | "com"
             | "jar"
             | "reg"
-            | "pkg"
-            | "command"
-            | "app"
+            | "lnk"
+            | "url"
+            | "pif"
+            | "scf"
+            | "chm"
+            | "iso"
+            | "img"
+            | "vhd"
+            | "vhdx"
+            | "dll"
+            | "ocx"
+            | "inf"
+            | "svg"
+            | "sh"
     )
 }
 

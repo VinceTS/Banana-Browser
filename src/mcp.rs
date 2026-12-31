@@ -118,15 +118,22 @@ fn fill_os_csprng(buf: &mut [u8]) -> bool {
     false
 }
 
-/// Generates a 256-bit (64-hex-character) secret bearer token for local loopback authentication.
-pub fn generate_256bit_hex_token() -> String {
+/// Generates a 256-bit (64-hex-character) secret bearer token from OS CSPRNG (fail-closed).
+pub fn try_generate_256bit_hex_token() -> Result<String, String> {
     let mut raw = [0u8; 32];
-    let _ = fill_os_csprng(&mut raw);
+    if !fill_os_csprng(&mut raw) {
+        return Err("OS cryptographic RNG unavailable; refusing to generate weak token.".to_string());
+    }
     let mut out = String::with_capacity(64);
     for b in raw {
         out.push_str(&format!("{b:02x}"));
     }
-    out
+    Ok(out)
+}
+
+/// Generates a 256-bit (64-hex-character) secret bearer token for local loopback authentication.
+pub fn generate_256bit_hex_token() -> String {
+    try_generate_256bit_hex_token().expect("OS CSPRNG must be available for security tokens")
 }
 
 /// Constant-time byte comparison to prevent timing side-channel token probing.
@@ -186,7 +193,7 @@ impl McpLoopbackBridge {
             .local_addr()
             .map_err(|e| format!("Failed to query local MCP port: {e}"))?
             .port();
-        let token = generate_256bit_hex_token();
+        let token = try_generate_256bit_hex_token()?;
         let endpoint = McpBridgeEndpoint {
             port,
             token: token.clone(),
@@ -289,13 +296,14 @@ fn handle_single_bridge_connection<F>(
 ) where
     F: Fn(McpToolDispatch) + Send + Sync,
 {
+    const MAX_WIRE_LINE_BYTES: usize = 512 * 1024;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(4)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(20)));
 
     let Ok(reader_stream) = stream.try_clone() else {
         return;
     };
-    let mut reader = BufReader::new(reader_stream);
+    let mut reader = BufReader::new(reader_stream.take((MAX_WIRE_LINE_BYTES + 1) as u64));
     let mut line = String::new();
     if reader.read_line(&mut line).unwrap_or(0) == 0 {
         return;
@@ -310,7 +318,7 @@ fn handle_single_bridge_connection<F>(
         return;
     }
 
-    if line.len() > 512 * 1024 {
+    if line.len() > MAX_WIRE_LINE_BYTES {
         blocked.fetch_add(1, Ordering::Relaxed);
         return;
     }
@@ -381,13 +389,13 @@ pub fn resolve_preferred_mcp_exe_path() -> String {
     if let Ok(cur) = std::env::current_exe() {
         return cur.to_string_lossy().into_owned();
     }
-    "BananaBrowser.exe".to_string()
+    "Shawn.exe".to_string()
 }
 
 pub fn build_mcp_client_json_snippet(exe_path: &str) -> String {
     let payload = json!({
         "mcpServers": {
-            "bab-browser": {
+            "shawn-browser": {
                 "command": exe_path,
                 "args": ["--mcp"]
             }
@@ -397,10 +405,10 @@ pub fn build_mcp_client_json_snippet(exe_path: &str) -> String {
 }
 
 pub fn build_claude_cli_command(exe_path: &str) -> String {
-    format!("claude mcp add bab-browser -- \"{exe_path}\" --mcp")
+    format!("claude mcp add shawn-browser -- \"{exe_path}\" --mcp")
 }
 
-/// Invokes the running Bab GUI instance over `127.0.0.1` using the 256-bit bearer token in `mcp_bridge.json`.
+/// Invokes the running Shawn GUI instance over `127.0.0.1` using the 256-bit bearer token in `mcp_bridge.json`.
 pub fn call_bridge_endpoint(
     endpoint: &McpBridgeEndpoint,
     tool: &str,
@@ -408,7 +416,7 @@ pub fn call_bridge_endpoint(
 ) -> Result<Value, String> {
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), endpoint.port);
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(600))
-        .map_err(|e| format!("Could not connect to Bab loopback bridge on 127.0.0.1:{}: {e}", endpoint.port))?;
+        .map_err(|e| format!("Could not connect to Shawn loopback bridge on 127.0.0.1:{}: {e}", endpoint.port))?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(22)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(4)));
 
@@ -428,7 +436,7 @@ pub fn call_bridge_endpoint(
         .read_line(&mut resp_line)
         .map_err(|e| format!("Bridge receive failed: {e}"))?;
     if resp_line.trim().is_empty() {
-        return Err("Empty response from Bab MCP bridge.".to_string());
+        return Err("Empty response from Shawn MCP bridge.".to_string());
     }
     let parsed: BridgeWireResponse = serde_json::from_str(resp_line.trim())
         .map_err(|e| format!("Invalid bridge JSON response: {e}"))?;
@@ -457,7 +465,7 @@ fn ensure_running_bab_bridge(data_dir: &Path) -> Result<McpBridgeEndpoint, Strin
     let settings = crate::settings::AppSettings::load(&data_dir.to_path_buf());
     if !settings.mcp_enabled {
         return Err(
-            "Bab AI MCP Bridge is currently OFF for your security. Open Banana Browser (Bab) → Menu (⋮) → '🤖 Bab AI Agent (MCP)' and switch it ON, then grant AI access to your work profile."
+            "Shawn AI MCP Bridge is currently OFF for your security. Open Shawn → Menu (⋮) → '🤖 Shawn AI Agent (MCP)' and switch it ON, then grant AI access to your work profile."
                 .to_string(),
         );
     }
@@ -466,7 +474,7 @@ fn ensure_running_bab_bridge(data_dir: &Path) -> Result<McpBridgeEndpoint, Strin
         return Ok(ep);
     }
 
-    // Auto-launch Bab GUI window if MCP is enabled in settings but the browser isn't open yet!
+    // Auto-launch Shawn GUI window if MCP is enabled in settings but the browser isn't open yet!
     if let Ok(cur_exe) = std::env::current_exe() {
         let _ = Command::new(cur_exe)
             .stdin(Stdio::null())
@@ -481,15 +489,15 @@ fn ensure_running_bab_bridge(data_dir: &Path) -> Result<McpBridgeEndpoint, Strin
         }
     }
 
-    Err("Banana Browser (Bab) is not running or its MCP loopback port has not initialized yet. Please open Bab and verify '🤖 Bab AI Agent (MCP)' is ON.".to_string())
+    Err("Shawn is not running or its MCP loopback port has not initialized yet. Please open Shawn and verify '🤖 Shawn AI Agent (MCP)' is ON.".to_string())
 }
 
-/// Returns the JSON Schema catalog of Bab's 8 token-optimized, Profile-Sandboxed MCP tools.
+/// Returns the JSON Schema catalog of Shawn's 8 token-optimized, Profile-Sandboxed MCP tools.
 pub fn mcp_tools_catalog() -> Value {
     json!([
         {
             "name": "bab_list_profiles",
-            "description": "Lists Banana Browser (Bab) isolated profiles, showing which profiles have AI access unlocked (`ai_allowed: true`) vs locked by the Rust Profile Firewall, plus dedicated proxy badges.",
+            "description": "Lists Shawn isolated profiles, showing which profiles have AI access unlocked (`ai_allowed: true`) vs locked by the Rust Profile Firewall, plus dedicated proxy badges.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -512,7 +520,7 @@ pub fn mcp_tools_catalog() -> Value {
         },
         {
             "name": "bab_open_url",
-            "description": "Opens or navigates to a URL inside an AI-authorized Bab profile (inheriting that profile's isolated login cookies, adblock-rust shield, and dedicated HTTP/SOCKS5 proxy).",
+            "description": "Opens or navigates to a URL inside an AI-authorized Shawn profile (inheriting that profile's isolated login cookies, adblock-rust shield, and dedicated HTTP/SOCKS5 proxy).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -620,7 +628,7 @@ pub fn mcp_tools_catalog() -> Value {
         },
         {
             "name": "bab_translate_text",
-            "description": "Translates text or paragraphs (English <-> Vietnamese or target language code) via Bab's native Rust 3-Tier TLS engine at 0 LLM token cost.",
+            "description": "Translates text or paragraphs (English <-> Vietnamese or target language code) via Shawn's native Rust 3-Tier TLS engine at 0 LLM token cost.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -760,10 +768,10 @@ where
                         }
                     },
                     "serverInfo": {
-                        "name": "bab-browser",
+                        "name": "shawn-browser",
                         "version": CURRENT_VERSION
                     },
-                    "instructions": "Banana Browser (Bab) Profile-Scoped MCP Bridge. Call `bab_list_profiles` or `bab_list_tabs` first; use `bab_read_page` for token-saving clean Markdown + interactive element `ref_id`s, and `bab_hibernate_tabs` when finished to reclaim RAM to 0 MB."
+                    "instructions": "Shawn Profile-Scoped MCP Bridge. Call `bab_list_profiles` or `bab_list_tabs` first; use `bab_read_page` for token-saving clean Markdown + interactive element `ref_id`s, and `bab_hibernate_tabs` when finished to reclaim RAM to 0 MB."
                 }
             }))
         }
@@ -835,7 +843,7 @@ where
                         "content": [
                             {
                                 "type": "text",
-                                "text": format!("Bab MCP Error: {err_msg}")
+                                "text": format!("Shawn MCP Error: {err_msg}")
                             }
                         ],
                         "isError": true
@@ -854,8 +862,8 @@ where
     }
 }
 
-/// Entrypoint for `BananaBrowser.exe --mcp` (JSON-RPC 2.0 over `stdio`, zero GUI window spawned
-/// unless auto-starting an enabled Bab session on the first tool call).
+/// Entrypoint for `Shawn.exe --mcp` (JSON-RPC 2.0 over `stdio`, zero GUI window spawned
+/// unless auto-starting an enabled Shawn session on the first tool call).
 pub fn run_mcp_stdio_server(data_dir: &Path) -> i32 {
     let stdin = io::stdin();
     let stdout = io::stdout();
@@ -902,7 +910,7 @@ pub fn run_mcp_stdio_server(data_dir: &Path) -> i32 {
     0
 }
 
-/// Deterministic self-test for Bab MCP (`256-bit Token Auth`, `Anti-DNS-Rebinding HTTP Rejection`,
+/// Deterministic self-test for Shawn MCP (`256-bit Token Auth`, `Anti-DNS-Rebinding HTTP Rejection`,
 /// `Profile-Scoped AI Firewall`, and both `LineDelimited` + `Content-Length` JSON-RPC 2.0 MCP framing).
 pub fn run_mcp_engine_self_test() {
     // 1. 256-bit CSPRNG token uniqueness & constant-time comparison
@@ -915,7 +923,7 @@ pub fn run_mcp_engine_self_test() {
     assert!(!constant_time_eq(tok1.as_bytes(), tok2.as_bytes()));
 
     // 2. Spin up live authenticated 127.0.0.1 bridge with simulated Profile Firewall
-    let tmp_dir = std::env::temp_dir().join("BananaBrowser_McpEngine_SelfTest");
+    let tmp_dir = std::env::temp_dir().join("Shawn_McpEngine_SelfTest");
     let _ = fs::remove_dir_all(&tmp_dir);
     let bridge = McpLoopbackBridge::new(tmp_dir.clone());
     let port = bridge
@@ -932,7 +940,7 @@ pub fn run_mcp_engine_self_test() {
                         .and_then(|v| v.as_str())
                         .unwrap_or("work");
                     if pid == "personal" || pid == "private" {
-                        Err("ERR_PROFILE_LOCKED: Profile 'personal' is protected by Bab AI Firewall.".to_string())
+                        Err("ERR_PROFILE_LOCKED: Profile 'personal' is protected by Shawn AI Firewall.".to_string())
                     } else {
                         Ok(json!({ "tab_id": 7, "profile_id": pid, "status": "loaded" }))
                     }
@@ -1032,7 +1040,7 @@ pub fn run_mcp_engine_self_test() {
     }
     // 4 requests -> 4 responses (notification produced 0 responses!)
     assert_eq!(responses.len(), 4);
-    assert_eq!(responses[0]["result"]["serverInfo"]["name"], "bab-browser");
+    assert_eq!(responses[0]["result"]["serverInfo"]["name"], "shawn-browser");
     assert_eq!(
         responses[1]["result"]["tools"]
             .as_array()

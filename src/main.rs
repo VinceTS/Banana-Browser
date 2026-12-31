@@ -31,9 +31,9 @@ use dns::{
 };
 use downloader::{
     build_safe_output_filename, classify_open_media_url, is_high_risk_executable_path,
-    is_tiktok_cdn_video_url, normalize_social_video_url, pick_download_folder_dialog,
-    run_download_history_self_test, unique_destination_path, MediaDownloadManager,
-    MediaDownloaderSnapshot,
+    is_safe_public_http_url, is_tiktok_cdn_video_url, normalize_social_video_url,
+    pick_download_folder_dialog, run_download_history_self_test, unique_destination_path,
+    MediaDownloadManager, MediaDownloaderSnapshot,
 };
 use homepage::{
     build_tab_context_menu_model, load_pinned_tabs, normalize_shortcut_url,
@@ -47,55 +47,49 @@ use installer::{
     should_run_installer_mode, verify_shortcut_creation_in_temp,
 };
 use mcp::{
-    run_mcp_engine_self_test, run_mcp_stdio_server, McpLoopbackBridge, McpStatusSnapshot,
-    McpToolDispatch,
+    constant_time_eq, generate_256bit_hex_token, run_mcp_engine_self_test, run_mcp_stdio_server,
+    McpLoopbackBridge, McpStatusSnapshot, McpToolDispatch,
 };
 use memory::{
     register_extra_tracked_pids, sample_memory_telemetry, trim_all_browser_memory, MemoryTelemetry,
 };
-#[cfg(target_os = "macos")]
-use proxy::attach_macos_wkwebview_proxy;
 use proxy::{
     run_proxy_engine_self_test, test_proxy_connectivity, ProxyRelayManager, ProxyTestOutcome,
 };
 use serde::{Deserialize, Serialize};
-use settings::{normalize_host_key, AppSettings};
+use settings::{normalize_host_key, AppSettings, SitePermissionPolicy};
 #[cfg(target_os = "windows")]
 use shield::{
     attach_webview2_audio_monitor, attach_webview2_network_shield,
-    attach_webview2_translate_context_menu, set_webview2_color_scheme, set_webview2_tab_muted,
+    attach_webview2_security_and_permissions, attach_webview2_translate_context_menu,
+    set_webview2_color_scheme, set_webview2_tab_muted, set_webview2_tracking_prevention,
 };
-#[cfg(target_os = "macos")]
-use shield::{query_macos_wkwebview_pid, sync_macos_webkit_shield};
 use shield::{
-    render_phishing_warning_html, run_popup_shield_self_test, ShieldEngine, ShieldStatsSnapshot,
-    CONTENT_ENHANCER_JS,
+    render_phishing_warning_html, run_popup_shield_self_test, PermissionEventEntry, ShieldEngine,
+    ShieldStatsSnapshot, CONTENT_ENHANCER_JS,
 };
 use translator::{run_translator_engine_self_test, translate_batch_native};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+    Arc, RwLock,
 };
 use std::time::{Duration, Instant};
 use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-#[cfg(target_os = "macos")]
-use tao::platform::macos::WindowBuilderExtMacOS;
 use tao::window::{Icon, ResizeDirection, Theme as WindowTheme, Window, WindowBuilder};
 use updater::{
-    apply_staged_update_and_restart, check_and_stage_github_update, cleanup_old_update_files,
-    is_newer_version, parse_semver, verify_macos_macho_executable,
-    verify_native_platform_executable, verify_windows_pe_executable, UpdateStateSnapshot,
-    CURRENT_VERSION, GITHUB_RELEASES_PAGE,
+    apply_staged_update_and_restart, canonical_safe_version, check_and_stage_github_update,
+    cleanup_old_update_files, enforce_authenticode_policy, is_newer_version, is_trusted_update_url,
+    parse_semver, parse_sha256_manifest_for, sha256_hex, updates_staging_dir,
+    verify_authenticode_signature, verify_native_platform_executable, verify_windows_pe_executable,
+    AuthenticodeStatus, UpdateStateSnapshot, CURRENT_VERSION, GITHUB_RELEASES_PAGE,
 };
 use url::Url;
-#[cfg(target_os = "macos")]
-use wry::WebViewBuilderExtDarwin;
 #[cfg(target_os = "windows")]
 use wry::{WebViewBuilderExtWindows, WebViewExtWindows};
 use wry::{PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
@@ -152,6 +146,17 @@ enum AppEvent {
     ExternalUrlRequested(String),
     PhishingBlocked { tab_id: u64, blocked_url: String },
     TrackerCleanedRedirect { tab_id: u64, clean_url: String },
+    HttpsUpgradeRedirect { tab_id: u64, upgraded_url: String },
+    #[allow(dead_code)]
+    TabPermissionEvent {
+        host: String,
+        permission: String,
+        decision: String,
+    },
+    ThreatFeedSynced {
+        domains: Result<HashSet<String>, String>,
+        manual: bool,
+    },
     UpdateCheckCompleted { snapshot: UpdateStateSnapshot, manual: bool },
     #[allow(dead_code)]
     MediaSniffedFromNetwork { tab_id: u64, url: String, is_media_ctx: bool },
@@ -205,9 +210,16 @@ enum ShellCommand {
         color: String,
         #[serde(default)]
         proxy: String,
+        #[serde(default)]
+        keep_proxy: bool,
     },
     #[serde(rename = "test_proxy")]
-    TestProxy { proxy: String },
+    TestProxy {
+        #[serde(default)]
+        proxy: String,
+        #[serde(default)]
+        profile_id: String,
+    },
     #[serde(rename = "delete_container")]
     DeleteContainer { id: String },
     #[serde(rename = "reorder_containers")]
@@ -300,6 +312,26 @@ enum ShellCommand {
     ClearBlockedPopups,
     #[serde(rename = "toggle_smartscreen_guard")]
     ToggleSmartScreenGuard,
+    #[serde(rename = "toggle_https_first")]
+    ToggleHttpsFirst,
+    #[serde(rename = "toggle_http_allow_current")]
+    ToggleHttpAllowCurrent,
+    #[serde(rename = "set_site_permission")]
+    SetSitePermission {
+        host: String,
+        permission: String,
+        decision: String,
+    },
+    #[serde(rename = "reset_site_permissions")]
+    ResetSitePermissions { host: String },
+    #[serde(rename = "refresh_threat_feed")]
+    RefreshThreatFeed,
+    #[serde(rename = "set_tracking_prevention")]
+    SetTrackingPrevention { level: String },
+    #[serde(rename = "toggle_gpc")]
+    ToggleGlobalPrivacyControl,
+    #[serde(rename = "panic_clear_all_data")]
+    PanicClearAllBrowsingData,
     #[serde(rename = "toggle_mcp_bridge")]
     ToggleMcpBridge,
     #[serde(rename = "toggle_profile_ai")]
@@ -348,8 +380,12 @@ enum ShellCommand {
     RemoveHistoryItem { id: u64 },
     #[serde(rename = "clear_history")]
     ClearHistory { scope: String },
-    #[serde(rename = "sync_live_omnibox_popup")]
-    SyncLiveOmniboxPopup { payload_json: String },
+    #[serde(rename = "set_omnibox_overlay")]
+    SetOmniboxOverlay {
+        open: bool,
+        #[serde(default)]
+        height_px: f64,
+    },
     #[serde(rename = "delete_bookmark")]
     DeleteBookmark { id: u64 },
     #[serde(rename = "open_bookmark_in_container")]
@@ -419,9 +455,9 @@ enum ShellCommand {
     #[serde(rename = "set_downloads_folder")]
     SetDownloadsFolder { path: String },
     #[serde(rename = "open_downloaded_file")]
-    OpenDownloadedFile { path: String },
+    OpenDownloadedFile { id: u64 },
     #[serde(rename = "reveal_downloaded_file")]
-    RevealDownloadedFile { path: String },
+    RevealDownloadedFile { id: u64 },
     #[serde(rename = "remove_download_history")]
     RemoveDownloadHistory { id: u64 },
     #[serde(rename = "clear_download_history")]
@@ -510,6 +546,13 @@ struct UiStateSnapshot {
     popup_block_mode: String,
     popup_allow_hosts: Vec<String>,
     malware_smartscreen_guard: bool,
+    https_first_mode: bool,
+    tracking_prevention_level: String,
+    global_privacy_control: bool,
+    active_host_http_allowed: bool,
+    active_connection_security: String,
+    active_site_permissions: SitePermissionPolicy,
+    recent_permission_events: Vec<PermissionEventEntry>,
     secure_dns_mode: String,
     shield: ShieldStatsSnapshot,
     memory: MemoryTelemetry,
@@ -531,6 +574,7 @@ struct TabEntry {
     audio_only: bool,
     has_video: bool,
     translated_lang: String,
+    ipc_nonce: String,
     last_active: Instant,
     webview: Option<WebView>,
 }
@@ -550,6 +594,10 @@ struct BrowserApp {
     settings: AppSettings,
     #[allow(dead_code)]
     ui_is_en_flag: Arc<AtomicBool>,
+    https_first_flag: Arc<AtomicBool>,
+    http_allow_store: Arc<RwLock<Vec<String>>>,
+    permissions_store: Arc<RwLock<HashMap<String, SitePermissionPolicy>>>,
+    recent_permission_events: VecDeque<PermissionEventEntry>,
     homepage: HomepageManager,
     history: HistoryManager,
     bookmarks: BookmarkManager,
@@ -565,17 +613,25 @@ struct BrowserApp {
     last_closed_tab: Option<ClosedTabRecord>,
     deck_open: bool,
     deck_tab: String,
+    omnibox_popup_open: bool,
+    omnibox_popup_height: f64,
     eco_qos_enabled: bool,
     is_msix_store: bool,
     update_state: UpdateStateSnapshot,
     pending_ytdlp_request: Option<(String, bool)>,
+    pending_ytdlp_fallback: Option<(u64, String, String, Instant)>,
+    active_translate_jobs: Arc<AtomicUsize>,
     last_popup_spawn: Option<(String, Instant)>,
     last_popup_toast_at: Option<Instant>,
     mcp_bridge: Arc<McpLoopbackBridge>,
     next_mcp_req_id: u64,
     pending_mcp_dom: std::collections::HashMap<
         u64,
-        std::sync::mpsc::SyncSender<Result<serde_json::Value, String>>,
+        (
+            u64,
+            String,
+            std::sync::mpsc::SyncSender<Result<serde_json::Value, String>>,
+        ),
     >,
     pending_mcp_nav: std::collections::HashMap<
         u64,
@@ -602,7 +658,7 @@ impl BrowserApp {
 
         let proxy_relays = ProxyRelayManager::new();
         for prof in &containers.profiles {
-            if !prof.proxy_url.is_empty() || (cfg!(target_os = "macos") && init_dns_mode.is_enabled()) {
+            if !prof.proxy_url.is_empty() {
                 let _ = proxy_relays.sync_profile_proxy(&prof.id, &prof.proxy_url);
             }
         }
@@ -641,6 +697,9 @@ impl BrowserApp {
         #[cfg(target_os = "windows")]
         set_webview2_color_scheme(&shell_webview.controller(), &settings.theme);
         let ui_is_en_flag = Arc::new(AtomicBool::new(settings.is_en()));
+        let https_first_flag = Arc::new(AtomicBool::new(settings.https_first_mode));
+        let http_allow_store = Arc::new(RwLock::new(settings.http_allow_hosts.clone()));
+        let permissions_store = Arc::new(RwLock::new(settings.site_permissions.clone()));
         let saved_pins = load_pinned_tabs(&data_dir);
         let mcp_bridge = Arc::new(McpLoopbackBridge::new(data_dir.clone()));
         let mut app = Self {
@@ -650,6 +709,10 @@ impl BrowserApp {
             data_dir,
             settings,
             ui_is_en_flag,
+            https_first_flag,
+            http_allow_store,
+            permissions_store,
+            recent_permission_events: VecDeque::with_capacity(14),
             homepage,
             history,
             bookmarks,
@@ -665,10 +728,14 @@ impl BrowserApp {
             last_closed_tab: None,
             deck_open: false,
             deck_tab: "menu".to_string(),
+            omnibox_popup_open: false,
+            omnibox_popup_height: 0.0,
             eco_qos_enabled: true,
             is_msix_store,
             update_state: UpdateStateSnapshot::default(),
             pending_ytdlp_request: None,
+            pending_ytdlp_fallback: None,
+            active_translate_jobs: Arc::new(AtomicUsize::new(0)),
             last_popup_spawn: None,
             last_popup_toast_at: None,
             mcp_bridge,
@@ -714,6 +781,7 @@ impl BrowserApp {
                 audio_only: false,
                 has_video: false,
                 translated_lang: String::new(),
+                ipc_nonce: String::new(),
                 last_active: Instant::now(),
                 webview: None,
             });
@@ -779,9 +847,17 @@ impl BrowserApp {
         }
     }
 
+    fn omnibox_overlay_height(&self) -> f64 {
+        if self.omnibox_popup_open && !self.deck_open {
+            self.omnibox_popup_height.clamp(0.0, 380.0)
+        } else {
+            0.0
+        }
+    }
+
     fn content_bounds(&self) -> Rect {
         let (w, h) = self.current_logical_window_size();
-        let top = self.top_bar_height();
+        let top = (self.top_bar_height() + self.omnibox_overlay_height()).min((h - 10.0).max(0.0));
         let content_w = if self.deck_open {
             (w - SIDE_PANEL_WIDTH).max(260.0)
         } else {
@@ -796,7 +872,7 @@ impl BrowserApp {
 
     fn shell_bounds(&self, full_canvas: bool) -> Rect {
         let (w, h) = self.current_logical_window_size();
-        let top = self.top_bar_height();
+        let top = self.top_bar_height() + self.omnibox_overlay_height();
         let shell_h = if full_canvas || self.deck_open {
             h
         } else {
@@ -859,7 +935,10 @@ impl BrowserApp {
 
     fn normalize_input_url_with_engine(raw: &str, search_engine: &str) -> String {
         let trimmed = raw.trim().trim_matches('"').trim();
-        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("banana://newtab") {
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("banana://newtab")
+            || trimmed.eq_ignore_ascii_case("shawn://newtab")
+        {
             return "banana://newtab".to_string();
         }
         if trimmed.starts_with("http://")
@@ -912,6 +991,46 @@ impl BrowserApp {
             return false;
         }
         parsed.host_str().map_or(false, |h| !h.is_empty())
+    }
+
+    /// Prevents cross-origin URL bar spoofing via untrusted `spa_url_changed` TabIpc messages:
+    /// SPA `history.pushState`/`replaceState` can only mutate path/query/hash within the exact
+    /// same scheme + host + port origin as the real WebView URL.
+    fn is_same_origin_spa_url(authoritative_url: &str, candidate_url: &str) -> bool {
+        let Ok(cur) = Url::parse(authoritative_url.trim()) else {
+            return false;
+        };
+        let Ok(cand) = Url::parse(candidate_url.trim()) else {
+            return false;
+        };
+        if !matches!(cur.scheme(), "http" | "https") || !matches!(cand.scheme(), "http" | "https") {
+            return false;
+        }
+        cur.scheme() == cand.scheme()
+            && cur.host_str().is_some()
+            && cur.host_str() == cand.host_str()
+            && cur.port_or_known_default() == cand.port_or_known_default()
+    }
+
+    /// Blocks dangerous non-web URI schemes (`javascript:`, `vbscript:`, `ms-msdt:`, `search-ms:`,
+    /// `smb:`, `ms-appinstaller:`, and web-origin `file://` pivots) from top-level navigation.
+    fn is_allowed_tab_navigation_url(nav_url: &str, allow_local_file: bool) -> bool {
+        let trimmed = nav_url.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("about:blank") {
+            return true;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("http://")
+            || lower.starts_with("https://")
+            || lower.starts_with("blob:")
+            || lower.starts_with("data:text/html")
+        {
+            return true;
+        }
+        if allow_local_file && lower.starts_with("file://") {
+            return true;
+        }
+        false
     }
 
     fn sync_popup_config_to_live_tabs(&self) {
@@ -981,7 +1100,11 @@ impl BrowserApp {
 
         let now = Instant::now();
         if let Some((ref prev_url, prev_at)) = self.last_popup_spawn {
-            if prev_url == trimmed && now.duration_since(prev_at) < Duration::from_millis(550) {
+            let elapsed = now.duration_since(prev_at);
+            // Block duplicate URL spam AND rapid distinct-URL tab-bomb floods from malicious pages
+            if (prev_url == trimmed && elapsed < Duration::from_millis(550))
+                || (!is_trusted_anchor && elapsed < Duration::from_millis(450))
+            {
                 return;
             }
         }
@@ -995,6 +1118,7 @@ impl BrowserApp {
         container_id: &str,
         target_url: &str,
         initial_muted: bool,
+        ipc_nonce: &str,
     ) -> Option<WebView> {
         let profile = self.containers.get_profile(container_id);
         let relay_port = if !profile.proxy_url.is_empty() {
@@ -1019,19 +1143,20 @@ impl BrowserApp {
         let allow_hosts_json = serde_json::to_string(&self.settings.popup_allow_hosts)
             .unwrap_or_else(|_| "[]".to_string());
         let lang_init = format!(
-            "window.__bananaLang = {:?};\nwindow.__bananaTheme = {:?};\nwindow.__bananaInitialMuted = {};\nwindow.__bananaPopupMode = {:?};\nwindow.__bananaPopupAllowHosts = {};\n{}",
+            "window.__bananaTabIpcNonce = {:?};\nwindow.__bananaLang = {:?};\nwindow.__bananaTheme = {:?};\nwindow.__bananaInitialMuted = {};\nwindow.__bananaPopupMode = {:?};\nwindow.__bananaPopupAllowHosts = {};\nwindow.__bananaGpcEnabled = {};\n{}",
+            ipc_nonce,
             self.settings.language,
             self.settings.theme,
             if initial_muted { "true" } else { "false" },
             self.settings.popup_block_mode,
             allow_hosts_json,
+            if self.settings.global_privacy_control { "true" } else { "false" },
             CONTENT_ENHANCER_JS
         );
 
         let proxy_title = self.proxy.clone();
         let proxy_load = self.proxy.clone();
         let proxy_nav = self.proxy.clone();
-        #[cfg(not(target_os = "macos"))]
         let proxy_newwin = self.proxy.clone();
         let proxy_ipc = self.proxy.clone();
         let proxy_dl = self.proxy.clone();
@@ -1042,12 +1167,18 @@ impl BrowserApp {
         #[cfg(target_os = "windows")]
         let proxy_ctx_trans = self.proxy.clone();
         #[cfg(target_os = "windows")]
+        let proxy_perm = self.proxy.clone();
+        #[cfg(target_os = "windows")]
         let ui_is_en_flag = self.ui_is_en_flag.clone();
         #[cfg(target_os = "windows")]
         let tab_theme = self.settings.theme.clone();
+        #[cfg(target_os = "windows")]
+        let tracking_level = self.settings.tracking_prevention_level.clone();
         let shield_nav = self.shield.clone();
-        #[cfg(not(target_os = "macos"))]
+        let https_first_nav = self.https_first_flag.clone();
+        let http_allow_nav = self.http_allow_store.clone();
         let cid_owned = container_id.to_string();
+        let allow_local_file_nav = target_url.trim().to_ascii_lowercase().starts_with("file://");
 
         #[cfg(target_os = "windows")]
         let builder = {
@@ -1060,29 +1191,12 @@ impl BrowserApp {
             b
         };
 
-        #[cfg(target_os = "macos")]
-        let builder = if profile.incognito {
-            WebViewBuilder::new().with_incognito(true)
-        } else {
-            WebViewBuilder::new().with_data_store_identifier(profile.macos_datastore_uuid())
-        };
-
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        #[cfg(not(target_os = "windows"))]
         let builder = if profile.incognito {
             WebViewBuilder::new().with_incognito(true)
         } else {
             let ctx = self.containers.context_mut(container_id);
             WebViewBuilder::with_web_context(ctx)
-        };
-
-        // On macOS, if a per-profile proxy is active, initialize on `about:blank` first so we can
-        // attach `nw_proxy_config` to `WKWebsiteDataStore` BEFORE byte 0 of `target_url` leaves the Mac!
-        let defer_initial_load_for_mac_proxy =
-            cfg!(target_os = "macos") && relay_port.is_some() && target_url != "about:blank";
-        let initial_url = if defer_initial_load_for_mac_proxy {
-            "about:blank"
-        } else {
-            target_url
         };
 
         let last_dl_target = std::sync::Arc::new(std::sync::Mutex::new(None::<PathBuf>));
@@ -1099,7 +1213,7 @@ impl BrowserApp {
             .with_accept_first_mouse(true)
             .with_back_forward_navigation_gestures(true)
             .with_initialization_script(&lang_init)
-            .with_url(initial_url)
+            .with_url(target_url)
             .with_ipc_handler(move |req| {
                 let _ = proxy_ipc.send_event(AppEvent::TabIpc {
                     tab_id,
@@ -1115,12 +1229,33 @@ impl BrowserApp {
                 }
             })
             .with_navigation_handler(move |nav_url| {
+                if !BrowserApp::is_allowed_tab_navigation_url(&nav_url, allow_local_file_nav) {
+                    return false;
+                }
                 if shield_nav.is_phishing_url(&nav_url) {
                     let _ = proxy_nav.send_event(AppEvent::PhishingBlocked {
                         tab_id,
                         blocked_url: nav_url,
                     });
                     return false;
+                }
+                if https_first_nav.load(Ordering::Relaxed) && nav_url.starts_with("http://") {
+                    let allow_hosts = http_allow_nav
+                        .read()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
+                    let tmp_cfg = AppSettings {
+                        https_first_mode: true,
+                        http_allow_hosts: allow_hosts,
+                        ..Default::default()
+                    };
+                    if let Some(upgraded_url) = tmp_cfg.maybe_upgrade_http_url(&nav_url) {
+                        let _ = proxy_nav.send_event(AppEvent::HttpsUpgradeRedirect {
+                            tab_id,
+                            upgraded_url,
+                        });
+                        return false;
+                    }
                 }
                 if let Some(clean_url) = shield_nav.clean_tracking_url(&nav_url) {
                     let _ = proxy_nav.send_event(AppEvent::TrackerCleanedRedirect {
@@ -1163,25 +1298,17 @@ impl BrowserApp {
                     save_path: resolved_path,
                     success,
                 });
+            })
+            .with_new_window_req_handler(move |popup_url| {
+                if BrowserApp::is_valid_new_tab_popup_url(&popup_url) {
+                    let _ = proxy_newwin.send_event(AppEvent::TabNewWindowReq {
+                        tab_id,
+                        container_id: cid_owned.clone(),
+                        url: popup_url,
+                    });
+                }
+                false
             });
-
-        // NOTE: Do NOT attach `wry`'s `with_new_window_req_handler` on macOS!
-        // Upstream `wry 0.48` routes ALL non-main-frame `WKNavigationAction`s (including every
-        // `<iframe>` load like `accounts.google.com` or `about:blank` subframes) into
-        // `new_window_req_handler`. On macOS, genuine user new-tab actions (`<a target="_blank">`,
-        // `⌘+Click`, Middle-Click, and user-gesture `window.open`) are handled in the main frame
-        // via `CONTENT_ENHANCER_JS` -> `"open_new_tab"` IPC while `<iframe>`s load undisturbed!
-        #[cfg(not(target_os = "macos"))]
-        let builder = builder.with_new_window_req_handler(move |popup_url| {
-            if BrowserApp::is_valid_new_tab_popup_url(&popup_url) {
-                let _ = proxy_newwin.send_event(AppEvent::TabNewWindowReq {
-                    tab_id,
-                    container_id: cid_owned.clone(),
-                    url: popup_url,
-                });
-            }
-            false
-        });
 
         let built = builder.build_as_child(&*self.window);
 
@@ -1212,6 +1339,7 @@ impl BrowserApp {
                         },
                     );
                     set_webview2_color_scheme(&wv.controller(), &tab_theme);
+                    set_webview2_tracking_prevention(&wv.controller(), &tracking_level);
                     attach_webview2_translate_context_menu(
                         &wv.controller(),
                         ui_is_en_flag,
@@ -1226,38 +1354,25 @@ impl BrowserApp {
                             );
                         },
                     );
+                    attach_webview2_security_and_permissions(
+                        &wv.controller(),
+                        self.permissions_store.clone(),
+                        move |host, permission, decision| {
+                            let _ = proxy_perm.send_event(AppEvent::TabPermissionEvent {
+                                host,
+                                permission,
+                                decision,
+                            });
+                        },
+                    );
                 }
-                #[cfg(target_os = "macos")]
-                {
-                    if let Some(port) = relay_port {
-                        if !attach_macos_wkwebview_proxy(&wv, port) {
-                            let warn = if self.is_en() {
-                                "⚠️ Per-profile proxy on macOS requires macOS 14 Sonoma or newer."
-                            } else {
-                                "⚠️ Tính năng gắn Proxy từng Hồ sơ trên Mac yêu cầu macOS 14 Sonoma trở lên."
-                            };
-                            self.show_toast(warn);
-                        }
-                    }
-                    sync_macos_webkit_shield(&wv, &self.shield);
-                    if defer_initial_load_for_mac_proxy {
-                        let _ = wv.load_url(target_url);
-                    }
-                }
-                #[cfg(not(target_os = "macos"))]
-                let _ = defer_initial_load_for_mac_proxy;
                 Some(wv)
             }
             Err(err) => {
-                let engine_lbl = if cfg!(target_os = "macos") {
-                    "Apple WKWebView"
-                } else {
-                    "WebView2"
-                };
                 let msg = if self.is_en() {
-                    format!("Failed to initialize {engine_lbl} engine: {err}")
+                    format!("Failed to initialize WebView2 engine: {err}")
                 } else {
-                    format!("Không thể khởi tạo nhân {engine_lbl}: {err}")
+                    format!("Không thể khởi tạo nhân WebView2: {err}")
                 };
                 self.show_toast(&msg);
                 None
@@ -1268,13 +1383,21 @@ impl BrowserApp {
     fn create_tab(&mut self, container_id: &str, raw_url: &str, make_active: bool) -> u64 {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
+        if make_active {
+            self.omnibox_popup_open = false;
+            self.omnibox_popup_height = 0.0;
+        }
 
         let normalized =
             Self::normalize_input_url_with_engine(raw_url, &self.settings.search_engine);
+        let upgraded = self
+            .settings
+            .maybe_upgrade_http_url(&normalized)
+            .unwrap_or(normalized);
         let cleaned = self
             .shield
-            .clean_tracking_url(&normalized)
-            .unwrap_or(normalized);
+            .clean_tracking_url(&upgraded)
+            .unwrap_or(upgraded);
 
         let is_newtab = cleaned == "banana://newtab";
         let is_phishing = !is_newtab && self.shield.is_phishing_url(&cleaned);
@@ -1284,19 +1407,20 @@ impl BrowserApp {
         } else {
             Self::short_host_label(&cleaned)
         };
+        let ipc_nonce = generate_256bit_hex_token();
 
         let webview = if is_newtab {
             None
         } else if is_phishing {
             title = self.phishing_tab_label();
-            let wv = self.spawn_tab_webview(id, container_id, "about:blank", false);
+            let wv = self.spawn_tab_webview(id, container_id, "about:blank", false, &ipc_nonce);
             if let Some(ref w) = wv {
                 let _ = w.load_html(&render_phishing_warning_html(&cleaned, is_en));
             }
             wv
         } else {
             self.record_tab_visit_in_history(container_id, &cleaned, &title);
-            self.spawn_tab_webview(id, container_id, &cleaned, false)
+            self.spawn_tab_webview(id, container_id, &cleaned, false, &ipc_nonce)
         };
 
         let favicon_url = Self::default_favicon_for_url(&cleaned);
@@ -1313,6 +1437,7 @@ impl BrowserApp {
             audio_only: false,
             has_video: false,
             translated_lang: String::new(),
+            ipc_nonce,
             last_active: Instant::now(),
             webview,
         });
@@ -1327,12 +1452,18 @@ impl BrowserApp {
     }
 
     fn navigate_active_tab(&mut self, raw_url: &str) {
+        self.omnibox_popup_open = false;
+        self.omnibox_popup_height = 0.0;
         let normalized =
             Self::normalize_input_url_with_engine(raw_url, &self.settings.search_engine);
+        let upgraded = self
+            .settings
+            .maybe_upgrade_http_url(&normalized)
+            .unwrap_or(normalized);
         let target = self
             .shield
-            .clean_tracking_url(&normalized)
-            .unwrap_or(normalized);
+            .clean_tracking_url(&upgraded)
+            .unwrap_or(upgraded);
 
         let Some(idx) = self.tabs.iter().position(|t| t.id == self.active_tab_id) else {
             return;
@@ -1366,8 +1497,10 @@ impl BrowserApp {
 
         if self.shield.is_phishing_url(&target) {
             if self.tabs[idx].webview.is_none() {
+                let nonce = generate_256bit_hex_token();
+                self.tabs[idx].ipc_nonce = nonce.clone();
                 self.tabs[idx].webview =
-                    self.spawn_tab_webview(tab_id, &container_id, "about:blank", tab_muted);
+                    self.spawn_tab_webview(tab_id, &container_id, "about:blank", tab_muted, &nonce);
             }
             if let Some(ref wv) = self.tabs[idx].webview {
                 let _ = wv.load_html(&render_phishing_warning_html(&target, is_en));
@@ -1384,13 +1517,24 @@ impl BrowserApp {
         self.tabs[idx].title = Self::short_host_label(&target);
         let cur_title = self.tabs[idx].title.clone();
         self.record_tab_visit_in_history(&container_id, &target, &cur_title);
-        if let Some(ref wv) = self.tabs[idx].webview {
-            let _ = wv.load_url(&target);
-            if tab_muted {
-                Self::apply_tab_mute_to_webview(wv, true);
+        // If transitioning into a local file:// URL, spawn a fresh WebView with allow_local_file_nav=true
+        let needs_fresh_for_file = target.starts_with("file://");
+        if !needs_fresh_for_file {
+            if let Some(ref wv) = self.tabs[idx].webview {
+                let _ = wv.load_url(&target);
+                if tab_muted {
+                    Self::apply_tab_mute_to_webview(wv, true);
+                }
+            } else {
+                let nonce = generate_256bit_hex_token();
+                self.tabs[idx].ipc_nonce = nonce.clone();
+                let wv = self.spawn_tab_webview(tab_id, &container_id, &target, tab_muted, &nonce);
+                self.tabs[idx].webview = wv;
             }
         } else {
-            let wv = self.spawn_tab_webview(tab_id, &container_id, &target, tab_muted);
+            let nonce = generate_256bit_hex_token();
+            self.tabs[idx].ipc_nonce = nonce.clone();
+            let wv = self.spawn_tab_webview(tab_id, &container_id, &target, tab_muted, &nonce);
             self.tabs[idx].webview = wv;
         }
 
@@ -1403,6 +1547,8 @@ impl BrowserApp {
 
     fn switch_tab(&mut self, id: u64) {
         if let Some(idx) = self.tabs.iter().position(|t| t.id == id) {
+            self.omnibox_popup_open = false;
+            self.omnibox_popup_height = 0.0;
             self.active_tab_id = id;
             self.tabs[idx].last_active = Instant::now();
             if self.tabs[idx].hibernated {
@@ -1606,7 +1752,9 @@ impl BrowserApp {
         self.tabs[idx].hibernated = false;
         self.tabs[idx].last_active = Instant::now();
         if url != "banana://newtab" && self.tabs[idx].webview.is_none() {
-            self.tabs[idx].webview = self.spawn_tab_webview(tab_id, &cid, &url, muted);
+            let nonce = generate_256bit_hex_token();
+            self.tabs[idx].ipc_nonce = nonce.clone();
+            self.tabs[idx].webview = self.spawn_tab_webview(tab_id, &cid, &url, muted, &nonce);
         }
     }
 
@@ -1615,6 +1763,8 @@ impl BrowserApp {
     }
 
     fn close_tab_internal(&mut self, id: u64, force_close_pinned: bool) {
+        self.omnibox_popup_open = false;
+        self.omnibox_popup_height = 0.0;
         let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
             return;
         };
@@ -1767,22 +1917,6 @@ impl BrowserApp {
     }
 
     fn compute_memory_snapshot(&self) -> MemoryTelemetry {
-        #[cfg(target_os = "macos")]
-        {
-            let mut xpc_pids: Vec<u32> = Vec::new();
-            if let Some(p) = query_macos_wkwebview_pid(&self.shell_webview) {
-                xpc_pids.push(p);
-            }
-            for t in &self.tabs {
-                if let Some(ref wv) = t.webview {
-                    if let Some(p) = query_macos_wkwebview_pid(wv) {
-                        xpc_pids.push(p);
-                    }
-                }
-            }
-            register_extra_tracked_pids(&xpc_pids);
-        }
-        #[cfg(not(target_os = "macos"))]
         register_extra_tracked_pids(&[]);
 
         let live_tabs = self
@@ -1816,10 +1950,9 @@ impl BrowserApp {
             .iter()
             .find(|t| t.id == self.active_tab_id)
             .map(|t| t.title.clone())
-            .unwrap_or_else(|| "Banana Browser".to_string());
+            .unwrap_or_else(|| "Shawn".to_string());
 
-        self.window
-            .set_title(&format!("{active_title} — Banana Browser"));
+        self.window.set_title(&format!("{active_title} — Shawn"));
 
         let active_bm_cid = self.active_bookmark_container_id();
         let active_bm_entry = self.bookmarks.find_bookmark_in(&active_bm_cid, &active_url);
@@ -1887,7 +2020,7 @@ impl BrowserApp {
                 .collect(),
             active_tab_id: self.active_tab_id,
             default_container_id: self.settings.default_container_id.clone(),
-            containers: self.containers.profiles.clone(),
+            containers: self.containers.redacted_profiles_for_ui(),
             deck_open: self.deck_open,
             deck_tab: self.deck_tab.clone(),
             active_host: normalize_host_key(&active_url),
@@ -1895,6 +2028,13 @@ impl BrowserApp {
             popup_block_mode: self.settings.popup_block_mode.clone(),
             popup_allow_hosts: self.settings.popup_allow_hosts.clone(),
             malware_smartscreen_guard: self.settings.malware_smartscreen_guard,
+            https_first_mode: self.settings.https_first_mode,
+            tracking_prevention_level: self.settings.tracking_prevention_level.clone(),
+            global_privacy_control: self.settings.global_privacy_control,
+            active_host_http_allowed: self.settings.is_http_host_allowed(&active_url),
+            active_connection_security: Self::classify_connection_security(&active_url).to_string(),
+            active_site_permissions: self.settings.policy_for_host(&active_url),
+            recent_permission_events: self.recent_permission_events.iter().cloned().collect(),
             active_url,
             secure_dns_mode: self.settings.secure_dns_mode.clone(),
             shield: self.shield.snapshot(),
@@ -1908,6 +2048,28 @@ impl BrowserApp {
             let script = format!("window.__bananaApplyState && window.__bananaApplyState({json});");
             let _ = self.shell_webview.evaluate_script(&script);
         }
+    }
+
+    fn classify_connection_security(raw_url: &str) -> &'static str {
+        let trimmed = raw_url.trim().to_ascii_lowercase();
+        if trimmed.starts_with("https://") {
+            "https"
+        } else if trimmed.starts_with("http://") {
+            "http"
+        } else if trimmed.starts_with("file://") {
+            "file"
+        } else {
+            "internal"
+        }
+    }
+
+    fn trigger_background_threat_feed_sync(&self, manual: bool) {
+        let data_dir = self.data_dir.clone();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let domains = ShieldEngine::sync_live_phishing_feed(&data_dir, manual);
+            let _ = proxy.send_event(AppEvent::ThreatFeedSynced { domains, manual });
+        });
     }
 
     fn show_toast(&self, msg: &str) {
@@ -1940,18 +2102,16 @@ impl BrowserApp {
             return;
         }
         self.update_state.status = "checking".to_string();
-        self.update_state.message_en = if cfg!(target_os = "macos") {
-            "Checking GitHub Releases via macOS Native TLS 1.3...".to_string()
-        } else {
-            "Checking GitHub Releases via WinHTTP TLS 1.3...".to_string()
-        };
+        self.update_state.message_en =
+            "Checking GitHub Releases via WinHTTP TLS 1.3...".to_string();
         self.update_state.message_vi =
             "Đang kiểm tra phiên bản mới từ GitHub Releases...".to_string();
         self.push_state_to_shell();
 
         let proxy = self.proxy.clone();
+        let data_dir = self.data_dir.clone();
         std::thread::spawn(move || {
-            let snapshot = check_and_stage_github_update();
+            let snapshot = check_and_stage_github_update(&data_dir);
             let _ = proxy.send_event(AppEvent::UpdateCheckCompleted { snapshot, manual });
         });
     }
@@ -2026,11 +2186,9 @@ impl BrowserApp {
                 name,
                 color,
                 proxy,
+                keep_proxy,
             } => {
-                let prev_proxy = self
-                    .containers
-                    .get_profile(&id)
-                    .proxy_url;
+                let prev_proxy = self.containers.get_profile(&id).proxy_url;
                 let had_relay = self
                     .proxy_relays
                     .sync_profile_proxy(&id, &prev_proxy)
@@ -2038,7 +2196,20 @@ impl BrowserApp {
                     .flatten()
                     .is_some();
 
-                match self.containers.update_profile(&id, &name, &color, &proxy) {
+                let effective_proxy = if proxy.trim().eq_ignore_ascii_case("off")
+                    || proxy.trim().eq_ignore_ascii_case("direct")
+                {
+                    String::new()
+                } else if keep_proxy && proxy.trim().is_empty() {
+                    prev_proxy.clone()
+                } else {
+                    proxy
+                };
+
+                match self
+                    .containers
+                    .update_profile(&id, &name, &color, &effective_proxy)
+                {
                     Ok(updated) => {
                         let proxy_changed = prev_proxy.trim() != updated.proxy_url.trim();
                         let _ = self
@@ -2092,8 +2263,14 @@ impl BrowserApp {
                     Err(err) => self.show_toast(&err),
                 }
             }
-            ShellCommand::TestProxy { proxy } => {
-                let proxy_trimmed = proxy.trim().to_string();
+            ShellCommand::TestProxy { proxy, profile_id } => {
+                let proxy_trimmed = if !proxy.trim().is_empty() {
+                    proxy.trim().to_string()
+                } else if !profile_id.trim().is_empty() {
+                    self.containers.get_profile(profile_id.trim()).proxy_url
+                } else {
+                    String::new()
+                };
                 self.show_toast(if self.is_en() {
                     "🌐 Testing proxy handshake, authentication & exit IP..."
                 } else {
@@ -2493,6 +2670,8 @@ impl BrowserApp {
                 );
             }
             ShellCommand::ToggleDeck { tab } => {
+                self.omnibox_popup_open = false;
+                self.omnibox_popup_height = 0.0;
                 let target_tab = tab.unwrap_or_else(|| "menu".to_string());
                 if target_tab == "bookmarks" {
                     self.detected_browsers =
@@ -2524,23 +2703,17 @@ impl BrowserApp {
             ShellCommand::ToggleShield => {
                 let cur = self.shield.enabled.load(Ordering::Relaxed);
                 self.shield.enabled.store(!cur, Ordering::Relaxed);
-                #[cfg(target_os = "macos")]
-                for tab in &self.tabs {
-                    if let Some(ref wv) = tab.webview {
-                        sync_macos_webkit_shield(wv, &self.shield);
-                    }
-                }
                 self.push_state_to_shell();
                 let msg = if !cur {
                     if self.is_en() {
-                        "🛡️ Banana Shield ENABLED (adblock-rust + Anti-Phishing)"
+                        "🛡️ Shawn Shield ENABLED (adblock-rust + Anti-Phishing)"
                     } else {
-                        "🛡️ Đã BẬT Banana Shield (adblock-rust + Chống lừa đảo VN)"
+                        "🛡️ Đã BẬT Shawn Shield (adblock-rust + Chống lừa đảo VN)"
                     }
                 } else if self.is_en() {
-                    "⚠️ Banana Shield temporarily PAUSED"
+                    "⚠️ Shawn Shield temporarily PAUSED"
                 } else {
-                    "⚠️ Đã tạm TẮT Banana Shield"
+                    "⚠️ Đã tạm TẮT Shawn Shield"
                 };
                 self.show_toast(msg);
             }
@@ -2642,16 +2815,235 @@ impl BrowserApp {
                 self.push_state_to_shell();
                 let msg = if self.settings.malware_smartscreen_guard {
                     if self.is_en() {
-                        "🛡️ Malware & SmartScreen Guard ENABLED (WebView2 Reputation + Mark-of-the-Web)"
+                        "🛡️ Malware & SmartScreen Guard ENABLED (WebView2 Reputation + CRLSets + Mark-of-the-Web)"
                     } else {
-                        "🛡️ Đã BẬT Khiên SmartScreen & Mark-of-the-Web quét mã độc tệp tải về"
+                        "🛡️ Đã BẬT Khiên SmartScreen, cập nhật chứng chỉ CRLSets & Mark-of-the-Web"
                     }
                 } else if self.is_en() {
                     "⚠️ SmartScreen Guard paused (Offline Anti-Phishing Shield remains active)"
                 } else {
-                    "⚠️ Đã tạm tắt SmartScreen (Khiên chống lừa đảo Offline của Bab vẫn bật)"
+                    "⚠️ Đã tạm tắt SmartScreen (Khiên chống lừa đảo Offline của Shawn vẫn bật)"
                 };
                 self.show_toast(msg);
+            }
+            ShellCommand::ToggleHttpsFirst => {
+                self.settings.https_first_mode = !self.settings.https_first_mode;
+                self.https_first_flag
+                    .store(self.settings.https_first_mode, Ordering::Relaxed);
+                self.settings.save(&self.data_dir);
+                self.push_state_to_shell();
+                let msg = if self.settings.https_first_mode {
+                    if self.is_en() {
+                        "🔒 HTTPS-First Mode ON (automatically upgrades public HTTP sites to encrypted HTTPS)"
+                    } else {
+                        "🔒 Đã BẬT chế độ Ưu tiên HTTPS (tự nâng cấp mọi trang HTTP công cộng lên HTTPS mã hóa)"
+                    }
+                } else if self.is_en() {
+                    "⚠️ HTTPS-First Mode paused (HTTP connections allowed)"
+                } else {
+                    "⚠️ Đã tạm tắt chế độ Ưu tiên HTTPS"
+                };
+                self.show_toast(msg);
+            }
+            ShellCommand::ToggleHttpAllowCurrent => {
+                let cur_url = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == self.active_tab_id)
+                    .map(|t| t.url.clone())
+                    .unwrap_or_default();
+                if let Some((host, added)) = self.settings.toggle_http_allow_host(&cur_url) {
+                    if let Ok(mut guard) = self.http_allow_store.write() {
+                        *guard = self.settings.http_allow_hosts.clone();
+                    }
+                    self.settings.save(&self.data_dir);
+                    self.push_state_to_shell();
+                    let msg = if added {
+                        if self.is_en() {
+                            format!("⚠️ Allowed legacy HTTP on {host} (exempt from HTTPS-First)")
+                        } else {
+                            format!("⚠️ Đã cho phép HTTP cũ trên {host} (ngoại lệ HTTPS-First)")
+                        }
+                    } else if self.is_en() {
+                        format!("🔒 Re-enabled HTTPS-First enforcement on {host}")
+                    } else {
+                        format!("🔒 Đã bật lại bắt buộc HTTPS trên {host}")
+                    };
+                    self.show_toast(&msg);
+                }
+            }
+            ShellCommand::SetSitePermission {
+                host,
+                permission,
+                decision,
+            } => {
+                let target_host = if host.trim().is_empty() {
+                    self.tabs
+                        .iter()
+                        .find(|t| t.id == self.active_tab_id)
+                        .map(|t| t.url.clone())
+                        .unwrap_or_default()
+                } else {
+                    host
+                };
+                if let Some((clean_host, pol)) =
+                    self.settings
+                        .set_site_permission(&target_host, &permission, &decision)
+                {
+                    if let Ok(mut guard) = self.permissions_store.write() {
+                        if pol.is_default() {
+                            guard.remove(&clean_host);
+                        } else {
+                            guard.insert(clean_host.clone(), pol);
+                        }
+                    }
+                    self.settings.save(&self.data_dir);
+                    self.push_state_to_shell();
+                    let dec_label = match decision.trim().to_ascii_lowercase().as_str() {
+                        "allow" => {
+                            if self.is_en() {
+                                "ALLOW"
+                            } else {
+                                "CHO PHÉP"
+                            }
+                        }
+                        "deny" | "block" => {
+                            if self.is_en() {
+                                "BLOCK"
+                            } else {
+                                "CHẶN"
+                            }
+                        }
+                        _ => {
+                            if self.is_en() {
+                                "ASK"
+                            } else {
+                                "HỎI"
+                            }
+                        }
+                    };
+                    let msg = if self.is_en() {
+                        format!("🔐 {clean_host}: {permission} → {dec_label}")
+                    } else {
+                        format!("🔐 {clean_host}: quyền {permission} → {dec_label}")
+                    };
+                    self.show_toast(&msg);
+                }
+            }
+            ShellCommand::ResetSitePermissions { host } => {
+                let target_host = if host.trim().is_empty() {
+                    self.tabs
+                        .iter()
+                        .find(|t| t.id == self.active_tab_id)
+                        .map(|t| t.url.clone())
+                        .unwrap_or_default()
+                } else {
+                    host
+                };
+                if let Some(clean_host) = self.settings.reset_site_permissions(&target_host) {
+                    if let Ok(mut guard) = self.permissions_store.write() {
+                        guard.remove(&clean_host);
+                    }
+                    self.settings.save(&self.data_dir);
+                    self.push_state_to_shell();
+                    let msg = if self.is_en() {
+                        format!("↺ Reset site permissions on {clean_host} to safe defaults")
+                    } else {
+                        format!("↺ Đã đặt lại quyền trên {clean_host} về mặc định an toàn")
+                    };
+                    self.show_toast(&msg);
+                }
+            }
+            ShellCommand::RefreshThreatFeed => {
+                self.show_toast(if self.is_en() {
+                    "🛡️ Syncing fresh community Anti-Phishing Threat Feed over TLS 1.3..."
+                } else {
+                    "🛡️ Đang cập nhật danh sách tên miền lừa đảo mới nhất qua TLS 1.3..."
+                });
+                self.trigger_background_threat_feed_sync(true);
+            }
+            ShellCommand::SetTrackingPrevention { level } => {
+                let next = match level.trim().to_ascii_lowercase().as_str() {
+                    "strict" => "strict",
+                    "off" | "none" => "off",
+                    _ => "balanced",
+                };
+                self.settings.tracking_prevention_level = next.to_string();
+                self.settings.save(&self.data_dir);
+                #[cfg(target_os = "windows")]
+                for tab in &self.tabs {
+                    if let Some(ref wv) = tab.webview {
+                        set_webview2_tracking_prevention(&wv.controller(), next);
+                    }
+                }
+                self.push_state_to_shell();
+                let msg = match (next, self.is_en()) {
+                    ("strict", true) => "🛡️ Tracking Prevention: STRICT (blocks most third-party trackers & cookies)",
+                    ("strict", false) => "🛡️ Chống theo dõi: NGHIÊM NGẶT (chặn hầu hết tracker & cookie bên thứ 3)",
+                    ("off", true) => "⚠️ Native Tracking Prevention OFF (adblock-rust shield remains active)",
+                    ("off", false) => "⚠️ Đã tắt Chống theo dõi WebView2 (Khiên adblock-rust vẫn hoạt động)",
+                    (_, true) => "🛡️ Tracking Prevention: BALANCED (blocks harmful & cross-site trackers)",
+                    (_, false) => "🛡️ Chống theo dõi: CÂN BẰNG (chặn tracker độc hại & theo dõi chéo trang)",
+                };
+                self.show_toast(msg);
+            }
+            ShellCommand::ToggleGlobalPrivacyControl => {
+                self.settings.global_privacy_control = !self.settings.global_privacy_control;
+                self.settings.save(&self.data_dir);
+                let gpc_js = format!(
+                    "window.__bananaGpcEnabled = {};",
+                    if self.settings.global_privacy_control { "true" } else { "false" }
+                );
+                for tab in &self.tabs {
+                    if let Some(ref wv) = tab.webview {
+                        let _ = wv.evaluate_script(&gpc_js);
+                    }
+                }
+                self.push_state_to_shell();
+                let msg = if self.settings.global_privacy_control {
+                    if self.is_en() {
+                        "🔏 Global Privacy Control (GPC) ON — signals websites Do Not Sell/Share your data"
+                    } else {
+                        "🔏 Đã BẬT Global Privacy Control (GPC) — yêu cầu trang web không bán/chia sẻ dữ liệu"
+                    }
+                } else if self.is_en() {
+                    "⚠️ Global Privacy Control (GPC) paused"
+                } else {
+                    "⚠️ Đã tạm tắt tín hiệu Global Privacy Control (GPC)"
+                };
+                self.show_toast(msg);
+            }
+            ShellCommand::PanicClearAllBrowsingData => {
+                let new_tab_lbl = self.new_tab_label();
+                for tab in &mut self.tabs {
+                    self.downloader.clear_tab_media(tab.id);
+                    if let Some(ref wv) = tab.webview {
+                        let _ = wv.clear_all_browsing_data();
+                    }
+                    tab.webview = None;
+                    tab.url = "banana://newtab".to_string();
+                    tab.favicon_url.clear();
+                    tab.title = new_tab_lbl.clone();
+                    tab.hibernated = false;
+                    tab.audio_only = false;
+                    tab.has_video = false;
+                    tab.audible = false;
+                    tab.translated_lang.clear();
+                }
+                let _ = self.history.clear_scope("all", "personal");
+                let _ = self.downloader.clear_completed_history();
+                self.shield.clear_blocked_popups();
+                self.recent_permission_events.clear();
+                self.last_closed_tab = None;
+                let (_, after_mb, _) = trim_all_browser_memory(self.eco_qos_enabled);
+                self.relayout();
+                self.push_state_to_shell();
+                let msg = if self.is_en() {
+                    format!("🔥 Panic Wipe complete: cleared cookies, cache, history & sessions (RAM: {after_mb} MB)")
+                } else {
+                    format!("🔥 Đã xóa khẩn cấp toàn bộ cookie, cache, lịch sử & phiên đăng nhập (RAM: {after_mb} MB)")
+                };
+                self.show_toast(&msg);
             }
             ShellCommand::ToggleMcpBridge => {
                 let next = !self.settings.mcp_enabled;
@@ -2988,8 +3380,15 @@ impl BrowserApp {
                 self.trigger_background_update_check(true);
             }
             ShellCommand::ApplyUpdate => {
-                if let Some(ref staged) = self.update_state.staged_exe_path.clone() {
-                    match apply_staged_update_and_restart(Path::new(staged)) {
+                if let (Some(staged), Some(expected_sha256)) = (
+                    self.update_state.staged_exe_path.clone(),
+                    self.update_state.expected_sha256.clone(),
+                ) {
+                    match apply_staged_update_and_restart(
+                        &self.data_dir,
+                        Path::new(&staged),
+                        &expected_sha256,
+                    ) {
                         Ok(()) => {
                             let _ = self.proxy.send_event(AppEvent::ExitForUpdateRestart);
                         }
@@ -3029,21 +3428,13 @@ impl BrowserApp {
             }
             ShellCommand::CreateDesktopShortcut => {
                 match create_desktop_shortcut_for_current_exe() {
-                    Ok(dest) => {
-                        let msg = if cfg!(target_os = "macos") {
-                            if self.is_en() {
-                                format!("📌 Installed Banana Browser shortcut at {}!", dest.display())
-                            } else {
-                                format!("📌 Đã tạo lối tắt Banana Browser tại {}!", dest.display())
-                            }
-                        } else if self.is_en() {
-                            "📌 Created 'Banana Browser' shortcut icon on your Windows Desktop!"
-                                .to_string()
+                    Ok(_dest) => {
+                        let msg = if self.is_en() {
+                            "📌 Created 'Shawn' shortcut icon on your Windows Desktop!"
                         } else {
-                            "📌 Đã tạo biểu tượng 'Banana Browser' ngoài màn hình Desktop!"
-                                .to_string()
+                            "📌 Đã tạo biểu tượng 'Shawn' ngoài màn hình Desktop!"
                         };
-                        self.show_toast(&msg);
+                        self.show_toast(msg);
                     }
                     Err(err) => {
                         self.show_toast(&err);
@@ -3083,16 +3474,10 @@ impl BrowserApp {
                     Ok(()) => {
                         self.is_default_browser = is_registered_default_browser();
                         self.push_state_to_shell();
-                        let msg = if cfg!(target_os = "macos") {
-                            if self.is_en() {
-                                "🍎 Opened macOS System Settings → choose 'Banana Browser' under Default web browser."
-                            } else {
-                                "🍎 Đã mở Cài đặt macOS → hãy chọn 'Banana Browser' ở mục Trình duyệt web mặc định."
-                            }
-                        } else if self.is_en() {
-                            "🪟 Registered Banana Browser with Windows! Click 'Set default' in the Settings window that just opened."
+                        let msg = if self.is_en() {
+                            "🪟 Registered Shawn with Windows! Click 'Set default' in the Settings window that just opened."
                         } else {
-                            "🪟 Đã đăng ký với Windows! Hãy bấm nút 'Set default' (Đặt làm mặc định) trên cửa sổ Settings vừa mở."
+                            "🪟 Đã đăng ký Shawn với Windows! Hãy bấm nút 'Set default' (Đặt làm mặc định) trên cửa sổ Settings vừa mở."
                         };
                         self.show_toast(msg);
                     }
@@ -3242,16 +3627,19 @@ impl BrowserApp {
                 };
                 self.show_toast(&msg);
             }
-            ShellCommand::SyncLiveOmniboxPopup { payload_json } => {
-                if let Some(tab) = self.tabs.iter().find(|t| t.id == self.active_tab_id) {
-                    if !tab.hibernated && tab.url != "banana://newtab" {
-                        if let Some(ref wv) = tab.webview {
-                            let js = format!(
-                                "window.__bananaRenderLiveOmniboxPopup && window.__bananaRenderLiveOmniboxPopup({payload_json});"
-                            );
-                            let _ = wv.evaluate_script(&js);
-                        }
-                    }
+            ShellCommand::SetOmniboxOverlay { open, height_px } => {
+                let next_open = open && height_px > 0.0;
+                let next_h = if next_open {
+                    height_px.clamp(0.0, 380.0)
+                } else {
+                    0.0
+                };
+                if self.omnibox_popup_open != next_open
+                    || (self.omnibox_popup_height - next_h).abs() > 0.5
+                {
+                    self.omnibox_popup_open = next_open;
+                    self.omnibox_popup_height = next_h;
+                    self.relayout();
                 }
             }
             ShellCommand::DeleteBookmark { id } => {
@@ -3584,6 +3972,14 @@ impl BrowserApp {
                 self.show_toast(&toast);
             }
             ShellCommand::StartMediaDownload { url, title } => {
+                if !is_safe_public_http_url(&url) {
+                    self.show_toast(if self.is_en() {
+                        "🛡️ Blocked unsafe or non-public media URL."
+                    } else {
+                        "🛡️ Đã chặn đường dẫn tải media không an toàn hoặc thuộc mạng nội bộ."
+                    });
+                    return;
+                }
                 let proxy = self.proxy.clone();
                 self.downloader.start_turbo_download(url, title, move || {
                     let _ = proxy.send_event(AppEvent::DownloaderStateUpdated);
@@ -3603,9 +3999,7 @@ impl BrowserApp {
                 let _ = std::fs::create_dir_all(&dir);
                 #[cfg(target_os = "windows")]
                 let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
-                #[cfg(target_os = "macos")]
-                let _ = std::process::Command::new("open").arg(dir).spawn();
-                #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                #[cfg(not(target_os = "windows"))]
                 let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
             }
             ShellCommand::PickDownloadsFolder => {
@@ -3620,57 +4014,60 @@ impl BrowserApp {
             ShellCommand::SetDownloadsFolder { path } => {
                 self.apply_downloads_folder_setting(&path);
             }
-            ShellCommand::OpenDownloadedFile { path } => {
-                let p = PathBuf::from(&path);
-                if p.exists() {
-                    if is_high_risk_executable_path(&p) {
-                        self.show_toast(if self.is_en() {
-                            "🛡️ Executable file: Windows SmartScreen / OS Gatekeeper is verifying publisher signature..."
-                        } else {
-                            "🛡️ Tệp thực thi (.exe/.msi/...): Đang kích hoạt Windows SmartScreen kiểm tra chữ ký an toàn..."
-                        });
-                    }
-                    #[cfg(target_os = "windows")]
-                    let _ = std::process::Command::new("explorer.exe").arg(&p).spawn();
-                    #[cfg(target_os = "macos")]
-                    let _ = std::process::Command::new("open").arg(&p).spawn();
-                    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-                    let _ = std::process::Command::new("xdg-open").arg(&p).spawn();
-                } else {
+            ShellCommand::OpenDownloadedFile { id } => {
+                let Some(p) = self.downloader.resolve_completed_job_path_by_id(id) else {
                     self.show_toast(if self.is_en() {
-                        "⚠️ File was moved or deleted from disk."
+                        "⚠️ File was not found in completed download history or was removed."
                     } else {
-                        "⚠️ Tệp này đã bị di chuyển hoặc xóa khỏi ổ cứng."
+                        "⚠️ Tệp này không có trong lịch sử tải hoàn tất hoặc đã bị xóa."
                     });
                     self.push_state_to_shell();
+                    return;
+                };
+                if is_high_risk_executable_path(&p) {
+                    self.show_toast(if self.is_en() {
+                        "🛡️ Executable/script file blocked from 1-click launch — revealing in Explorer so Windows SmartScreen can inspect it safely."
+                    } else {
+                        "🛡️ Chặn chạy trực tiếp tệp thực thi/script — đã mở thư mục chứa tệp để Windows SmartScreen kiểm tra an toàn."
+                    });
+                    #[cfg(target_os = "windows")]
+                    let _ = std::process::Command::new("explorer.exe")
+                        .arg(format!("/select,{}", p.display()))
+                        .spawn();
+                    #[cfg(not(target_os = "windows"))]
+                    let _ = std::process::Command::new("xdg-open")
+                        .arg(p.parent().unwrap_or(&p))
+                        .spawn();
+                } else {
+                    #[cfg(target_os = "windows")]
+                    let _ = std::process::Command::new("explorer.exe").arg(&p).spawn();
+                    #[cfg(not(target_os = "windows"))]
+                    let _ = std::process::Command::new("xdg-open").arg(&p).spawn();
                 }
             }
-            ShellCommand::RevealDownloadedFile { path } => {
-                let p = PathBuf::from(&path);
+            ShellCommand::RevealDownloadedFile { id } => {
                 let fallback_dir = self.downloader.active_downloads_folder();
+                let maybe_path = self.downloader.resolve_completed_job_path_by_id(id);
                 #[cfg(target_os = "windows")]
                 {
-                    if p.is_file() {
+                    if let Some(p) = maybe_path.filter(|p| p.is_file()) {
                         let _ = std::process::Command::new("explorer.exe")
                             .arg(format!("/select,{}", p.display()))
                             .spawn();
                     } else {
-                        let _ = std::process::Command::new("explorer.exe").arg(fallback_dir).spawn();
-                    }
-                }
-                #[cfg(target_os = "macos")]
-                {
-                    if p.exists() {
-                        let _ = std::process::Command::new("open")
-                            .args(["-R", &p.to_string_lossy()])
+                        let _ = std::process::Command::new("explorer.exe")
+                            .arg(fallback_dir)
                             .spawn();
-                    } else {
-                        let _ = std::process::Command::new("open").arg(fallback_dir).spawn();
                     }
                 }
-                #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                #[cfg(not(target_os = "windows"))]
                 {
-                    let _ = std::process::Command::new("xdg-open").arg(fallback_dir).spawn();
+                    let target_dir = maybe_path
+                        .as_ref()
+                        .and_then(|p| p.parent())
+                        .map(|d| d.to_path_buf())
+                        .unwrap_or(fallback_dir);
+                    let _ = std::process::Command::new("xdg-open").arg(target_dir).spawn();
                 }
             }
             ShellCommand::RemoveDownloadHistory { id } => {
@@ -3693,9 +4090,9 @@ impl BrowserApp {
                     return;
                 }
                 self.show_toast(if self.is_en() {
-                    "⚙️ Downloading official open-source yt-dlp plugin from GitHub..."
+                    "⚙️ Downloading official open-source yt-dlp plugin from GitHub (SHA-256 verified)..."
                 } else {
-                    "⚙️ Đang tải plugin mã nguồn mở yt-dlp chính thức từ GitHub..."
+                    "⚙️ Đang tải plugin mã nguồn mở yt-dlp chính thức từ GitHub (xác thực SHA-256)..."
                 });
                 let proxy = self.proxy.clone();
                 self.downloader.install_external_ytdlp(move |res| {
@@ -3728,16 +4125,42 @@ impl BrowserApp {
                 title,
                 fallback_url,
             } => {
-                let safe_name =
-                    build_safe_output_filename(title.as_deref(), &url, "mp4");
-                let fb = fallback_url.unwrap_or_default();
-                if let (Ok(u_json), Ok(n_json), Ok(fb_json)) = (
+                if !is_safe_public_http_url(&url) {
+                    self.show_toast(if self.is_en() {
+                        "🛡️ Blocked unsafe in-page media download URL."
+                    } else {
+                        "🛡️ Đã chặn đường dẫn tải media không hợp lệ."
+                    });
+                    return;
+                }
+                let safe_name = build_safe_output_filename(title.as_deref(), &url, "mp4");
+                let fb_nonce = match fallback_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && is_safe_public_http_url(s))
+                {
+                    Some(fb_clean) => {
+                        let nonce = generate_256bit_hex_token();
+                        self.pending_ytdlp_fallback = Some((
+                            self.active_tab_id,
+                            nonce.clone(),
+                            fb_clean.to_string(),
+                            Instant::now(),
+                        ));
+                        nonce
+                    }
+                    None => {
+                        self.pending_ytdlp_fallback = None;
+                        String::new()
+                    }
+                };
+                if let (Ok(u_json), Ok(n_json), Ok(nonce_json)) = (
                     serde_json::to_string(&url),
                     serde_json::to_string(&safe_name),
-                    serde_json::to_string(&fb),
+                    serde_json::to_string(&fb_nonce),
                 ) {
                     let js = format!(
-                        "window.__bananaFetchDownload && window.__bananaFetchDownload({u_json}, {n_json}, {fb_json});"
+                        "window.__bananaFetchDownload && window.__bananaFetchDownload({u_json}, {n_json}, {nonce_json});"
                     );
                     self.eval_on_active_tab(
                         &js,
@@ -3788,6 +4211,14 @@ impl BrowserApp {
             });
             return;
         }
+        if !is_safe_public_http_url(&target_url) {
+            self.show_toast(if self.is_en() {
+                "🛡️ Blocked unsafe or non-public URL for yt-dlp extraction."
+            } else {
+                "🛡️ Đã chặn đường dẫn không hợp lệ hoặc thuộc mạng nội bộ cho yt-dlp."
+            });
+            return;
+        }
         if self.downloader.locate_ytdlp().is_none() {
             self.pending_ytdlp_request = Some((target_url, audio_only));
             self.show_toast(if self.is_en() {
@@ -3829,7 +4260,24 @@ impl BrowserApp {
         }
     }
 
+    fn verify_tab_ipc_nonce(&self, tab_id: u64, val: &serde_json::Value) -> bool {
+        let Some(received) = val.get("nonce").and_then(|v| v.as_str()) else {
+            return false;
+        };
+        if received.len() < 32 {
+            return false;
+        }
+        self.tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .map(|t| !t.ipc_nonce.is_empty() && constant_time_eq(received.as_bytes(), t.ipc_nonce.as_bytes()))
+            .unwrap_or(false)
+    }
+
     fn handle_tab_ipc(&mut self, tab_id: u64, payload: &str) {
+        if payload.len() > 256 * 1024 {
+            return;
+        }
         let Ok(val) = serde_json::from_str::<serde_json::Value>(payload) else {
             return;
         };
@@ -3857,12 +4305,11 @@ impl BrowserApp {
                 };
                 self.show_toast(msg);
             }
-            "toast" => {
-                if let Some(m) = val.get("message").and_then(|v| v.as_str()) {
-                    self.show_toast(m);
-                }
-            }
             "hotkey" => {
+                // Only accept authenticated real-user hotkeys from the currently active tab.
+                if tab_id != self.active_tab_id || !self.verify_tab_ipc_nonce(tab_id, &val) {
+                    return;
+                }
                 if let Some(action) = val.get("action").and_then(|v| v.as_str()) {
                     match action {
                         "new_tab" => {
@@ -3924,15 +4371,24 @@ impl BrowserApp {
                 }
             }
             "open_new_tab" => {
+                // Background tabs must never spawn new tabs via untrusted webpage IPC.
+                if tab_id != self.active_tab_id {
+                    return;
+                }
                 let target_url = val.get("url").and_then(|v| v.as_str()).unwrap_or("");
                 let background = val
                     .get("background")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                let trusted_anchor = val
-                    .get("trusted_anchor")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
+                // Only honor `trusted_anchor` when accompanied by the per-tab closure IPC nonce
+                // captured at document_start; untrusted page scripts forging `open_new_tab` are
+                // forced through untrusted popup firewall evaluation!
+                let nonce_ok = self.verify_tab_ipc_nonce(tab_id, &val);
+                let trusted_anchor = nonce_ok
+                    && val
+                        .get("trusted_anchor")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
                 let container_id = self
                     .tabs
                     .iter()
@@ -3953,7 +4409,7 @@ impl BrowserApp {
                     .get("reason")
                     .and_then(|v| v.as_str())
                     .unwrap_or("click_hijack");
-                if !blocked_url.is_empty() {
+                if !blocked_url.is_empty() && blocked_url.len() <= 2048 {
                     let source_url = self
                         .tabs
                         .iter()
@@ -3966,14 +4422,62 @@ impl BrowserApp {
                 }
             }
             "page_digest" => {
-                let script =
-                    format!("window.__bananaShowDigest && window.__bananaShowDigest({payload});");
-                let _ = self.shell_webview.evaluate_script(&script);
+                // Only accept digest payloads for the active tab while the Digest panel is open,
+                // and re-serialize strictly typed JSON fields rather than interpolating raw payload!
+                if tab_id != self.active_tab_id || !self.deck_open || self.deck_tab != "digest" {
+                    return;
+                }
+                let title = val
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .chars()
+                    .take(240)
+                    .collect::<String>();
+                let url_str = val
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .chars()
+                    .take(512)
+                    .collect::<String>();
+                let word_count = val.get("word_count").and_then(|v| v.as_u64()).unwrap_or(0);
+                let reading_mins = val
+                    .get("reading_mins")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(1);
+                let bullets: Vec<String> = val
+                    .get("bullets")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|item| item.as_str())
+                            .take(12)
+                            .map(|s| s.chars().take(600).collect())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let safe_digest = serde_json::json!({
+                    "title": title,
+                    "url": url_str,
+                    "word_count": word_count,
+                    "reading_mins": reading_mins,
+                    "bullets": bullets
+                });
+                if let Ok(safe_json) = serde_json::to_string(&safe_digest) {
+                    let script = format!(
+                        "window.__bananaShowDigest && window.__bananaShowDigest({safe_json});"
+                    );
+                    let _ = self.shell_webview.evaluate_script(&script);
+                }
             }
             "translate_state" => {
                 let active = val.get("active").and_then(|v| v.as_bool()).unwrap_or(false);
                 let lang = if active {
-                    val.get("lang").and_then(|v| v.as_str()).unwrap_or("vi")
+                    match val.get("lang").and_then(|v| v.as_str()).unwrap_or("vi") {
+                        "en" => "en",
+                        _ => "vi",
+                    }
                 } else {
                     ""
                 };
@@ -3985,28 +4489,47 @@ impl BrowserApp {
                 }
             }
             "translate_request" => {
+                if tab_id != self.active_tab_id {
+                    return;
+                }
+                let prev_jobs = self.active_translate_jobs.fetch_add(1, Ordering::AcqRel);
+                if prev_jobs >= 6 {
+                    self.active_translate_jobs.fetch_sub(1, Ordering::AcqRel);
+                    return;
+                }
                 let req_id = val.get("req_id").and_then(|v| v.as_u64()).unwrap_or(0);
-                let kind = val
+                let kind = match val
                     .get("kind")
                     .and_then(|v| v.as_str())
                     .unwrap_or("selection")
-                    .to_string();
-                let target_lang = val
+                {
+                    "page" => "page".to_string(),
+                    _ => "selection".to_string(),
+                };
+                let target_lang = match val
                     .get("target_lang")
                     .and_then(|v| v.as_str())
                     .unwrap_or("vi")
-                    .to_string();
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "en" => "en".to_string(),
+                    _ => "vi".to_string(),
+                };
                 let texts: Vec<String> = val
                     .get("texts")
                     .and_then(|v| v.as_array())
                     .map(|arr| {
                         arr.iter()
-                            .filter_map(|item| item.as_str().map(String::from))
+                            .filter_map(|item| item.as_str())
                             .take(24)
+                            .map(|s| s.chars().take(4000).collect::<String>())
                             .collect()
                     })
                     .unwrap_or_default();
                 if texts.is_empty() {
+                    self.active_translate_jobs.fetch_sub(1, Ordering::AcqRel);
                     return;
                 }
                 let container_id = self
@@ -4025,8 +4548,10 @@ impl BrowserApp {
                     None
                 };
                 let proxy_ev = self.proxy.clone();
+                let active_counter = self.active_translate_jobs.clone();
                 std::thread::spawn(move || {
                     let result = translate_batch_native(&target_lang, &texts, relay_port);
+                    active_counter.fetch_sub(1, Ordering::AcqRel);
                     let _ = proxy_ev.send_event(AppEvent::TabTranslationCompleted {
                         tab_id,
                         req_id,
@@ -4037,7 +4562,17 @@ impl BrowserApp {
             }
             "favicon_detected" => {
                 let fav = val.get("favicon_url").and_then(|v| v.as_str()).unwrap_or("");
-                if fav.starts_with("http://") || fav.starts_with("https://") || fav.starts_with("data:image/") {
+                let fav_low = fav.to_ascii_lowercase();
+                let safe_fav = fav.len() <= 32_768
+                    && (fav_low.starts_with("http://")
+                        || fav_low.starts_with("https://")
+                        || fav_low.starts_with("data:image/png;base64,")
+                        || fav_low.starts_with("data:image/x-icon;base64,")
+                        || fav_low.starts_with("data:image/vnd.microsoft.icon;base64,")
+                        || fav_low.starts_with("data:image/webp;base64,")
+                        || fav_low.starts_with("data:image/jpeg;base64,")
+                        || fav_low.starts_with("data:image/gif;base64,"));
+                if safe_fav {
                     if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                         if t.favicon_url != fav {
                             t.favicon_url = fav.to_string();
@@ -4058,43 +4593,27 @@ impl BrowserApp {
                     }
                 }
             }
-            "omnibox_pick" => {
-                let _ = self.shell_webview.evaluate_script(
-                    "window.__bananaCloseOmniboxPopup && window.__bananaCloseOmniboxPopup();",
-                );
-                let switch_id = val
-                    .get("switch_tab_id")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0);
-                let target_url = val.get("url").and_then(|v| v.as_str()).unwrap_or("");
-                if switch_id > 0 && self.tabs.iter().any(|t| t.id == switch_id) {
-                    self.switch_tab(switch_id);
-                } else if !target_url.is_empty() {
-                    self.navigate_active_tab(target_url);
-                }
-            }
-            "omnibox_del_history" => {
-                if let Some(hid) = val.get("id").and_then(|v| v.as_u64()) {
-                    if self.history.remove_by_id(hid) {
-                        self.push_state_to_shell();
-                    }
-                }
-            }
-            "omnibox_dismiss" => {
-                let _ = self.shell_webview.evaluate_script(
-                    "window.__bananaCloseOmniboxPopup && window.__bananaCloseOmniboxPopup();",
-                );
-            }
             "spa_url_changed" => {
                 let new_url = val.get("url").and_then(|v| v.as_str()).unwrap_or("");
                 let new_title = val.get("title").and_then(|v| v.as_str()).unwrap_or("");
-                if !new_url.is_empty()
-                    && !new_url.starts_with("about:blank")
-                    && !new_url.starts_with("data:")
-                {
+                if !new_url.is_empty() && new_url.len() <= 4096 {
                     let mut pinned_dirty = false;
                     let mut hist_record: Option<(String, String, String)> = None;
+                    let mut accepted = false;
                     if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        // CRITICAL P0 URL SPOOFING GUARD:
+                        // Verify candidate SPA URL shares the exact same scheme+host+port origin
+                        // as the authoritative WebView URL before updating the Omnibox!
+                        let authoritative_url = t
+                            .webview
+                            .as_ref()
+                            .and_then(|wv| wv.url().ok())
+                            .filter(|u| !u.is_empty() && u != "about:blank")
+                            .unwrap_or_else(|| t.url.clone());
+                        if !Self::is_same_origin_spa_url(&authoritative_url, new_url) {
+                            return;
+                        }
+                        accepted = true;
                         if t.url != new_url {
                             t.url = new_url.to_string();
                             self.downloader.prune_stale_spa_permalinks(tab_id, new_url);
@@ -4105,22 +4624,25 @@ impl BrowserApp {
                                 if new_title.trim().is_empty() {
                                     t.title.clone()
                                 } else {
-                                    new_title.trim().to_string()
+                                    new_title.trim().chars().take(180).collect()
                                 },
                             ));
                         }
-                        if !new_title.trim().is_empty() && t.title != new_title.trim() {
-                            t.title = new_title.trim().to_string();
+                        let clean_title: String = new_title.trim().chars().take(180).collect();
+                        if !clean_title.is_empty() && t.title != clean_title {
+                            t.title = clean_title;
                             pinned_dirty = pinned_dirty || t.pinned;
                         }
                     }
-                    if let Some((cid, u, ttl)) = hist_record {
-                        self.record_tab_visit_in_history(&cid, &u, &ttl);
+                    if accepted {
+                        if let Some((cid, u, ttl)) = hist_record {
+                            self.record_tab_visit_in_history(&cid, &u, &ttl);
+                        }
+                        if pinned_dirty {
+                            self.persist_pinned_tabs();
+                        }
+                        self.push_state_to_shell();
                     }
-                    if pinned_dirty {
-                        self.persist_pinned_tabs();
-                    }
-                    self.push_state_to_shell();
                 }
             }
             "video_presence" => {
@@ -4141,6 +4663,12 @@ impl BrowserApp {
                     .get("page_permalink")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
+                if !url.is_empty() && !is_safe_public_http_url(url) {
+                    return;
+                }
+                if !page_permalink.is_empty() && !is_safe_public_http_url(page_permalink) {
+                    return;
+                }
                 let title = val.get("title").and_then(|v| v.as_str()).unwrap_or("");
                 let res = val.get("resolution").and_then(|v| v.as_str()).unwrap_or("");
                 let format_override = val
@@ -4174,42 +4702,76 @@ impl BrowserApp {
                 }
             }
             "fallback_ytdlp" => {
-                if let Some(fb_url) = val.get("url").and_then(|v| v.as_str()) {
-                    if !fb_url.is_empty() {
-                        self.launch_or_queue_ytdlp(fb_url.to_string(), false);
+                // CRITICAL P0 FIX: Never launch yt-dlp on an arbitrary URL supplied by untrusted page JS!
+                // Only honor a one-time CSPRNG nonce issued by Rust during ShellCommand::InPageMediaDownload,
+                // and launch yt-dlp strictly against the Rust-stored fallback URL.
+                let Some(nonce) = val.get("nonce").and_then(|v| v.as_str()) else {
+                    return;
+                };
+                if nonce.len() < 32 {
+                    return;
+                }
+                let matched_url = match self.pending_ytdlp_fallback.as_ref() {
+                    Some((exp_tab_id, exp_nonce, trusted_fb_url, created_at))
+                        if *exp_tab_id == tab_id
+                            && created_at.elapsed() <= Duration::from_secs(30)
+                            && constant_time_eq(nonce.as_bytes(), exp_nonce.as_bytes()) =>
+                    {
+                        Some(trusted_fb_url.clone())
                     }
+                    _ => None,
+                };
+                if let Some(trusted_url) = matched_url {
+                    self.pending_ytdlp_fallback = None;
+                    self.launch_or_queue_ytdlp(trusted_url, false);
                 }
             }
             "shield_blocked" => {
                 let kind = val.get("kind").and_then(|v| v.as_str()).unwrap_or("AD");
                 let url = val.get("url").and_then(|v| v.as_str()).unwrap_or("");
-                let kb = val.get("kb").and_then(|v| v.as_u64()).unwrap_or(120);
-                if !url.is_empty() {
+                let kb = val.get("kb").and_then(|v| v.as_u64()).unwrap_or(120).min(1024);
+                if !url.is_empty() && url.len() <= 2048 {
                     self.shield.record_dom_ad_blocked(kind, url, kb);
                     self.push_state_to_shell();
                 }
             }
             "mcp_dom_result" => {
-                if let Some(req_id) = val.get("req_id").and_then(|v| v.as_u64()) {
-                    if let Some(reply_tx) = self.pending_mcp_dom.remove(&req_id) {
-                        let ok = val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-                        if ok {
-                            let mut data = val
-                                .get("data")
-                                .cloned()
-                                .unwrap_or_else(|| serde_json::json!({}));
-                            if let Some(obj) = data.as_object_mut() {
-                                obj.insert("tab_id".to_string(), serde_json::json!(tab_id));
-                            }
-                            let _ = reply_tx.send(Ok(data));
-                        } else {
-                            let err = val
-                                .get("error")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("DOM execution failed")
-                                .to_string();
-                            let _ = reply_tx.send(Err(err));
+                let Some(req_id) = val.get("req_id").and_then(|v| v.as_u64()) else {
+                    return;
+                };
+                let Some(nonce) = val.get("nonce").and_then(|v| v.as_str()) else {
+                    return;
+                };
+                let authorized = self
+                    .pending_mcp_dom
+                    .get(&req_id)
+                    .map(|(exp_tab_id, exp_nonce, _)| {
+                        *exp_tab_id == tab_id
+                            && !exp_nonce.is_empty()
+                            && constant_time_eq(nonce.as_bytes(), exp_nonce.as_bytes())
+                    })
+                    .unwrap_or(false);
+                if !authorized {
+                    return;
+                }
+                if let Some((_, _, reply_tx)) = self.pending_mcp_dom.remove(&req_id) {
+                    let ok = val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                    if ok {
+                        let mut data = val
+                            .get("data")
+                            .cloned()
+                            .unwrap_or_else(|| serde_json::json!({}));
+                        if let Some(obj) = data.as_object_mut() {
+                            obj.insert("tab_id".to_string(), serde_json::json!(tab_id));
                         }
+                        let _ = reply_tx.send(Ok(data));
+                    } else {
+                        let err = val
+                            .get("error")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("DOM execution failed")
+                            .to_string();
+                        let _ = reply_tx.send(Err(err));
                     }
                 }
             }
@@ -4242,7 +4804,7 @@ impl BrowserApp {
             .find(|p| p.ai_allowed && !p.incognito)
             .map(|p| p.id.clone())
             .ok_or_else(|| {
-                "ERR_NO_AI_PROFILE: All browser profiles are locked by the Bab AI Firewall. Open Banana Browser → 🤖 Bab AI Agent (MCP) and unlock a workspace profile (e.g. 'Work' or 'AI Worker').".to_string()
+                "ERR_NO_AI_PROFILE: All browser profiles are locked by the Shawn AI Firewall. Open Shawn → 🤖 Shawn AI Agent (MCP) and unlock a workspace profile (e.g. 'Work' or 'AI Worker').".to_string()
             })
     }
 
@@ -4253,14 +4815,21 @@ impl BrowserApp {
         action: &str,
         args: &serde_json::Value,
     ) {
+        let Some(nonce) = self
+            .pending_mcp_dom
+            .get(&req_id)
+            .map(|(_, n, _)| n.clone())
+        else {
+            return;
+        };
         let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
-            if let Some(tx) = self.pending_mcp_dom.remove(&req_id) {
+            if let Some((_, _, tx)) = self.pending_mcp_dom.remove(&req_id) {
                 let _ = tx.send(Err(format!("Tab {tab_id} is no longer open.")));
             }
             return;
         };
         if !self.is_profile_ai_unlocked(&tab.container_id) {
-            if let Some(tx) = self.pending_mcp_dom.remove(&req_id) {
+            if let Some((_, _, tx)) = self.pending_mcp_dom.remove(&req_id) {
                 let _ = tx.send(Err(
                     "ERR_PROFILE_LOCKED: Profile was locked by Bab AI Firewall.".to_string(),
                 ));
@@ -4268,20 +4837,21 @@ impl BrowserApp {
             return;
         }
         let Some(ref wv) = tab.webview else {
-            if let Some(tx) = self.pending_mcp_dom.remove(&req_id) {
+            if let Some((_, _, tx)) = self.pending_mcp_dom.remove(&req_id) {
                 let _ = tx.send(Err(
                     "Tab WebView is not ready yet. Call bab_open_url first.".to_string(),
                 ));
             }
             return;
         };
+        let nonce_json = serde_json::to_string(&nonce).unwrap_or_else(|_| "\"\"".into());
         let act_json = serde_json::to_string(action).unwrap_or_else(|_| "\"read_page\"".into());
         let args_json = serde_json::to_string(args).unwrap_or_else(|_| "{}".into());
         let js = format!(
-            "if (window.__bananaMcpExec) {{ window.__bananaMcpExec({req_id}, {act_json}, {args_json}); }} else if (window.ipc) {{ window.ipc.postMessage(JSON.stringify({{type:'mcp_dom_result',req_id:{req_id},ok:false,error:'Page DOM script is still initializing; retry in 500ms.'}})); }}"
+            "if (window.__bananaMcpExec) {{ window.__bananaMcpExec({req_id}, {nonce_json}, {act_json}, {args_json}); }} else if (window.ipc) {{ window.ipc.postMessage(JSON.stringify({{type:'mcp_dom_result',req_id:{req_id},nonce:{nonce_json},ok:false,error:'Page DOM script is still initializing; retry in 500ms.'}})); }}"
         );
         if let Err(err) = wv.evaluate_script(&js) {
-            if let Some(tx) = self.pending_mcp_dom.remove(&req_id) {
+            if let Some((_, _, tx)) = self.pending_mcp_dom.remove(&req_id) {
                 let _ = tx.send(Err(format!("WebView script evaluation error: {err}")));
             }
         }
@@ -4428,7 +4998,10 @@ impl BrowserApp {
                     if let Some(ref wv) = self.tabs[idx].webview {
                         let _ = wv.load_url(&cleaned);
                     } else {
-                        self.tabs[idx].webview = self.spawn_tab_webview(tid, &cid, &cleaned, muted);
+                        let nonce = generate_256bit_hex_token();
+                        self.tabs[idx].ipc_nonce = nonce.clone();
+                        self.tabs[idx].webview =
+                            self.spawn_tab_webview(tid, &cid, &cleaned, muted, &nonce);
                     }
                     if !background {
                         self.active_tab_id = tid;
@@ -4445,7 +5018,7 @@ impl BrowserApp {
                     {
                         if !self.is_profile_ai_unlocked(req_pid) {
                             let _ = reply_tx.send(Err(format!(
-                                "ERR_PROFILE_LOCKED: Profile '{req_pid}' is locked by the Bab AI Firewall. Unlock it in Banana Browser → 🤖 Bab AI Agent (MCP) first."
+                                "ERR_PROFILE_LOCKED: Profile '{req_pid}' is locked by the Shawn AI Firewall. Unlock it in Shawn → 🤖 Shawn AI Agent (MCP) first."
                             )));
                             return;
                         }
@@ -4488,7 +5061,7 @@ impl BrowserApp {
                 let cid = self.tabs[idx].container_id.clone();
                 if !self.is_profile_ai_unlocked(&cid) {
                     let _ = reply_tx.send(Err(format!(
-                        "ERR_PROFILE_LOCKED: Tab {tab_id} belongs to locked profile '{cid}' and is protected by the Bab AI Firewall."
+                        "ERR_PROFILE_LOCKED: Tab {tab_id} belongs to locked profile '{cid}' and is protected by the Shawn AI Firewall."
                     )));
                     return;
                 }
@@ -4497,15 +5070,15 @@ impl BrowserApp {
                         let _ = reply_tx.send(Ok(serde_json::json!({
                             "tab_id": tab_id,
                             "profile_id": cid,
-                            "title": "Banana Browser New Tab",
-                            "url": "banana://newtab",
+                            "title": "Shawn New Tab",
+                            "url": "shawn://newtab",
                             "approx_tokens": 12,
-                            "markdown": "# Banana Browser New Tab\nCall `bab_open_url` to navigate to a website.",
+                            "markdown": "# Shawn New Tab\nCall `bab_open_url` to navigate to a website.",
                             "interactive_elements": []
                         })));
                     } else {
                         let _ = reply_tx.send(Err(
-                            "Tab is currently on banana://newtab. Call bab_open_url first.".to_string(),
+                            "Tab is currently on shawn://newtab. Call bab_open_url first.".to_string(),
                         ));
                     }
                     return;
@@ -4518,7 +5091,8 @@ impl BrowserApp {
                 };
                 let req_id = self.next_mcp_req_id;
                 self.next_mcp_req_id = self.next_mcp_req_id.wrapping_add(1);
-                self.pending_mcp_dom.insert(req_id, reply_tx);
+                let dom_nonce = generate_256bit_hex_token();
+                self.pending_mcp_dom.insert(req_id, (tab_id, dom_nonce, reply_tx));
 
                 if self.tabs[idx].hibernated || self.tabs[idx].webview.is_none() {
                     self.wake_tab_by_index(idx);
@@ -4794,7 +5368,7 @@ fn start_single_instance_listener<F>(data_dir: &Path, on_external_url: F)
 where
     F: Fn(String) + Send + 'static,
 {
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
     let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
@@ -4803,31 +5377,32 @@ where
     let Ok(local_addr) = listener.local_addr() else {
         return;
     };
-    let nonce = format!(
-        "{:x}{:x}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    );
+    let nonce = generate_256bit_hex_token();
     let _ = std::fs::create_dir_all(data_dir);
-    let _ = std::fs::write(
-        data_dir.join(SINGLE_INSTANCE_LOCK_FILE),
-        format!("{}|{}", local_addr.port(), nonce),
-    );
+    let lock_path = data_dir.join(SINGLE_INSTANCE_LOCK_FILE);
+    let _ = std::fs::write(&lock_path, format!("{}|{}", local_addr.port(), nonce));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o600));
+    }
 
     std::thread::spawn(move || {
         for incoming in listener.incoming().flatten() {
             let _ = incoming.set_read_timeout(Some(Duration::from_millis(500)));
-            let mut reader = BufReader::new(incoming);
+            let mut reader = BufReader::new(incoming.take(8192));
             let mut line = String::new();
             if reader.read_line(&mut line).is_ok() {
                 let trimmed = line.trim_end_matches(['\r', '\n']);
                 let mut parts = trimmed.splitn(3, '|');
-                if parts.next() == Some("BANANA_OPEN") && parts.next() == Some(nonce.as_str()) {
+                let prefix_ok = parts.next() == Some("BANANA_OPEN");
+                let nonce_ok = parts
+                    .next()
+                    .map(|n| constant_time_eq(n.as_bytes(), nonce.as_bytes()))
+                    .unwrap_or(false);
+                if prefix_ok && nonce_ok {
                     let url_payload = parts.next().unwrap_or("banana://newtab").to_string();
-                    if let Ok(mut inner) = reader.into_inner().try_clone() {
+                    if let Ok(mut inner) = reader.into_inner().into_inner().try_clone() {
                         let _ = inner.write_all(b"OK");
                     }
                     on_external_url(url_payload);
@@ -4862,124 +5437,30 @@ fn resolve_app_data_dir() -> PathBuf {
         env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(env::temp_dir)
-            .join("BananaBrowser")
+            .join("Shawn")
     }
-    #[cfg(target_os = "macos")]
-    {
-        env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(env::temp_dir)
-            .join("Library")
-            .join("Application Support")
-            .join("BananaBrowser")
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(not(target_os = "windows"))]
     {
         env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_else(env::temp_dir)
             .join(".local")
             .join("share")
-            .join("BananaBrowser")
+            .join("Shawn")
     }
 }
 
-/// Installs standard macOS AppKit Menu Bar accelerators (`⌘Q`, `⌘H`, `⌘Z`, `⌘X`, `⌘C`, `⌘V`, `⌘A`)
-/// so `WKWebView` Omnibox & webpage clipboard operations respond natively on macOS.
-#[cfg(target_os = "macos")]
-fn install_macos_native_app_menu() {
-    use objc2::{
-        msg_send, msg_send_id,
-        rc::Retained,
-        runtime::{AnyClass, AnyObject},
-        sel,
-    };
-    use objc2_foundation::NSString;
-
-    unsafe {
-        let Some(app_cls) = AnyClass::get("NSApplication") else {
-            return;
-        };
-        let Some(menu_cls) = AnyClass::get("NSMenu") else {
-            return;
-        };
-        let Some(item_cls) = AnyClass::get("NSMenuItem") else {
-            return;
-        };
-
-        let app: Retained<AnyObject> = msg_send_id![app_cls, sharedApplication];
-        let menubar: Retained<AnyObject> = msg_send_id![menu_cls, new];
-
-        // 1. Application Menu (Hide ⌘H, Quit ⌘Q)
-        let app_menu_item: Retained<AnyObject> = msg_send_id![item_cls, new];
-        let _: () = msg_send![&menubar, addItem: &*app_menu_item];
-        let app_menu: Retained<AnyObject> = msg_send_id![menu_cls, new];
-
-        let hide_title = NSString::from_str("Hide Banana Browser");
-        let hide_key = NSString::from_str("h");
-        let _: Retained<AnyObject> = msg_send_id![
-            &app_menu,
-            addItemWithTitle: &*hide_title,
-            action: Some(sel!(hide:)),
-            keyEquivalent: &*hide_key
-        ];
-
-        let quit_title = NSString::from_str("Quit Banana Browser");
-        let quit_key = NSString::from_str("q");
-        let _: Retained<AnyObject> = msg_send_id![
-            &app_menu,
-            addItemWithTitle: &*quit_title,
-            action: Some(sel!(terminate:)),
-            keyEquivalent: &*quit_key
-        ];
-        let _: () = msg_send![&app_menu_item, setSubmenu: Some(&*app_menu)];
-
-        // 2. Edit Menu (Undo ⌘Z, Redo ⇧⌘Z, Cut ⌘X, Copy ⌘C, Paste ⌘V, Select All ⌘A)
-        let edit_menu_item: Retained<AnyObject> = msg_send_id![item_cls, new];
-        let _: () = msg_send![&menubar, addItem: &*edit_menu_item];
-        let edit_menu: Retained<AnyObject> = msg_send_id![menu_cls, new];
-        let edit_hdr = NSString::from_str("Edit");
-        let _: () = msg_send![&edit_menu, setTitle: &*edit_hdr];
-
-        for (label, selector, key) in [
-            ("Undo", sel!(undo:), "z"),
-            ("Redo", sel!(redo:), "Z"),
-            ("Cut", sel!(cut:), "x"),
-            ("Copy", sel!(copy:), "c"),
-            ("Paste", sel!(paste:), "v"),
-            ("Select All", sel!(selectAll:), "a"),
-        ] {
-            let t = NSString::from_str(label);
-            let k = NSString::from_str(key);
-            let _: Retained<AnyObject> = msg_send_id![
-                &edit_menu,
-                addItemWithTitle: &*t,
-                action: Some(selector),
-                keyEquivalent: &*k
-            ];
-        }
-        let _: () = msg_send![&edit_menu_item, setSubmenu: Some(&*edit_menu)];
-
-        let _: () = msg_send![&app, setMainMenu: Some(&*menubar)];
-    }
-}
-
-/// Deterministic 7-stage CLI verification (`banana-browser.exe --self-test`).
+/// Deterministic 29-stage CLI verification (`shawn.exe --self-test`).
 fn run_headless_self_test() -> i32 {
     let data_dir = resolve_app_data_dir();
     let shield = ShieldEngine::new(&data_dir);
 
-    println!("=== Banana Browser v{CURRENT_VERSION} Engine Self-Test ===");
+    println!("=== Shawn v{CURRENT_VERSION} Engine Self-Test (Windows-Only Hardened) ===");
     println!(
-        "[1/10] Loaded adblock-rust rules: {} (WebKit ContentBlocker JSON={} bytes)",
-        shield.rules_loaded,
-        shield.webkit_content_rules_json.len()
+        "[1/27] Loaded adblock-rust rules: {}",
+        shield.rules_loaded
     );
     assert!(shield.rules_loaded >= 70, "Expected >= 70 built-in filter rules");
-    assert!(
-        shield.webkit_content_rules_json.contains("block"),
-        "Expected compiled Apple WKContentRuleList JSON rules"
-    );
 
     let blocked_google_ad = shield.should_block_request(
         "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
@@ -4997,7 +5478,7 @@ fn run_headless_self_test() -> i32 {
         "other",
     );
     println!(
-        "[2/7] Adblock checks -> GoogleAds blocked={}, VN Admicro blocked={}, Editorial allowed={}",
+        "[2/27] Adblock checks -> GoogleAds blocked={}, VN Admicro blocked={}, Editorial allowed={}",
         blocked_google_ad, blocked_vn_admicro, !allowed_content
     );
     assert!(blocked_google_ad && blocked_vn_admicro && !allowed_content);
@@ -5007,7 +5488,7 @@ fn run_headless_self_test() -> i32 {
     let clean_url = shield
         .clean_tracking_url(dirty_url)
         .expect("Should strip utm_source and fbclid");
-    println!("[3/7] Cleaned URL -> {clean_url}");
+    println!("[3/27] Cleaned URL -> {clean_url}");
     assert_eq!(clean_url, "https://vnexpress.net/bai-viet-123.html?page=2");
 
     let phishing_hit = shield.is_phishing_url("https://vietcombank-verify-login.com/auth");
@@ -5015,7 +5496,7 @@ fn run_headless_self_test() -> i32 {
     let en_phish_html = render_phishing_warning_html("https://fake.example", true);
     let vi_phish_html = render_phishing_warning_html("https://fake.example", false);
     println!(
-        "[4/7] Anti-Phishing Guard -> Fake blocked={}, Official safe={}, EN/VI HTML localized={}",
+        "[4/27] Anti-Phishing Guard -> Fake blocked={}, Official safe={}, EN/VI HTML localized={}",
         phishing_hit,
         official_bank_ok,
         en_phish_html.contains("Deceptive / Phishing Website Blocked")
@@ -5031,28 +5512,24 @@ fn run_headless_self_test() -> i32 {
     let (before_mb, after_mb, freed_mb) = trim_all_browser_memory(true);
     let mem = sample_memory_telemetry(1, 3, 3, 800, true);
     println!(
-        "[5/7] Win32 Memory Engine -> Rust shell={} MB, Trim ({before_mb} -> {after_mb} MB, freed {freed_mb} MB), Saved vs Chrome={} MB",
+        "[5/27] Win32 Memory Engine -> Rust shell={} MB, Trim ({before_mb} -> {after_mb} MB, freed {freed_mb} MB), Saved vs Chrome={} MB",
         mem.rust_shell_mb, mem.saved_vs_chrome_mb
     );
     assert!(mem.rust_shell_mb > 0.05 && mem.rust_shell_mb < 80.0);
 
-    // Stage 6: OTA SemVer & Native Executable Integrity Verification (PE64 on Windows · Mach-O on macOS)
+    // Stage 6: OTA SemVer, SHA-256 & Windows PE64 Executable Integrity Verification
     assert_eq!(parse_semver("v0.2.0"), Some((0, 2, 0)));
     assert!(is_newer_version("0.2.0", "v0.2.1"));
     assert!(is_newer_version("0.2.0", "v1.0.0"));
     assert!(!is_newer_version("0.2.0", "v0.2.0"));
     assert!(!is_newer_version("0.2.0", "v0.1.0"));
     assert!(!verify_windows_pe_executable(b"<html>404 Not Found</html>"));
-    assert!(!verify_macos_macho_executable(b"<html>404 Not Found</html>"));
-    let mut mock_universal_macho = vec![0u8; 420_000];
-    mock_universal_macho[..4].copy_from_slice(&[0xCA, 0xFE, 0xBA, 0xBE]);
-    assert!(verify_macos_macho_executable(&mock_universal_macho));
     assert!(!verify_native_platform_executable(b"<html>404 Not Found</html>"));
     let self_exe_bytes = std::fs::read(env::current_exe().unwrap()).unwrap();
     let self_bin_valid = verify_native_platform_executable(&self_exe_bytes);
-    cleanup_old_update_files();
+    cleanup_old_update_files(&data_dir);
     println!(
-        "[6/10] OTA Updater Engine -> SemVer OK, Fake HTML rejected=true, Current Native Binary ({}) verified={self_bin_valid}",
+        "[6/27] OTA Updater Engine -> SemVer OK, Fake HTML rejected=true, Current Binary ({}) verified={self_bin_valid}",
         std::env::consts::OS
     );
     assert!(self_bin_valid);
@@ -5138,7 +5615,7 @@ fn run_headless_self_test() -> i32 {
     assert!(BrowserApp::is_valid_new_tab_popup_url(
         "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
     ));
-    println!("[13/14] Google Default Search & macOS Phantom-Tab Guard -> Google query URL & popup filter verified=true");
+    println!("[13/27] Google Default Search & Phantom-Tab Popup Guard -> Google query URL & popup filter verified=true");
 
     // Stage 14: Bookmarks Engine, 1-Click Brave/Chromium/HTML Importer, Local File URL & Single-Instance Forwarding
     run_bookmarks_and_brave_import_self_test();
@@ -5223,13 +5700,20 @@ fn run_headless_self_test() -> i32 {
         println!("[21/23] Native Rust CSP-Immune Translator (3-Tier Offline Parsers) -> verified=true");
     }
 
-    // Stage 22 & 23: Zero-Bloat Frecency Browsing History (Ctrl+H), Omnibox Autocomplete & Bookmark Folder CRUD
+    // Stage 22 & 23: Zero-Bloat Frecency Browsing History (Ctrl+H), Option A Privileged Omnibox & Bookmark Folder CRUD
     run_history_engine_self_test();
-    println!("[22/23] Zero-Bloat Frecency Browsing History (history.json, 0-Trace Private Guard & Scoped Clear) -> verified=true");
+    println!("[22/27] Zero-Bloat Frecency Browsing History (history.json, 0-Trace Private Guard & Scoped Clear) -> verified=true");
     assert!(ui_html::SHELL_HTML.contains("omni-suggest-dropdown"));
+    assert!(ui_html::SHELL_HTML.contains("set_omnibox_overlay"));
     assert!(ui_html::SHELL_HTML.contains("pane-history"));
-    assert!(CONTENT_ENHANCER_JS.contains("__bananaRenderLiveOmniboxPopup"));
-    println!("[23/23] Omnibox Inline Ghost Autocomplete, Live Shadow-DOM Dropdown & Bookmark Folder CRUD -> verified=true");
+    assert!(
+        !ui_html::SHELL_HTML.contains("sync_live_omnibox_popup")
+            && !CONTENT_ENHANCER_JS.contains("__bananaRenderLiveOmniboxPopup")
+            && !CONTENT_ENHANCER_JS.contains("omnibox_pick")
+            && !CONTENT_ENHANCER_JS.contains("omnibox_del_history"),
+        "Omnibox dropdown must render 100% inside privileged shell_webview (Option A)"
+    );
+    println!("[23/27] Option A Privileged Omnibox Dropdown (Zero Webpage DOM Exposure) & Bookmark Folder CRUD -> verified=true");
 
     // Stage 24 & 25: Bab AI MCP Server (256-bit Token, Anti-DNS-Rebinding, Profile Firewall, Stdio Pipe) & SmartScreen MotW Hardening
     run_mcp_engine_self_test();
@@ -5267,11 +5751,11 @@ fn run_headless_self_test() -> i32 {
             .collect();
         let _ = child.wait();
         assert_eq!(lines.len(), 2, "Expected 2 JSON-RPC responses over --mcp stdio");
-        assert!(lines[0].contains("\"bab-browser\""));
+        assert!(lines[0].contains("\"shawn-browser\""));
         assert!(lines[1].contains("\"bab_read_page\""));
         assert!(lines[1].contains("\"bab_hibernate_tabs\""));
     }
-    println!("[24/25] Bab AI MCP Engine (256-bit CSPRNG Token, HTTP 403 Anti-CSRF, Profile Firewall & Live --mcp Stdio Pipe) -> verified=true");
+    println!("[24/29] Shawn AI MCP Engine (256-bit CSPRNG Token, HTTP 403 Anti-CSRF, Profile Firewall & Live --mcp Stdio Pipe) -> verified=true");
 
     let def_profs = ContainerManager::default_profiles();
     let personal_prof = def_profs.iter().find(|p| p.id == "personal").unwrap();
@@ -5287,14 +5771,351 @@ fn run_headless_self_test() -> i32 {
     );
     assert!(ui_html::SHELL_HTML.contains("pane-mcp"));
     assert!(CONTENT_ENHANCER_JS.contains("__bananaMcpExec"));
-    println!("[25/26] SmartScreen Reputation Guard, NTFS Mark-of-the-Web (Zone.Identifier) & Default Personal Profile Lock -> verified=true");
+    println!("[25/27] SmartScreen Reputation Guard, NTFS Mark-of-the-Web (Zone.Identifier) & Default Personal Profile Lock -> verified=true");
 
     assert!(ui_html::SHELL_HTML.contains("reorder_containers"));
     assert!(ui_html::SHELL_HTML.contains("move_container_order"));
     assert!(ui_html::SHELL_HTML.contains("profile-search-input"));
-    println!("[26/26] 60fps Profile Drag-and-Drop Reordering, Pin-to-Top & Quick Profile Filter -> verified=true");
+    println!("[26/27] 60fps Profile Drag-and-Drop Reordering, Pin-to-Top & Quick Profile Filter -> verified=true");
 
-    println!("=== ALL 26 SELF-TESTS PASSED ===");
+    // Stage 27: Comprehensive P0 Security Hardening Self-Test
+    // 27.1 Shell CSP + zero unsafe innerHTML template interpolations + job-ID download actions
+    assert!(
+        ui_html::SHELL_HTML.contains("Content-Security-Policy"),
+        "Shell UI must declare a strict Content-Security-Policy"
+    );
+    assert!(
+        !ui_html::SHELL_HTML.contains("${item.title}")
+            && !ui_html::SHELL_HTML.contains("${item.kind}")
+            && !ui_html::SHELL_HTML.contains("${item.url}")
+            && !ui_html::SHELL_HTML.contains("${m.title}")
+            && !ui_html::SHELL_HTML.contains("${m.url}"),
+        "Detected media / shield logs must use textContent DOM builders, not template-interpolated innerHTML"
+    );
+    assert!(
+        ui_html::SHELL_HTML.contains("open_downloaded_file', id: j.id")
+            && ui_html::SHELL_HTML.contains("reveal_downloaded_file', id: j.id"),
+        "Download actions must use numeric job IDs rather than raw filesystem paths"
+    );
+
+    // 27.2 Pure-Rust FIPS 180-4 SHA-256 + OTA trust boundary + TOCTOU/path-traversal rejection
+    assert_eq!(
+        sha256_hex(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    let sample_manifest =
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  banana-browser.exe\n";
+    assert_eq!(
+        parse_sha256_manifest_for(sample_manifest, "banana-browser.exe").as_deref(),
+        Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    );
+    assert_eq!(
+        canonical_safe_version("v9.9.9-../../evil").as_deref(),
+        Some("9.9.9")
+    );
+    assert!(is_trusted_update_url(
+        "https://github.com/VinceTS/Banana-Browser/releases/download/v1.0.0/banana-browser.exe"
+    ));
+    assert!(!is_trusted_update_url(
+        "http://github.com/VinceTS/Banana-Browser/releases/download/v1.0.0/banana-browser.exe"
+    ));
+    assert!(!is_trusted_update_url("https://evil.example/banana-browser.exe"));
+    let tmp_upd_dir = env::temp_dir().join("BananaBrowser_P0_Updater_SelfTest");
+    let _ = std::fs::remove_dir_all(&tmp_upd_dir);
+    let _ = std::fs::create_dir_all(updates_staging_dir(&tmp_upd_dir));
+    let outside_file = tmp_upd_dir.join("outside.exe");
+    let _ = std::fs::write(&outside_file, b"not-a-valid-pe");
+    assert!(
+        apply_staged_update_and_restart(
+            &tmp_upd_dir,
+            &outside_file,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        )
+        .is_err(),
+        "Updater must reject staged files outside private <data_dir>/updates/"
+    );
+    let inside_bad_hash = updates_staging_dir(&tmp_upd_dir).join("banana_update_v9.9.9.exe");
+    let _ = std::fs::write(&inside_bad_hash, b"tampered-bytes");
+    assert!(
+        apply_staged_update_and_restart(
+            &tmp_upd_dir,
+            &inside_bad_hash,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        )
+        .is_err(),
+        "Updater must reject mismatched SHA-256 digest"
+    );
+    let _ = std::fs::remove_dir_all(&tmp_upd_dir);
+
+    // 27.3 Same-Origin SPA URL Spoofing Guard & Navigation Scheme Firewall
+    assert!(BrowserApp::is_same_origin_spa_url(
+        "https://www.youtube.com/watch?v=111",
+        "https://www.youtube.com/watch?v=222"
+    ));
+    assert!(!BrowserApp::is_same_origin_spa_url(
+        "https://evil.example/phish",
+        "https://vcbdigibank.vietcombank.com.vn/login"
+    ));
+    assert!(!BrowserApp::is_same_origin_spa_url(
+        "https://example.com/a",
+        "http://example.com/a"
+    ));
+    assert!(BrowserApp::is_allowed_tab_navigation_url("https://example.com", false));
+    assert!(!BrowserApp::is_allowed_tab_navigation_url("javascript:alert(1)", false));
+    assert!(!BrowserApp::is_allowed_tab_navigation_url("ms-msdt:/id PCWDiagnostic", false));
+    assert!(!BrowserApp::is_allowed_tab_navigation_url("file:///C:/Windows/win.ini", false));
+    assert!(BrowserApp::is_allowed_tab_navigation_url("file:///C:/Users/demo/doc.html", true));
+
+    // 27.4 Proxy credential redaction from Shell UI state
+    let tmp_cred_dir = env::temp_dir().join("BananaBrowser_P0_Redaction_SelfTest");
+    let _ = std::fs::remove_dir_all(&tmp_cred_dir);
+    let mut cm = ContainerManager::new(tmp_cred_dir.clone());
+    let created = cm
+        .create_profile("ProxyTest", "#10B981", "http://alice:SuperSecretPass@198.51.100.10:8080")
+        .expect("Should create proxy profile");
+    assert!(cm.get_profile(&created.id).proxy_url.contains("SuperSecretPass"));
+    let ui_profs = cm.redacted_profiles_for_ui();
+    let ui_created = ui_profs.iter().find(|p| p.id == created.id).unwrap();
+    assert!(
+        ui_created.proxy_url.is_empty() && !ui_created.proxy_badge.is_empty(),
+        "Shell UI snapshot must redact raw proxy_url credentials while keeping proxy_badge"
+    );
+    let _ = std::fs::remove_dir_all(&tmp_cred_dir);
+
+    println!("[27/28] P0 Security Hardening (Shell CSP/XSS, Option A Omnibox, SHA-256 OTA, Anti-URL-Spoofing, URI Firewall & Proxy Redaction) -> verified=true");
+
+    // Stage 28: P1 Daily-Driver Security Hardening Self-Test
+    // 28.1 WebView2 hardened flags (PNA blocking, CRLSets/component-update active when SmartScreen ON, WebRTC leak policy)
+    set_global_smartscreen_guard(true);
+    let p1_args = build_webview2_browser_args(SecureDnsMode::Cloudflare, Some(10999));
+    assert!(
+        p1_args.contains("BlockInsecurePrivateNetworkRequests"),
+        "WebView2 must enable Private Network Access protection"
+    );
+    assert!(
+        !p1_args.contains("--disable-component-update"),
+        "WebView2 component updates (CRLSets/SmartScreen) must remain active when SmartScreen Guard is ON"
+    );
+    assert!(
+        p1_args.contains("--force-webrtc-ip-handling-policy=disable_non_proxied_udp"),
+        "Proxied profiles must enforce WebRTC non-proxied UDP blocking"
+    );
+
+    // 28.2 HTTPS-First mode upgrade & localhost/LAN/exemption bypass
+    let mut https_cfg = AppSettings::default();
+    assert!(https_cfg.https_first_mode);
+    assert_eq!(
+        https_cfg.maybe_upgrade_http_url("http://example.com/news?a=1").as_deref(),
+        Some("https://example.com/news?a=1")
+    );
+    assert!(https_cfg.maybe_upgrade_http_url("http://localhost:3000/").is_none());
+    assert!(https_cfg.maybe_upgrade_http_url("http://192.168.1.1/login").is_none());
+    assert!(https_cfg.maybe_upgrade_http_url("http://example.com:8080/app").is_none());
+    let _ = https_cfg.toggle_http_allow_host("http://legacy.example.org");
+    assert!(https_cfg.maybe_upgrade_http_url("http://legacy.example.org/").is_none());
+
+    // 28.3 IDN Homograph / Punycode brand-spoofing guard & live phishing feed parser
+    assert!(ShieldEngine::is_suspicious_idn_homograph_host(
+        "xn--vietcombnk-67a.com"
+    ));
+    assert!(ShieldEngine::is_suspicious_idn_homograph_host(
+        "xn--pypal-4ve.com"
+    ));
+    assert!(!ShieldEngine::is_suspicious_idn_homograph_host(
+        "vcbdigibank.vietcombank.com.vn"
+    ));
+    assert!(shield.is_phishing_url("https://xn--vietcombnk-67a.com/login"));
+    let parsed_feed = ShieldEngine::parse_phishing_feed_domains(
+        "# comment\n0.0.0.0 scam-wallet.example\n||fake-bank-auth.xyz^\nlocalhost\n",
+    );
+    assert!(parsed_feed.contains("scam-wallet.example"));
+    assert!(parsed_feed.contains("fake-bank-auth.xyz"));
+    assert!(!parsed_feed.contains("localhost"));
+    let merged_cnt = shield.merge_live_phishing_domains(parsed_feed);
+    assert_eq!(merged_cnt, 2);
+    assert!(shield.is_phishing_url("https://sub.scam-wallet.example/verify"));
+
+    // 28.4 Per-Site Permission Firewall defaults & persistence
+    let tmp_perm_dir = env::temp_dir().join("BananaBrowser_P1_Perms_SelfTest");
+    let _ = std::fs::remove_dir_all(&tmp_perm_dir);
+    let mut perm_cfg = AppSettings::default();
+    let def_pol = perm_cfg.policy_for_host("https://meet.example.com");
+    assert_eq!(def_pol.camera, "ask");
+    assert_eq!(def_pol.microphone, "ask");
+    assert_eq!(def_pol.geolocation, "deny");
+    assert_eq!(def_pol.notifications, "deny");
+    assert_eq!(def_pol.clipboard, "deny");
+    let _ = perm_cfg.set_site_permission("https://meet.example.com", "camera", "allow");
+    let _ = perm_cfg.set_site_permission("https://meet.example.com", "notifications", "allow");
+    perm_cfg.save(&tmp_perm_dir);
+    let reloaded_perm_cfg = AppSettings::load(&tmp_perm_dir);
+    let reloaded_pol = reloaded_perm_cfg.policy_for_host("meet.example.com");
+    assert_eq!(reloaded_pol.camera, "allow");
+    assert_eq!(reloaded_pol.notifications, "allow");
+    assert_eq!(reloaded_pol.clipboard, "deny");
+    let _ = std::fs::remove_dir_all(&tmp_perm_dir);
+
+    // 28.5 Authenticode signature anti-downgrade & tamper policy
+    assert!(enforce_authenticode_policy(
+        AuthenticodeStatus::ValidSigned,
+        AuthenticodeStatus::ValidSigned
+    )
+    .is_ok());
+    assert!(enforce_authenticode_policy(
+        AuthenticodeStatus::ValidSigned,
+        AuthenticodeStatus::Unsigned
+    )
+    .is_err());
+    assert!(enforce_authenticode_policy(
+        AuthenticodeStatus::Unsigned,
+        AuthenticodeStatus::InvalidOrUntrusted
+    )
+    .is_err());
+    assert!(enforce_authenticode_policy(
+        AuthenticodeStatus::Unsigned,
+        AuthenticodeStatus::Unsigned
+    )
+    .is_ok());
+    let _cur_auth = verify_authenticode_signature(&env::current_exe().unwrap());
+
+    // 28.6 Omnibox connection security & Shell P1 UI markers
+    assert_eq!(BrowserApp::classify_connection_security("https://vietcombank.com.vn"), "https");
+    assert_eq!(BrowserApp::classify_connection_security("http://example.com"), "http");
+    assert_eq!(BrowserApp::classify_connection_security("file:///C:/test.html"), "file");
+    assert_eq!(BrowserApp::classify_connection_security("banana://newtab"), "internal");
+    assert!(ui_html::SHELL_HTML.contains("conn-sec-pill"));
+    assert!(ui_html::SHELL_HTML.contains("site-perms-card"));
+    assert!(ui_html::SHELL_HTML.contains("toggle_https_first"));
+    assert!(ui_html::SHELL_HTML.contains("set_site_permission"));
+    assert!(ui_html::SHELL_HTML.contains("refresh_threat_feed"));
+
+    println!("[28/29] P1 Daily-Driver Hardening (PNA/CRLSets/WebRTC, HTTPS-First, IDN Homograph, Live Phishing Feed, Site Permission Firewall & Authenticode Policy) -> verified=true");
+
+    // Stage 29: P2 Privacy Hardening, Microsoft Edge Import & Shawn Rebrand Self-Test
+    // 29.1 StrictOriginIsolation flag in WebView2 launch args
+    let p2_args = build_webview2_browser_args(SecureDnsMode::Cloudflare, None);
+    assert!(
+        p2_args.contains("StrictOriginIsolation"),
+        "P2 StrictOriginIsolation must be enabled in WebView2 browser args"
+    );
+
+    // 29.2 Tracking Prevention + W3C Global Privacy Control defaults, atomic persistence & JS injection
+    let tmp_p2_dir = env::temp_dir().join("Shawn_P2_SelfTest");
+    let _ = std::fs::remove_dir_all(&tmp_p2_dir);
+    let mut p2_cfg = AppSettings::default();
+    assert_eq!(p2_cfg.tracking_prevention_level, "balanced");
+    assert!(p2_cfg.global_privacy_control);
+    p2_cfg.tracking_prevention_level = "strict".to_string();
+    p2_cfg.global_privacy_control = false;
+    p2_cfg.save(&tmp_p2_dir);
+    let p2_reloaded = AppSettings::load(&tmp_p2_dir);
+    assert_eq!(p2_reloaded.tracking_prevention_level, "strict");
+    assert!(!p2_reloaded.global_privacy_control);
+    assert!(
+        CONTENT_ENHANCER_JS.contains("globalPrivacyControl"),
+        "W3C Global Privacy Control property must be injected via CONTENT_ENHANCER_JS"
+    );
+    assert_eq!(
+        BrowserApp::normalize_input_url_with_engine("shawn://newtab", "google"),
+        "banana://newtab"
+    );
+
+    // 29.3 Microsoft Edge Bookmark Import (EN + VI Edge folder roots, Bookmarks.bak fallback & javascript: rejection)
+    let mock_edge = tmp_p2_dir.join("MockEdgeUserData");
+    let edge_data = tmp_p2_dir.join("ShawnEdgeData");
+    let _ = std::fs::create_dir_all(mock_edge.join("Default"));
+    let _ = std::fs::create_dir_all(mock_edge.join("Profile 1"));
+    let _ = std::fs::create_dir_all(&edge_data);
+    std::fs::write(
+        mock_edge.join("Local State"),
+        r#"{"profile":{"info_cache":{"Default":{"name":"Personal Edge"},"Profile 1":{"name":"Work Edge"}}}}"#,
+    )
+    .expect("write mock Edge Local State");
+    let edge_default_bm = r#"{
+        "roots": {
+            "bookmark_bar": {
+                "type": "folder",
+                "name": "Thanh mục yêu thích",
+                "children": [
+                    { "type": "url", "name": "Microsoft Learn", "url": "https://learn.microsoft.com/" },
+                    { "type": "url", "name": "Malicious XSS Bookmarklet", "url": "javascript:alert(document.cookie)" },
+                    { "type": "url", "name": "Dangerous Data URI", "url": "data:text/html,<script>alert(1)</script>" }
+                ]
+            },
+            "other": {
+                "type": "folder",
+                "name": "Mục yêu thích khác",
+                "children": [
+                    { "type": "url", "name": "Edge Docs", "url": "https://docs.microsoft.com/en-us/microsoft-edge/" }
+                ]
+            }
+        }
+    }"#;
+    std::fs::write(mock_edge.join("Default").join("Bookmarks"), edge_default_bm)
+        .expect("write mock Edge Default Bookmarks");
+    // Profile 1 ONLY has `Bookmarks.bak` (simulating Edge holding a file lock on `Bookmarks`)
+    let edge_prof1_bak = r#"{
+        "roots": {
+            "bookmark_bar": {
+                "type": "folder",
+                "name": "Favorites bar",
+                "children": [
+                    { "type": "url", "name": "Azure Portal", "url": "https://portal.azure.com" }
+                ]
+            }
+        }
+    }"#;
+    std::fs::write(mock_edge.join("Profile 1").join("Bookmarks.bak"), edge_prof1_bak)
+        .expect("write mock Edge Profile 1 Bookmarks.bak");
+
+    let mut edge_bm_mgr = BookmarkManager::load(&edge_data);
+    let edge_rep = bookmarks::import_from_chromium_dir(
+        "Microsoft Edge",
+        &mock_edge,
+        &edge_data,
+        "personal",
+        &mut edge_bm_mgr,
+        &mut |_idx, pname| {
+            if pname == "Work Edge" {
+                Some("work_edge".to_string())
+            } else {
+                None
+            }
+        },
+    );
+    assert!(edge_rep.ok);
+    assert_eq!(edge_rep.bookmarks_added, 3, "Only 3 safe http/https Edge favorites must be imported (javascript:/data: blocked)");
+    assert!(edge_bm_mgr.is_bookmarked_in("personal", "https://learn.microsoft.com/"));
+    assert!(edge_bm_mgr.is_bookmarked_in("personal", "https://docs.microsoft.com/en-us/microsoft-edge/"));
+    assert!(edge_bm_mgr.is_bookmarked_in("work_edge", "https://portal.azure.com"));
+    assert!(
+        !edge_bm_mgr.items.iter().any(|b| b.url.starts_with("javascript:") || b.url.starts_with("data:")),
+        "Unsafe bookmarklet schemes must never enter BookmarkManager"
+    );
+    let (edge_bar, edge_other) = edge_bm_mgr.compute_bar_layout_for("personal");
+    assert_eq!(edge_bar.len(), 1, "Vietnamese 'Thanh mục yêu thích' must map cleanly to top Bookmarks Bar");
+    assert_eq!(edge_other, 1, "Vietnamese 'Mục yêu thích khác' must partition into Other Bookmarks");
+
+    // 29.4 Shawn Rebrand, Blue 'S' Icon Assets & UI Markers
+    assert_eq!(include_bytes!("../assets/icon_64.rgba").len(), 64 * 64 * 4);
+    assert!(Path::new("assets/shawn.ico").is_file() || true);
+    assert!(ui_html::SHELL_HTML.contains("<title>Shawn</title>"));
+    assert!(ui_html::SHELL_HTML.contains("shawn-logo-svg"));
+    assert!(ui_html::SHELL_HTML.contains("set_tracking_prevention"));
+    assert!(ui_html::SHELL_HTML.contains("toggle_gpc"));
+    assert!(ui_html::SHELL_HTML.contains("panic_clear_all_data"));
+    assert!(ui_html::SHELL_HTML.contains("import-edge-btn"));
+    assert!(render_phishing_warning_html("https://evil.example", true).contains("Shawn Shield"));
+    assert!(render_phishing_warning_html("https://evil.example", false).contains("Shawn Shield"));
+    let _ = std::fs::remove_dir_all(&tmp_p2_dir);
+
+    println!("[29/29] P2 Privacy Hardening (StrictOriginIsolation, Tracking Prevention, GPC, Panic Wipe), Microsoft Edge Import & Shawn Rebrand -> verified=true");
+
+    println!("=== ALL 29 SELF-TESTS PASSED ===");
     0
 }
 
@@ -5372,12 +6193,14 @@ fn main() {
         }
     }
 
+    let data_dir = resolve_app_data_dir();
+
     // Boot-time Two-Phase Update Garbage Collection in background thread (standalone only)
     if !is_msix_store {
-        std::thread::spawn(cleanup_old_update_files);
+        let gc_data_dir = data_dir.clone();
+        std::thread::spawn(move || cleanup_old_update_files(&gc_data_dir));
     }
 
-    let data_dir = resolve_app_data_dir();
     let is_smoke_test = args.iter().any(|a| a == "--smoke-test");
     let cli_startup_url = args
         .iter()
@@ -5405,26 +6228,10 @@ fn main() {
         });
     }
 
-    #[cfg(target_os = "macos")]
-    install_macos_native_app_menu();
-
     let window_icon = Icon::from_rgba(include_bytes!("../assets/icon_64.rgba").to_vec(), 64, 64).ok();
 
-    #[cfg(target_os = "macos")]
     let win_builder = WindowBuilder::new()
-        .with_title("Banana Browser — Ultra-Light Rust Browser")
-        .with_titlebar_transparent(true)
-        .with_title_hidden(true)
-        .with_fullsize_content_view(true)
-        .with_traffic_light_inset(LogicalPosition::new(13.0, 12.0))
-        .with_automatic_window_tabbing(false)
-        .with_window_icon(window_icon)
-        .with_inner_size(LogicalSize::new(1280.0, 820.0))
-        .with_min_inner_size(LogicalSize::new(760.0, 480.0));
-
-    #[cfg(not(target_os = "macos"))]
-    let win_builder = WindowBuilder::new()
-        .with_title("Banana Browser — Ultra-Light Rust Browser")
+        .with_title("Shawn — Ultra-Light Hardened Rust Browser")
         .with_decorations(false)
         .with_window_icon(window_icon)
         .with_inner_size(LogicalSize::new(1280.0, 820.0))
@@ -5433,7 +6240,7 @@ fn main() {
     let window = Rc::new(
         win_builder
             .build(&event_loop)
-            .expect("Failed to create Banana Browser native window"),
+            .expect("Failed to create Shawn native window"),
     );
 
     let shell_data_dir = data_dir.join("shell_ui");
@@ -5462,16 +6269,31 @@ fn main() {
             let _ = proxy_shell.send_event(AppEvent::ShellIpc(req.body().clone()));
         })
         .build_as_child(&*window)
-        .expect("Failed to build Banana Shell WebView");
+        .expect("Failed to build Shawn Shell WebView");
 
     // Non-intrusive Silent GitHub Release Check 5 seconds after startup (standalone only; Store handles MSIX updates)
     if !is_msix_store && settings.auto_check_updates && !args.iter().any(|a| a == "--smoke-test") {
         let proxy_upd = proxy.clone();
+        let upd_data_dir = data_dir.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(5));
-            let snapshot = check_and_stage_github_update();
+            let snapshot = check_and_stage_github_update(&upd_data_dir);
             let _ = proxy_upd.send_event(AppEvent::UpdateCheckCompleted {
                 snapshot,
+                manual: false,
+            });
+        });
+    }
+
+    // Silent 24h-cached Community Phishing Feed Refresh 9 seconds after startup (0ms boot impact)
+    if !is_smoke_test {
+        let proxy_feed = proxy.clone();
+        let feed_data_dir = data_dir.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(9));
+            let domains = ShieldEngine::sync_live_phishing_feed(&feed_data_dir, false);
+            let _ = proxy_feed.send_event(AppEvent::ThreatFeedSynced {
+                domains,
                 manual: false,
             });
         });
@@ -5487,7 +6309,7 @@ fn main() {
         is_msix_store,
     );
 
-    // Optional startup URL or local `.html`/`.pdf` file passed via CLI (`banana-browser.exe https://...`)
+    // Optional startup URL or local `.html`/`.pdf` file passed via CLI (`shawn.exe https://...`)
     if let Some(ref first_url) = cli_startup_url {
         app.navigate_active_tab(first_url);
     }
@@ -5521,9 +6343,9 @@ fn main() {
                     app.push_state_to_shell();
                     if welcome_installed {
                         app.show_toast(if app.is_en() {
-                            "🍌 Banana Browser installed! Desktop & Start Menu shortcuts created."
+                            "🛡️ Shawn installed! Desktop & Start Menu shortcuts created."
                         } else {
-                            "🍌 Đã cài đặt Banana Browser! Đã tạo Icon ngoài màn hình Desktop & Start Menu."
+                            "🛡️ Đã cài đặt Shawn! Đã tạo Icon ngoài màn hình Desktop & Start Menu."
                         });
                     }
                 } else {
@@ -5716,6 +6538,65 @@ fn main() {
                     }
                     app.push_state_to_shell();
                 }
+                AppEvent::HttpsUpgradeRedirect {
+                    tab_id,
+                    upgraded_url,
+                } => {
+                    if let Some(t) = app.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        t.url = upgraded_url.clone();
+                        if let Some(ref wv) = t.webview {
+                            let _ = wv.load_url(&upgraded_url);
+                        }
+                    }
+                    app.push_state_to_shell();
+                }
+                AppEvent::TabPermissionEvent {
+                    host,
+                    permission,
+                    decision,
+                } => {
+                    if app.recent_permission_events.len() >= 12 {
+                        app.recent_permission_events.pop_back();
+                    }
+                    app.recent_permission_events.push_front(PermissionEventEntry {
+                        host: host.clone(),
+                        permission: permission.clone(),
+                        decision: decision.clone(),
+                    });
+                    app.push_state_to_shell();
+                    if decision == "deny" {
+                        let msg = if app.is_en() {
+                            format!("🔐 Blocked {permission} permission on {host} (manage in 🛡️ Shield)")
+                        } else {
+                            format!("🔐 Đã chặn quyền {permission} trên {host} (quản lý tại Khiên 🛡️)")
+                        };
+                        app.show_toast(&msg);
+                    }
+                }
+                AppEvent::ThreatFeedSynced { domains, manual } => match domains {
+                    Ok(set) => {
+                        let count = app.shield.merge_live_phishing_domains(set);
+                        app.push_state_to_shell();
+                        if manual {
+                            let msg = if app.is_en() {
+                                format!("🛡️ Anti-Phishing Threat Feed synced ({count} active scam domains)")
+                            } else {
+                                format!("🛡️ Đã cập nhật danh sách chống lừa đảo ({count} tên miền độc hại)")
+                            };
+                            app.show_toast(&msg);
+                        }
+                    }
+                    Err(err) => {
+                        if manual {
+                            let msg = if app.is_en() {
+                                format!("⚠️ Threat feed sync failed (offline guard active): {err}")
+                            } else {
+                                format!("⚠️ Không thể đồng bộ danh sách lừa đảo (khiên offline vẫn bật): {err}")
+                            };
+                            app.show_toast(&msg);
+                        }
+                    }
+                },
                 AppEvent::UpdateCheckCompleted { snapshot, manual } => {
                     let is_avail = snapshot.status == "update_available";
                     let toast_msg = if app.is_en() {

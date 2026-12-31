@@ -1,6 +1,106 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
+use std::net::IpAddr;
 use std::path::PathBuf;
+
+/// Per-site WebView2 permission overrides (`"ask"` | `"allow"` | `"deny"`).
+/// By default, Banana enforces privacy-first defaults:
+/// - `camera`, `microphone`: `"ask"` (prompt user explicitly)
+/// - `geolocation`, `notifications`, `clipboard`: `"deny"` (stop spam & silent clipboard theft)
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SitePermissionPolicy {
+    #[serde(default = "default_perm_ask")]
+    pub camera: String,
+    #[serde(default = "default_perm_ask")]
+    pub microphone: String,
+    #[serde(default = "default_perm_deny")]
+    pub geolocation: String,
+    #[serde(default = "default_perm_deny")]
+    pub notifications: String,
+    #[serde(default = "default_perm_deny")]
+    pub clipboard: String,
+}
+
+fn default_perm_ask() -> String {
+    "ask".to_string()
+}
+
+fn default_perm_deny() -> String {
+    "deny".to_string()
+}
+
+pub fn normalize_permission_decision(raw: &str, fallback: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "allow" => "allow".to_string(),
+        "deny" | "block" => "deny".to_string(),
+        "ask" | "default" => "ask".to_string(),
+        _ => fallback.to_string(),
+    }
+}
+
+impl Default for SitePermissionPolicy {
+    fn default() -> Self {
+        Self {
+            camera: default_perm_ask(),
+            microphone: default_perm_ask(),
+            geolocation: default_perm_deny(),
+            notifications: default_perm_deny(),
+            clipboard: default_perm_deny(),
+        }
+    }
+}
+
+impl SitePermissionPolicy {
+    pub fn sanitize(&mut self) {
+        self.camera = normalize_permission_decision(&self.camera, "ask");
+        self.microphone = normalize_permission_decision(&self.microphone, "ask");
+        self.geolocation = normalize_permission_decision(&self.geolocation, "deny");
+        self.notifications = normalize_permission_decision(&self.notifications, "deny");
+        self.clipboard = normalize_permission_decision(&self.clipboard, "deny");
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn decision_for(&self, permission: &str) -> &str {
+        match permission {
+            "camera" => self.camera.as_str(),
+            "microphone" => self.microphone.as_str(),
+            "geolocation" => self.geolocation.as_str(),
+            "notifications" => self.notifications.as_str(),
+            "clipboard" => self.clipboard.as_str(),
+            _ => "deny",
+        }
+    }
+
+    pub fn set_decision(&mut self, permission: &str, raw_decision: &str) -> bool {
+        match permission {
+            "camera" => {
+                self.camera = normalize_permission_decision(raw_decision, "ask");
+                true
+            }
+            "microphone" => {
+                self.microphone = normalize_permission_decision(raw_decision, "ask");
+                true
+            }
+            "geolocation" => {
+                self.geolocation = normalize_permission_decision(raw_decision, "deny");
+                true
+            }
+            "notifications" => {
+                self.notifications = normalize_permission_decision(raw_decision, "deny");
+                true
+            }
+            "clipboard" => {
+                self.clipboard = normalize_permission_decision(raw_decision, "deny");
+                true
+            }
+            _ => false,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppSettings {
@@ -52,6 +152,21 @@ pub struct AppSettings {
     /// Windows Defender SmartScreen + Mark-of-the-Web (`Zone.Identifier`) Malware Guard. Default: `true`.
     #[serde(default = "default_true")]
     pub malware_smartscreen_guard: bool,
+    /// Automatically upgrade public `http://` navigations to `https://` (skipping localhost/LAN/exempted hosts). Default: `true`.
+    #[serde(default = "default_true")]
+    pub https_first_mode: bool,
+    /// Hosts explicitly exempted from automatic HTTPS-First upgrade (lowercase, without `www.`).
+    #[serde(default)]
+    pub http_allow_hosts: Vec<String>,
+    /// Per-host WebView2 permission overrides (Camera, Microphone, Geolocation, Notifications, Clipboard).
+    #[serde(default)]
+    pub site_permissions: HashMap<String, SitePermissionPolicy>,
+    /// Native WebView2 Tracking Prevention level (`"balanced"` default | `"strict"` | `"off"`).
+    #[serde(default = "default_tracking_prevention")]
+    pub tracking_prevention_level: String,
+    /// Advertise W3C Global Privacy Control (`navigator.globalPrivacyControl = true`). Default: `true`.
+    #[serde(default = "default_true")]
+    pub global_privacy_control: bool,
 }
 
 fn default_lang() -> String {
@@ -86,6 +201,10 @@ fn default_theme() -> String {
     "dark".to_string()
 }
 
+fn default_tracking_prevention() -> String {
+    "balanced".to_string()
+}
+
 pub fn normalize_host_key(raw: &str) -> String {
     let trimmed = raw.trim().to_ascii_lowercase();
     let host_part = if trimmed.contains("://") {
@@ -109,6 +228,39 @@ pub fn normalize_host_key(raw: &str) -> String {
         .to_string()
 }
 
+fn is_local_or_lan_host(host: &str) -> bool {
+    let h = host.trim().trim_matches(['[', ']']).to_ascii_lowercase();
+    if h.is_empty()
+        || h == "localhost"
+        || h.ends_with(".localhost")
+        || h.ends_with(".local")
+        || h.ends_with(".lan")
+        || h.ends_with(".internal")
+        || h.ends_with(".home.arpa")
+        || !h.contains('.')
+    {
+        return true;
+    }
+    if let Ok(ip) = h.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => {
+                v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xC0) == 64)
+            }
+            IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || (v6.segments()[0] & 0xfe00) == 0xfc00
+                    || (v6.segments()[0] & 0xffc0) == 0xfe80
+            }
+        };
+    }
+    false
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -128,6 +280,11 @@ impl Default for AppSettings {
             theme: default_theme(),
             mcp_enabled: false,
             malware_smartscreen_guard: true,
+            https_first_mode: true,
+            http_allow_hosts: Vec::new(),
+            site_permissions: HashMap::new(),
+            tracking_prevention_level: default_tracking_prevention(),
+            global_privacy_control: true,
         }
     }
 }
@@ -135,7 +292,10 @@ impl Default for AppSettings {
 impl AppSettings {
     pub fn effective_home_url(&self) -> String {
         let trimmed = self.custom_home_url.trim();
-        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("banana://newtab") {
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("banana://newtab")
+            || trimmed.eq_ignore_ascii_case("shawn://newtab")
+        {
             "banana://newtab".to_string()
         } else {
             trimmed.to_string()
@@ -164,6 +324,12 @@ impl AppSettings {
                 if !matches!(parsed.theme.as_str(), "dark" | "light" | "system") {
                     parsed.theme = "dark".to_string();
                 }
+                if !matches!(
+                    parsed.tracking_prevention_level.as_str(),
+                    "balanced" | "strict" | "off"
+                ) {
+                    parsed.tracking_prevention_level = "balanced".to_string();
+                }
                 parsed.popup_allow_hosts = parsed
                     .popup_allow_hosts
                     .into_iter()
@@ -172,6 +338,27 @@ impl AppSettings {
                     .collect();
                 parsed.popup_allow_hosts.sort();
                 parsed.popup_allow_hosts.dedup();
+
+                parsed.http_allow_hosts = parsed
+                    .http_allow_hosts
+                    .into_iter()
+                    .map(|h| normalize_host_key(&h))
+                    .filter(|h| !h.is_empty())
+                    .collect();
+                parsed.http_allow_hosts.sort();
+                parsed.http_allow_hosts.dedup();
+
+                let mut clean_perms = HashMap::new();
+                for (raw_host, mut pol) in parsed.site_permissions.into_iter().take(500) {
+                    let key = normalize_host_key(&raw_host);
+                    if !key.is_empty() {
+                        pol.sanitize();
+                        if !pol.is_default() {
+                            clean_perms.insert(key, pol);
+                        }
+                    }
+                }
+                parsed.site_permissions = clean_perms;
                 return parsed;
             }
         }
@@ -183,8 +370,11 @@ impl AppSettings {
     pub fn save(&self, data_dir: &PathBuf) {
         let _ = fs::create_dir_all(data_dir);
         let path = data_dir.join("settings.json");
+        let tmp_path = data_dir.join("settings.json.tmp");
         if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(path, json);
+            if fs::write(&tmp_path, json).is_ok() {
+                let _ = fs::rename(&tmp_path, &path);
+            }
         }
     }
 
@@ -219,5 +409,109 @@ impl AppSettings {
             }
             Some((key, true))
         }
+    }
+
+    pub fn is_http_host_allowed(&self, raw_url_or_host: &str) -> bool {
+        let key = normalize_host_key(raw_url_or_host);
+        if key.is_empty() {
+            return false;
+        }
+        self.http_allow_hosts.iter().any(|h| *h == key)
+    }
+
+    pub fn toggle_http_allow_host(&mut self, raw_url_or_host: &str) -> Option<(String, bool)> {
+        let key = normalize_host_key(raw_url_or_host);
+        if key.is_empty() {
+            return None;
+        }
+        if let Some(pos) = self.http_allow_hosts.iter().position(|h| *h == key) {
+            self.http_allow_hosts.remove(pos);
+            Some((key, false))
+        } else {
+            if self.http_allow_hosts.len() < 200 {
+                self.http_allow_hosts.push(key.clone());
+                self.http_allow_hosts.sort();
+                self.http_allow_hosts.dedup();
+            }
+            Some((key, true))
+        }
+    }
+
+    /// Returns an upgraded `https://` URL when HTTPS-First mode is active and `raw_url` targets
+    /// a public `http://` site that is not localhost/LAN and not explicitly exempted by the user.
+    pub fn maybe_upgrade_http_url(&self, raw_url: &str) -> Option<String> {
+        if !self.https_first_mode {
+            return None;
+        }
+        let Ok(mut parsed) = url::Url::parse(raw_url.trim()) else {
+            return None;
+        };
+        if parsed.scheme() != "http" {
+            return None;
+        }
+        // Preserve explicit non-80 HTTP ports (e.g. dev/admin appliances on :8080)
+        if let Some(port) = parsed.port() {
+            if port != 80 {
+                return None;
+            }
+        }
+        let Some(host) = parsed.host_str() else {
+            return None;
+        };
+        if is_local_or_lan_host(host) || self.is_http_host_allowed(host) {
+            return None;
+        }
+        if parsed.set_scheme("https").is_ok() {
+            let _ = parsed.set_port(None);
+            Some(parsed.into())
+        } else {
+            None
+        }
+    }
+
+    pub fn policy_for_host(&self, raw_url_or_host: &str) -> SitePermissionPolicy {
+        let key = normalize_host_key(raw_url_or_host);
+        if key.is_empty() {
+            return SitePermissionPolicy::default();
+        }
+        self.site_permissions
+            .get(&key)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn set_site_permission(
+        &mut self,
+        raw_url_or_host: &str,
+        permission: &str,
+        decision: &str,
+    ) -> Option<(String, SitePermissionPolicy)> {
+        let key = normalize_host_key(raw_url_or_host);
+        if key.is_empty() {
+            return None;
+        }
+        let mut pol = self
+            .site_permissions
+            .get(&key)
+            .cloned()
+            .unwrap_or_default();
+        if !pol.set_decision(permission, decision) {
+            return None;
+        }
+        if pol.is_default() {
+            self.site_permissions.remove(&key);
+        } else if self.site_permissions.len() < 500 || self.site_permissions.contains_key(&key) {
+            self.site_permissions.insert(key.clone(), pol.clone());
+        }
+        Some((key, pol))
+    }
+
+    pub fn reset_site_permissions(&mut self, raw_url_or_host: &str) -> Option<String> {
+        let key = normalize_host_key(raw_url_or_host);
+        if key.is_empty() {
+            return None;
+        }
+        self.site_permissions.remove(&key);
+        Some(key)
     }
 }

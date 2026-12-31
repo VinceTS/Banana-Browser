@@ -1,5 +1,5 @@
-/// Embedded zero-blur (0% GPU idle) Chrome Material You HTML/CSS/JS shell for Banana Browser v0.8.0.
-/// Features a frameless Win32/macOS tab-titlebar, connected Material folder tabs with real favicons,
+/// Embedded zero-blur (0% GPU idle) Chrome Material You HTML/CSS/JS shell for Shawn.
+/// Features a frameless Win32 tab-titlebar, connected Material folder tabs with real favicons,
 /// 100% crisp monochrome SVG vector icons, a 999px Pill Omnibox, right-aligned 372px Chrome Popover /
 /// Side Panel menus (zero full-width dead space, zero white scrollbars), 1-Click Secure DNS (DoH + ECH),
 /// and a clean minimalist Chrome-style New Tab page.
@@ -7,8 +7,9 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src https: http: data:; font-src 'self' data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none';">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Banana Browser Shell</title>
+<title>Shawn</title>
 <style>
   :root {
     color-scheme: dark;
@@ -27,13 +28,13 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     --text-muted: #A6A9AE;
     --text-dim: #767A80;
     --icon-fg: #C4C7C5;
-    --banana: #F5C518;
-    --banana-hover: #FFD43B;
-    --banana-soft: rgba(245, 197, 24, 0.14);
+    --banana: #38BDF8;
+    --banana-hover: #7DD3FC;
+    --banana-soft: rgba(56, 189, 248, 0.16);
     --emerald: #34D399;
     --emerald-soft: rgba(52, 211, 153, 0.14);
-    --blue-focus: #8AB4F8;
-    --blue-soft: rgba(138, 180, 248, 0.15);
+    --blue-focus: #60A5FA;
+    --blue-soft: rgba(59, 130, 246, 0.16);
     --crimson: #E81123;
     --mono: 'Cascadia Mono', 'JetBrains Mono', Consolas, monospace;
     --sans: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
@@ -86,9 +87,9 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     --text-muted: #5F6368;
     --text-dim: #80868B;
     --icon-fg: #444746;
-    --banana: #B45309;
-    --banana-hover: #92400E;
-    --banana-soft: rgba(245, 158, 11, 0.15);
+    --banana: #2563EB;
+    --banana-hover: #1D4ED8;
+    --banana-soft: rgba(37, 99, 235, 0.13);
     --emerald: #059669;
     --emerald-soft: rgba(5, 150, 105, 0.13);
     --blue-focus: #1A73E8;
@@ -616,17 +617,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   body.is-maximized .resize-nw,
   body.is-maximized .resize-ne,
   body.is-maximized .resize-w,
-  body.is-maximized .resize-e,
-  body.is-macos .resize-n,
-  body.is-macos .resize-nw,
-  body.is-macos .resize-ne,
-  body.is-macos .resize-w,
-  body.is-macos .resize-e,
-  body.is-macos .win-controls { display: none !important; }
-
-  /* macOS Native Traffic Lights Left Inset */
-  body.is-macos .tab-row { padding-left: 78px; }
-  body.is-macos .tabs-strip { max-width: calc(100vw - 208px); }
+  body.is-maximized .resize-e { display: none !important; }
 
   /* ================= ROW 1: FRAMELESS CHROME TAB STRIP (38px) ================= */
   .tab-row {
@@ -1558,7 +1549,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   }
   .pill-btn.cta-gold {
     background: var(--banana-soft);
-    border-color: rgba(245, 197, 24, 0.48);
+    border-color: rgba(56, 189, 248, 0.45);
     color: var(--banana);
   }
   .pill-btn.active-green {
@@ -1567,9 +1558,9 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     color: var(--emerald);
   }
   .update-ready-pill {
-    background: var(--banana);
-    border-color: var(--banana);
-    color: #111318 !important;
+    background: #2563EB;
+    border-color: #2563EB;
+    color: #FFFFFF !important;
     font-weight: 700;
   }
 
@@ -2301,7 +2292,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     </button>
 
     <div class="titlebar-drag" id="titlebar-drag">
-      <button class="status-chip" id="mcp-active-pill" style="display:none;border-color:rgba(52,211,153,0.45);color:var(--emerald)" onclick="event.stopPropagation(); sendCmd({type:'toggle_deck', tab:'mcp'})" title="Bab AI MCP Bridge Active — Click to manage Profile AI Firewall">
+      <button class="status-chip" id="mcp-active-pill" style="display:none;border-color:rgba(52,211,153,0.45);color:var(--emerald)" onclick="event.stopPropagation(); sendCmd({type:'toggle_deck', tab:'mcp'})" title="Shawn AI MCP Bridge Active — Click to manage Profile AI Firewall">
         🤖 MCP
       </button>
       <button class="status-chip" id="undo-btn" style="display:none" onclick="event.stopPropagation(); sendCmd({type:'undo_close_tab'})"></button>
@@ -2358,12 +2349,14 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     </button>
 
     <div class="url-wrap">
-      <button class="omni-icon-btn omni-site-btn" id="shield-pill" onclick="sendCmd({type:'toggle_deck', tab:'shield'})" title="Banana Shield & 1-Click Secure DNS">
+      <button class="omni-icon-btn omni-site-btn" id="shield-pill" onclick="sendCmd({type:'toggle_deck', tab:'shield'})" title="Shawn Shield & 1-Click Secure DNS">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
           <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
         </svg>
         <span id="shield-count" style="display:none">0</span>
       </button>
+
+      <button class="omni-icon-btn" id="conn-sec-pill" style="display:none;width:auto;padding:0 6px;gap:3px;font-size:10.5px;font-weight:600;border-radius:999px" onclick="sendCmd({type:'toggle_deck', tab:'shield'})" title="Connection Security & Site Permissions"></button>
 
       <input id="url-input" type="text" spellcheck="false" autocomplete="off"
         placeholder="Search Google or type a URL" />
@@ -2435,7 +2428,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       <div class="profile-ring" id="profile-ring">P</div>
     </button>
 
-    <button class="chrome-icon-btn" id="menu-btn" onclick="sendCmd({type:'toggle_deck', tab:'menu'})" title="Customize and Control Banana Browser">
+    <button class="chrome-icon-btn" id="menu-btn" onclick="sendCmd({type:'toggle_deck', tab:'menu'})" title="Customize and Control Shawn">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
         <circle cx="12" cy="5" r="1.75"></circle>
         <circle cx="12" cy="12" r="1.75"></circle>
@@ -2485,7 +2478,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
             <polyline points="12 19 5 12 12 5"></polyline>
           </svg>
         </button>
-        <span class="popover-title" id="popover-title">Banana Browser</span>
+        <span class="popover-title" id="popover-title">Shawn</span>
       </div>
       <button class="chrome-icon-btn" style="width:26px;height:26px" onclick="sendCmd({type:'close_deck'})" title="Close (Esc)">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
@@ -2536,7 +2529,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
           <button class="cmenu-item" onclick="openSubPane('mcp')">
             <span class="cmenu-left">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="12" rx="3"/><path d="M12 3v5"/><circle cx="12" cy="3" r="1"/><circle cx="9" cy="14" r="1.3"/><circle cx="15" cy="14" r="1.3"/></svg>
-              <span data-i18n="deck_mcp">Bab AI Agent (MCP)</span>
+              <span data-i18n="deck_mcp">Shawn AI Agent (MCP)</span>
             </span>
             <span class="cmenu-badge" id="menu-badge-mcp">OFF</span>
           </button>
@@ -2544,7 +2537,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
           <button class="cmenu-item" onclick="openSubPane('bookmarks')">
             <span class="cmenu-left">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
-              <span data-i18n="deck_bookmarks">Bookmarks & Brave Import</span>
+              <span data-i18n="deck_bookmarks">Bookmarks & Edge Import</span>
             </span>
             <span class="cmenu-badge" id="menu-badge-bm">0</span>
           </button>
@@ -2652,7 +2645,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
           <button class="cmenu-item" onclick="openSubPane('updates')">
             <span class="cmenu-left">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
-              <span data-i18n="deck_updates">About Banana Browser</span>
+              <span data-i18n="deck_updates">About Shawn</span>
             </span>
             <span class="cmenu-badge" id="menu-badge-ver">v0.8.0</span>
           </button>
@@ -2806,7 +2799,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         <div class="deck-stack">
           <div class="deck-card">
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
-              <span style="font-weight:600;font-size:12.5px" data-i18n="shield_status">Banana Ad & Phishing Shield</span>
+              <span style="font-weight:600;font-size:12.5px" data-i18n="shield_status">Shawn Ad & Phishing Shield</span>
               <button class="pill-btn active-green" style="height:24px;font-size:11px;padding:0 10px" id="btn-toggle-shield" onclick="sendCmd({type:'toggle_shield'})">ENABLED</button>
             </div>
             <div class="mini-stat-grid">
@@ -2834,7 +2827,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
               <div style="display:flex;align-items:center;gap:6px">
                 <span style="font-weight:600;font-size:12.5px" id="popup-shield-hdr">Smart Popup Shield</span>
-                <span id="sh-stat-popups-badge" style="font-size:10px;font-family:var(--mono);font-weight:700;color:#F5C518;background:var(--banana-soft);padding:1px 7px;border-radius:999px">0</span>
+                <span id="sh-stat-popups-badge" style="font-size:10px;font-family:var(--mono);font-weight:700;color:var(--banana);background:var(--banana-soft);padding:1px 7px;border-radius:999px">0</span>
               </div>
               <button type="button" class="pill-btn" style="height:22px;padding:0 8px;font-size:10.5px;display:none" id="btn-popup-site-toggle" onclick="sendCmd({type:'toggle_popup_whitelist_current'})">Allow Site</button>
             </div>
@@ -2857,14 +2850,66 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
             <div id="popup-allow-wrap" style="display:none;margin-top:7px;flex-wrap:wrap;gap:4px"></div>
           </div>
 
-          <!-- MALWARE & WINDOWS DEFENDER SMARTSCREEN + MARK-OF-THE-WEB GUARD -->
+          <!-- MALWARE, SMARTSCREEN, HTTPS-FIRST & LIVE PHISHING FEED -->
           <div class="deck-card">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
               <span style="font-weight:600;font-size:12.5px" id="smartscreen-hdr">Malware &amp; SmartScreen Guard</span>
               <button type="button" class="pill-btn active-green" style="height:23px;font-size:10.5px;padding:0 10px" id="btn-toggle-smartscreen" onclick="sendCmd({type:'toggle_smartscreen_guard'})">ENABLED</button>
             </div>
             <div class="sub-metric" id="smartscreen-desc" style="margin-top:4px;line-height:1.4">
-              OS Evergreen WebView2 zero-day security + Windows SmartScreen &amp; Mark-of-the-Web (Zone.Identifier) scan on every downloaded file.
+              OS Evergreen WebView2 zero-day security + CRLSets + Windows SmartScreen &amp; Mark-of-the-Web scan on every downloaded file.
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:8px;padding-top:8px;border-top:1px solid var(--chrome-border)">
+              <div>
+                <div style="font-weight:600;font-size:12px" id="https-first-hdr">HTTPS-First Mode</div>
+                <div style="font-size:10.5px;color:var(--text-muted)" id="https-first-desc">Auto-upgrade public HTTP links to encrypted HTTPS</div>
+              </div>
+              <button type="button" class="pill-btn active-green" style="height:23px;font-size:10.5px;padding:0 10px" id="btn-toggle-https-first" onclick="sendCmd({type:'toggle_https_first'})">ON</button>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:7px;padding-top:7px;border-top:1px solid var(--chrome-border)">
+              <span style="font-size:11px;color:var(--text-muted)" id="phish-feed-lbl">Phishing Feed: 0 domains</span>
+              <button type="button" class="pill-btn" style="height:22px;padding:0 8px;font-size:10.5px" id="btn-sync-threat-feed" onclick="sendCmd({type:'refresh_threat_feed'})">Sync Feed</button>
+            </div>
+          </div>
+
+          <!-- PER-SITE PERMISSION FIREWALL (CAMERA, MIC, LOCATION, NOTIFICATIONS, CLIPBOARD) -->
+          <div class="deck-card" id="site-perms-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+              <span style="font-weight:600;font-size:12.5px" id="site-perms-hdr">Site Permissions Firewall</span>
+              <button type="button" class="pill-btn" style="height:21px;padding:0 7px;font-size:10px;display:none" id="btn-reset-site-perms" onclick="resetCurrentSitePermissions()">Reset</button>
+            </div>
+            <div class="sub-metric" id="site-perms-host-lbl" style="margin-top:3px">Open a website to manage Camera, Mic, Location, Notifications &amp; Clipboard</div>
+            <div id="site-perms-grid" style="display:none;flex-direction:column;gap:5px;margin-top:8px"></div>
+            <div id="site-http-exempt-wrap" style="display:none;margin-top:7px;padding-top:7px;border-top:1px solid var(--chrome-border);align-items:center;justify-content:space-between;gap:6px">
+              <span style="font-size:10.5px;color:var(--text-muted)" id="site-http-exempt-lbl">Legacy HTTP Exemption</span>
+              <button type="button" class="pill-btn" style="height:21px;padding:0 8px;font-size:10px" id="btn-toggle-http-allow" onclick="sendCmd({type:'toggle_http_allow_current'})">Allow HTTP</button>
+            </div>
+          </div>
+
+          <!-- P2 PRIVACY HARDENING: TRACKING PREVENTION, GPC & 1-CLICK PANIC WIPE -->
+          <div class="deck-card" id="p2-privacy-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px">
+              <span style="font-weight:600;font-size:12.5px" id="p2-tp-hdr">Tracking Prevention &amp; Privacy</span>
+              <span class="cmenu-badge green" id="p2-isolation-badge">Strict Origin</span>
+            </div>
+            <div class="sub-metric" id="p2-tp-desc" style="margin-bottom:7px;line-height:1.38">
+              Native WebView2 third-party tracker blocking + Strict Origin Isolation (0 MB extra RAM).
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin-bottom:8px" id="tp-level-grid">
+              <button type="button" class="pill-btn" style="height:24px;font-size:10.5px;padding:0" data-tp="off" onclick="sendCmd({type:'set_tracking_prevention', level:'off'})" id="btn-tp-off">Off</button>
+              <button type="button" class="pill-btn active-green" style="height:24px;font-size:10.5px;padding:0" data-tp="balanced" onclick="sendCmd({type:'set_tracking_prevention', level:'balanced'})" id="btn-tp-balanced">Balanced</button>
+              <button type="button" class="pill-btn" style="height:24px;font-size:10.5px;padding:0" data-tp="strict" onclick="sendCmd({type:'set_tracking_prevention', level:'strict'})" id="btn-tp-strict">Strict</button>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding-top:7px;border-top:1px solid var(--chrome-border)">
+              <div>
+                <div style="font-weight:600;font-size:11.5px" id="p2-gpc-hdr">Global Privacy Control (GPC)</div>
+                <div style="font-size:10.5px;color:var(--text-muted)" id="p2-gpc-desc">Signal websites Do Not Sell/Share data</div>
+              </div>
+              <button type="button" class="pill-btn active-green" style="height:23px;font-size:10.5px;padding:0 10px" id="btn-toggle-gpc" onclick="sendCmd({type:'toggle_gpc'})">ON</button>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:7px;padding-top:7px;border-top:1px solid var(--chrome-border)">
+              <span style="font-size:11px;color:var(--text-muted)" id="p2-panic-desc">Emergency wipe cookies, cache &amp; history</span>
+              <button type="button" class="pill-btn" style="height:23px;font-size:10.5px;padding:0 9px;color:#F87171;border-color:rgba(248,113,113,0.4)" id="btn-panic-wipe" onclick="triggerPanicWipeConfirm(this)">Panic Wipe</button>
             </div>
           </div>
 
@@ -2929,6 +2974,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
             <h4 data-i18n="upd_current_lbl">Installed Version</h4>
             <div class="big-metric" id="upd-cur-ver">v0.8.0</div>
             <div class="sub-metric" id="upd-channel-lbl" data-i18n="upd_channel">Channel: GitHub Open-Source Releases (TLS 1.3)</div>
+            <div class="sub-metric" id="upd-auth-badge" style="margin-top:3px;font-family:var(--mono);font-size:10.5px"></div>
           </div>
           <div class="deck-card">
             <h4 data-i18n="upd_status_lbl">Update Status</h4>
@@ -3021,28 +3067,33 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
             </div>
           </div>
 
-          <!-- 1-Click Migration from Brave / Chrome / Edge / HTML -->
+          <!-- 1-Click Migration from Microsoft Edge / Chrome / Brave / HTML -->
           <div class="deck-card">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px">
-              <span style="font-weight:600;font-size:12.5px" data-i18n="bm_import_hdr">Import from Brave / Chrome / Edge</span>
+              <span style="font-weight:600;font-size:12.5px" data-i18n="bm_import_hdr">Import from Microsoft Edge / Chrome / Brave</span>
               <div style="display:flex;gap:4px">
                 <button class="pill-btn" style="height:22px;padding:0 7px;font-size:10.5px" id="btn-toggle-bm-compact" onclick="sendCmd({type:'toggle_compact_bookmarks_bar'})">Icons: OFF</button>
                 <button class="pill-btn" style="height:22px;padding:0 8px;font-size:10.5px" id="btn-toggle-bm-bar" onclick="sendCmd({type:'toggle_bookmarks_bar'})">Bar: ON</button>
               </div>
             </div>
             <div class="sub-metric" style="margin-bottom:8px;line-height:1.38" data-i18n="bm_import_sub">
-              1-click import of Bookmarks, Folders, Extra Profiles, Brave Shield custom rules, Search &amp; Secure DNS.
+              1-click import of Favorites/Bookmarks, Folders, Extra Profiles, Search &amp; Secure DNS from Microsoft Edge, Chrome, or Brave.
             </div>
+
+            <button type="button" id="import-edge-btn" class="pill-btn cta-gold" style="width:100%;height:30px;font-size:11.5px;font-weight:650;margin-bottom:8px;justify-content:center;gap:6px" onclick="triggerBrowserImport('edge')">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span id="import-edge-btn-lbl">1-Click Import from Microsoft Edge</span>
+            </button>
 
             <div id="detected-browsers-list" style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px"></div>
 
             <label style="display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--text-muted);cursor:pointer;margin-bottom:8px">
-              <input type="checkbox" id="chk-import-profiles" checked style="accent-color:#8AB4F8" />
+              <input type="checkbox" id="chk-import-profiles" checked style="accent-color:#38BDF8" />
               <span data-i18n="bm_import_profiles_chk">Also import extra profiles as isolated Containers</span>
             </label>
 
             <div style="display:flex;gap:6px">
-              <input id="import-custom-path" type="text" class="editor-field" style="flex:1;height:27px;font-size:11px;font-family:var(--mono)" placeholder="Or paste bookmarks.html / User Data path..." />
+              <input id="import-custom-path" type="text" class="editor-field" style="flex:1;height:27px;font-size:11px;font-family:var(--mono)" placeholder="Or paste Edge favorites.html / User Data path..." />
               <button class="pill-btn cta-gold" style="height:27px;padding:0 10px;font-size:11px" onclick="submitCustomBrowserImport()"><span data-i18n="btn_import_file">Import</span></button>
             </div>
             <div id="import-status-msg" style="font-size:11px;font-family:var(--mono);color:var(--emerald);margin-top:6px;line-height:1.35"></div>
@@ -3077,12 +3128,12 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         </div>
       </div>
 
-      <!-- PANE 9: BAB AI AGENT (MCP) & PROFILE-SCOPED FIREWALL -->
+      <!-- PANE 9: SHAWN AI AGENT (MCP) & PROFILE-SCOPED FIREWALL -->
       <div id="pane-mcp" style="display:none">
         <div class="deck-stack">
           <div class="deck-card">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
-              <span style="font-weight:650;font-size:12.5px" id="mcp-status-hdr">🤖 Bab AI MCP Bridge</span>
+              <span style="font-weight:650;font-size:12.5px" id="mcp-status-hdr">🤖 Shawn AI MCP Bridge</span>
               <button type="button" class="pill-btn" style="height:25px;font-size:11px;padding:0 12px" id="btn-toggle-mcp" onclick="sendCmd({type:'toggle_mcp_bridge'})">OFF</button>
             </div>
             <div class="sub-metric" id="mcp-status-sub" style="line-height:1.42">
@@ -3094,14 +3145,14 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
                 <div class="mini-stat-val" style="font-size:12.5px;font-family:var(--mono)" id="mcp-val-port">OFF</div>
               </div>
               <div class="mini-stat">
-                <div class="mini-stat-lbl" id="mcp-lbl-calls">AI Calls / Blocked</div>
+                <div class="mini-stat-lbl" id="mcp-lbl-calls">Calls / Blocked</div>
                 <div class="mini-stat-val" style="font-size:12.5px;font-family:var(--mono);color:var(--emerald)" id="mcp-val-calls">0 / 0</div>
               </div>
             </div>
           </div>
 
           <div class="deck-card">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:5px">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px">
               <span style="font-weight:650;font-size:12px" id="mcp-fw-hdr">🛡️ Profile AI Firewall</span>
               <button type="button" class="pill-btn cta-gold" style="height:22px;padding:0 9px;font-size:10.5px" id="btn-create-ai-prof" onclick="sendCmd({type:'create_ai_worker_profile'})">+ 🤖 AI Worker</button>
             </div>
@@ -3126,17 +3177,29 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     </div>
   </div>
 
-  <!-- ================= CLEAN MINIMALIST CHROME NEW TAB ================= -->
+  <!-- ================= CLEAN MINIMALIST SHAWN NEW TAB ================= -->
   <div class="canvas-stage visible" id="newtab-stage">
     <div class="hero-box">
       <div class="nt-brand">
         <div class="hero-logo">
-          <svg width="24" height="24" viewBox="0 0 240 240" fill="none">
-            <path d="M120 20L200 55V118C200 170 166 206 120 223C74 206 40 170 40 118V55L120 20Z" stroke="#F5C518" stroke-width="14"/>
-            <path d="M88 156C126 164 161 131 159 83C144 112 118 131 82 131C72 131 67 147 88 156Z" fill="#F5C518"/>
+          <svg id="shawn-logo-svg" width="32" height="32" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="shawnBgGrad" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#1E3A8A"/>
+                <stop offset="55%" stop-color="#0F172A"/>
+                <stop offset="100%" stop-color="#0B1224"/>
+              </linearGradient>
+              <linearGradient id="shawnSGrad" x1="16" y1="10" x2="48" y2="54" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#38BDF8"/>
+                <stop offset="50%" stop-color="#3B82F6"/>
+                <stop offset="100%" stop-color="#1D4ED8"/>
+              </linearGradient>
+            </defs>
+            <rect x="3" y="3" width="58" height="58" rx="16" fill="url(#shawnBgGrad)" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="2"/>
+            <path d="M44.5 21.5C44.5 16.2 39.2 13 32 13C24.5 13 19.5 16.8 19.5 22.3C19.5 27.9 24.4 30.3 32.8 32.2C40.1 33.9 45.5 36.2 45.5 42.4C45.5 48.6 39.9 52.5 31.8 52.5C24.1 52.5 18.8 49 18.5 43.2" stroke="url(#shawnSGrad)" stroke-width="7.2" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
         </div>
-        <span class="nt-brand-title">Banana Browser</span>
+        <span class="nt-brand-title">Shawn</span>
       </div>
 
       <div style="position:relative;width:100%;max-width:600px">
@@ -3238,7 +3301,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       <div id="hp-homeurl-form" style="display:none;flex-direction:column;gap:9px">
         <div style="font-size:11.5px;color:var(--text-muted);line-height:1.4" id="hp-homeurl-sub">Choose what opens when you click the Home button on the toolbar:</div>
         <div style="display:flex;gap:6px">
-          <button type="button" class="pill-btn" style="flex:1" id="hp-mode-speeddial" onclick="selectHomeUrlMode('speeddial')">Banana Speed Dial</button>
+          <button type="button" class="pill-btn" style="flex:1" id="hp-mode-speeddial" onclick="selectHomeUrlMode('speeddial')">Shawn Speed Dial</button>
           <button type="button" class="pill-btn" style="flex:1" id="hp-mode-custom" onclick="selectHomeUrlMode('custom')">Custom Website</button>
         </div>
         <div id="hp-custom-url-wrap" style="display:none;flex-direction:column;gap:7px">
@@ -3314,7 +3377,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   }
 
   const SVG_ICONS = {
-    banana: '<svg width="14" height="14" viewBox="0 0 240 240" fill="none"><path d="M120 20L200 55V118C200 170 166 206 120 223C74 206 40 170 40 118V55L120 20Z" stroke="#F5C518" stroke-width="18"/><path d="M88 156C126 164 161 131 159 83C144 112 118 131 82 131C72 131 67 147 88 156Z" fill="#F5C518"/></svg>',
+    banana: '<svg width="14" height="14" viewBox="0 0 64 64" fill="none"><rect x="4" y="4" width="56" height="56" rx="16" fill="#0F172A" stroke="#38BDF8" stroke-opacity="0.55" stroke-width="3"/><path d="M44 21.5C44 16.5 39 13.5 32 13.5C24.8 13.5 20 17 20 22.3C20 27.8 24.6 30.2 32.8 32.1C39.8 33.8 45 36.1 45 42.2C45 48.2 39.6 52 31.8 52C24.3 52 19.2 48.6 18.8 43" stroke="#38BDF8" stroke-width="7.5" stroke-linecap="round"/></svg>',
     play: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#F87171" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="4"/><polygon points="10 9 15 12 10 15 10 9" fill="#F87171" stroke="none"/></svg>',
     music: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#38BDF8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>',
     code: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#E3E3E3" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
@@ -3343,7 +3406,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     en: [
       { url: 'https://www.youtube.com', svg: 'play', tag: '4K60 · 0 Ads', name: 'YouTube', host: 'youtube.com' },
       { url: 'https://www.tiktok.com', svg: 'music', tag: '1-Click MP4', name: 'TikTok Feed', host: 'tiktok.com' },
-      { url: 'https://github.com/duongbirken2510/Banana-Browser', svg: 'code', tag: 'MIT Repo', name: 'Banana GitHub', host: 'github.com' },
+      { url: 'https://github.com/VinceTS/Banana-Browser', svg: 'code', tag: 'MIT Repo', name: 'Shawn GitHub', host: 'github.com' },
       { url: 'https://en.wikipedia.org/wiki/Rust_(programming_language)', svg: 'book', tag: 'Alt+A EN↔VI', name: 'Wikipedia', host: 'en.wikipedia.org' },
       { url: 'https://news.ycombinator.com', svg: 'globe', tag: 'Tech News', name: 'Hacker News', host: 'news.ycombinator.com' },
       { url: 'https://medium.com', svg: 'book', tag: 'DoH Ready', name: 'Medium', host: 'medium.com' },
@@ -3357,7 +3420,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       { url: 'https://chat.zalo.me', svg: 'chat', tag: 'Đa Tài Khoản', name: 'Zalo Web', host: 'chat.zalo.me' },
       { url: 'https://banhang.shopee.vn', svg: 'store', tag: 'Multi-Shop', name: 'Shopee Seller', host: 'banhang.shopee.vn' },
       { url: 'https://medium.com', svg: 'book', tag: '1-Click DoH', name: 'Medium', host: 'medium.com' },
-      { url: 'https://github.com/duongbirken2510/Banana-Browser', svg: 'code', tag: 'Mã Nguồn Mở', name: 'Banana GitHub', host: 'github.com' },
+      { url: 'https://github.com/VinceTS/Banana-Browser', svg: 'code', tag: 'Mã Nguồn Mở', name: 'Shawn GitHub', host: 'github.com' },
       { url: 'https://vietcombank-verify-login.com/xac-minh', svg: 'shield', tag: 'Chống Lừa Đảo', name: 'Test Phishing', host: 'Chặn <0.01ms' }
     ]
   };
@@ -3365,7 +3428,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   const I18N = {
     en: {
       url_ph: 'Search Google or type a URL',
-      menu_title: 'Banana Browser',
+      menu_title: 'Shawn',
       menu_new_tab: 'New Tab',
       menu_private_tab: 'New Private Tab',
       badge_ephemeral: '0 Trace',
@@ -3375,18 +3438,18 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       menu_lang: 'UI Language',
       deck_tabs: 'Open Tabs Search',
       deck_containers: 'Profiles & Proxy',
-      deck_mcp: 'Bab AI Agent (MCP)',
-      deck_bookmarks: 'Bookmarks & Folders',
+      deck_mcp: 'Shawn AI Agent (MCP)',
+      deck_bookmarks: 'Bookmarks & Edge Import',
       deck_history: 'Browsing History',
       deck_media: 'Downloads & History',
       deck_ram: 'Memory Saver',
       deck_shield: 'Privacy Shield & DNS',
       deck_digest: 'Instant Page Digest',
-      deck_updates: 'About Banana Browser',
+      deck_updates: 'About Shawn',
       menu_set_default: 'Set as Default Browser',
       btn_set_default_short: 'Set Default Browser',
-      bm_import_hdr: '1-Click Import (Brave / Chrome / Edge)',
-      bm_import_sub: 'Imports Bookmarks, Folders, Extra Profiles, Brave Shield rules, Search & DoH. OS-encrypted passwords stay locked in Windows DPAPI / Keychain.',
+      bm_import_hdr: '1-Click Import (Edge / Chrome / Brave)',
+      bm_import_sub: 'Imports Favorites/Bookmarks, Folders, Extra Profiles, Search & DoH from Microsoft Edge, Chrome, or Brave. OS-encrypted passwords stay locked in Windows DPAPI.',
       bm_import_profiles_chk: 'Also create isolated Containers for extra profiles',
       btn_import_file: 'Import',
       search_engine_hdr: 'Default Omnibox Search Engine',
@@ -3396,7 +3459,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       btn_hib_bg: 'Sleep BG Tabs',
       gaming_cap: 'Hard Gaming RAM Cap',
       cap_hint: 'Auto-hibernates background tabs above limit',
-      shield_status: 'Banana Ad & Phishing Shield',
+      shield_status: 'Shawn Ad & Phishing Shield',
       stat_ads: 'Ads Blocked',
       stat_trackers: 'Trackers Cut',
       stat_params: 'URLs Cleaned',
@@ -3433,7 +3496,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     },
     vi: {
       url_ph: 'Tìm kiếm trên Google hoặc nhập địa chỉ web',
-      menu_title: 'Banana Browser',
+      menu_title: 'Shawn',
       menu_new_tab: 'Tab mới',
       menu_private_tab: 'Tab ẩn danh mới',
       badge_ephemeral: '0 Dấu vết',
@@ -3443,8 +3506,8 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       menu_lang: 'Ngôn ngữ giao diện',
       deck_tabs: 'Tất Cả Tab Đang Mở',
       deck_containers: 'Hồ Sơ & Proxy',
-      deck_mcp: 'Cổng Bab AI (MCP)',
-      deck_bookmarks: 'Dấu Trang & Thư Mục',
+      deck_mcp: 'Cổng Shawn AI (MCP)',
+      deck_bookmarks: 'Dấu Trang & Nhập Edge',
       deck_history: 'Lịch Sử Duyệt Web',
       deck_media: 'Tải Về & Lịch Sử',
       deck_ram: 'Tiết Kiệm Bộ Nhớ',
@@ -3453,8 +3516,8 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       deck_updates: 'Thông Tin & Cập Nhật',
       menu_set_default: 'Đặt làm trình duyệt mặc định',
       btn_set_default_short: 'Đặt Làm Mặc Định',
-      bm_import_hdr: 'Nhập 1-Chạm Từ Brave / Chrome / Edge',
-      bm_import_sub: 'Tự động nhập Dấu trang, Thư mục, Hồ sơ phụ, Luật chặn quảng cáo Brave, Tìm kiếm & DoH. Mật khẩu mã hóa phần cứng vẫn khóa an toàn trong Windows DPAPI / Keychain.',
+      bm_import_hdr: 'Nhập 1-Chạm Từ Edge / Chrome / Brave',
+      bm_import_sub: 'Tự động nhập Dấu trang (Favorites), Thư mục, Hồ sơ phụ, Tìm kiếm & DoH từ Microsoft Edge, Chrome, Brave. Mật khẩu vẫn khóa an toàn trong Windows DPAPI.',
       bm_import_profiles_chk: 'Tạo luôn Hồ sơ cô lập cho các Profile phụ',
       btn_import_file: 'Nhập',
       search_engine_hdr: 'Công Cụ Tìm Kiếm Mặc Định',
@@ -3464,7 +3527,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       btn_hib_bg: 'Ngủ Đông Tab Nền',
       gaming_cap: 'Khóa Trần RAM Gaming',
       cap_hint: 'Tự ngủ đông tab nền cũ khi vượt ngưỡng',
-      shield_status: 'Khiên Chặn Quảng Cáo & Lừa Đảo',
+      shield_status: 'Khiên Shawn Chặn QC & Lừa Đảo',
       stat_ads: 'Quảng cáo chặn',
       stat_trackers: 'Tracker đã cắt',
       stat_params: 'Link làm sạch',
@@ -3838,7 +3901,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     document.getElementById('hp-homeurl-sub').textContent = isEn
       ? 'Choose what opens when clicking the Home button (🏠) on the toolbar:'
       : 'Chọn trang sẽ mở khi anh bấm nút Home (🏠) trên thanh công cụ:';
-    document.getElementById('hp-mode-speeddial').textContent = isEn ? 'Banana Speed Dial (0 MB)' : 'Banana Speed Dial (0 MB)';
+    document.getElementById('hp-mode-speeddial').textContent = isEn ? 'Shawn Speed Dial (0 MB)' : 'Shawn Speed Dial (0 MB)';
     document.getElementById('hp-mode-custom').textContent = isEn ? 'Custom Website URL' : 'Đặt Link Trang Chủ Riêng';
     document.getElementById('hp-custom-home-inp').value = curCustom;
     document.getElementById('hp-open-startup-chk').checked = openStartup;
@@ -4138,6 +4201,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   }
 
   window.__bananaCloseOmniboxPopup = function() {
+    const wasOpen = activeOmniTarget !== null;
     activeOmniTarget = null;
     activeOmniItems = [];
     activeOmniSelectedIdx = -1;
@@ -4145,10 +4209,11 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     const heroDrop = document.getElementById('hero-suggest-dropdown');
     if (topDrop) topDrop.classList.remove('open');
     if (heroDrop) heroDrop.classList.remove('open');
-    if (document.body.classList.contains('live-web')) {
+    if (wasOpen || document.body.classList.contains('live-web')) {
       sendCmd({
-        type: 'sync_live_omnibox_popup',
-        payload_json: JSON.stringify({ open: false, items: [] })
+        type: 'set_omnibox_overlay',
+        open: false,
+        height_px: 0
       });
     }
   };
@@ -4179,28 +4244,6 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       return;
     }
 
-    if (isTop && isLiveWeb) {
-      if (topDrop) topDrop.classList.remove('open');
-      sendCmd({
-        type: 'sync_live_omnibox_popup',
-        payload_json: JSON.stringify({
-          open: true,
-          left: Math.round(rect.left),
-          width: Math.round(rect.width),
-          selected_index: activeOmniSelectedIdx,
-          items: activeOmniItems
-        })
-      });
-      return;
-    }
-
-    if (isTop) {
-      sendCmd({
-        type: 'sync_live_omnibox_popup',
-        payload_json: JSON.stringify({ open: false, items: [] })
-      });
-    }
-
     const box = isTop ? topDrop : heroDrop;
     const other = isTop ? heroDrop : topDrop;
     if (other) other.classList.remove('open');
@@ -4213,7 +4256,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     }
 
     const inpEl = document.getElementById(isTop ? 'url-input' : 'hero-search-input');
-    box.innerHTML = '';
+    box.textContent = '';
     activeOmniItems.forEach((it, idx) => {
       const row = document.createElement('div');
       row.className = 'omni-sug-row' + (idx === activeOmniSelectedIdx ? ' selected' : '');
@@ -4280,6 +4323,25 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       box.appendChild(row);
     });
     box.classList.add('open');
+
+    // Option A (Zero Extra RAM, Zero Webpage Exposure): expand privileged shell_webview height
+    // temporarily so #omni-suggest-dropdown renders natively inside shell_webview without clipping.
+    if (isTop && isLiveWeb) {
+      const dropBottom = Math.ceil(box.getBoundingClientRect().bottom + 14);
+      const topBarH = document.body.classList.contains('has-bm-bar') ? 110 : 82;
+      const neededOverlay = Math.max(0, Math.min(380, dropBottom - topBarH));
+      sendCmd({
+        type: 'set_omnibox_overlay',
+        open: neededOverlay > 0,
+        height_px: neededOverlay
+      });
+    } else if (isTop) {
+      sendCmd({
+        type: 'set_omnibox_overlay',
+        open: false,
+        height_px: 0
+      });
+    }
   }
 
   function attachOmniboxAutocomplete(inputId, targetKind) {
@@ -4397,11 +4459,10 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   attachOmniboxAutocomplete('url-input', 'top');
   attachOmniboxAutocomplete('hero-search-input', 'hero');
 
-  let isMacPlatform = /Mac|iPhone|iPod|iPad/i.test(navigator.platform || navigator.userAgent || '');
-  if (isMacPlatform) document.body.classList.add('is-macos');
+  let isMacPlatform = false;
 
   window.addEventListener('keydown', (e) => {
-    const primaryMod = isMacPlatform ? e.metaKey : e.ctrlKey;
+    const primaryMod = e.ctrlKey;
     if (e.key === 'Escape' && document.getElementById('hp-modal-backdrop').classList.contains('open')) {
       e.preventDefault();
       closeHomepageModal();
@@ -4933,8 +4994,8 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       nameSpan.style.cursor = (j.status === 'completed' && j.file_exists !== false) ? 'pointer' : 'default';
       nameSpan.title = j.save_path || j.filename;
       nameSpan.textContent = j.filename;
-      if (j.status === 'completed' && j.file_exists !== false && j.save_path) {
-        nameSpan.onclick = () => sendCmd({ type: 'open_downloaded_file', path: j.save_path });
+      if (j.status === 'completed' && j.file_exists !== false && j.id) {
+        nameSpan.onclick = () => sendCmd({ type: 'open_downloaded_file', id: j.id });
       }
       top.appendChild(nameSpan);
 
@@ -4961,14 +5022,14 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       right.style.flexShrink = '0';
 
       if (j.status === 'completed') {
-        if (j.file_exists !== false && j.save_path) {
+        if (j.file_exists !== false && j.id) {
           const playBtn = document.createElement('button');
           playBtn.className = 'pill-btn active-green';
           playBtn.style.height = '20px';
           playBtn.style.fontSize = '10px';
           playBtn.style.padding = '0 7px';
           playBtn.textContent = isEn ? 'Open' : 'Mở';
-          playBtn.onclick = () => sendCmd({ type: 'open_downloaded_file', path: j.save_path });
+          playBtn.onclick = () => sendCmd({ type: 'open_downloaded_file', id: j.id });
           right.appendChild(playBtn);
 
           const revBtn = document.createElement('button');
@@ -4978,7 +5039,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
           revBtn.style.padding = '0 6px';
           revBtn.title = j.save_path;
           revBtn.textContent = isEn ? 'Folder' : 'Vị trí';
-          revBtn.onclick = () => sendCmd({ type: 'reveal_downloaded_file', path: j.save_path });
+          revBtn.onclick = () => sendCmd({ type: 'reveal_downloaded_file', id: j.id });
           right.appendChild(revBtn);
         } else {
           const miss = document.createElement('span');
@@ -5043,7 +5104,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         const barFill = document.createElement('div');
         barFill.style.height = '100%';
         barFill.style.width = `${Math.max(4, j.progress_pct || 4)}%`;
-        barFill.style.background = 'linear-gradient(90deg, #F5C518, #34D399)';
+        barFill.style.background = 'linear-gradient(90deg, #38BDF8, #34D399)';
         barBg.appendChild(barFill);
         wrap.appendChild(barBg);
       }
@@ -5147,12 +5208,20 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
   };
 
   function profileShortCode(c, isEn) {
-    if (c.incognito) return SVG_ICONS.incognito;
     if (c.badge && c.badge.trim()) return c.badge.trim().slice(0, 2).toUpperCase();
     const label = (isEn ? c.name_en : c.name_vi) || 'P';
     if (c.id === 'shop1') return 'S1';
     if (c.id === 'shop2') return 'S2';
     return label.trim().charAt(0).toUpperCase();
+  }
+
+  function setProfileBadgeContent(el, c, isEn) {
+    if (!el) return;
+    if (c && c.incognito) {
+      el.innerHTML = SVG_ICONS.incognito;
+    } else {
+      el.textContent = profileShortCode(c, isEn);
+    }
   }
 
   const PROFILE_COLORS = ['#3B82F6', '#10B981', '#F97316', '#A855F7', '#EC4899', '#06B6D4', '#EAB308', '#6366F1'];
@@ -5258,14 +5327,20 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       editingProfileId = profileObj.id;
       selectedProfileColor = profileObj.color || PROFILE_COLORS[0];
       inp.value = isEn ? profileObj.name_en : profileObj.name_vi;
-      if (proxyInp) proxyInp.value = profileObj.proxy_url || '';
+      if (proxyInp) {
+        proxyInp.value = '';
+        proxyInp.dataset.hasSavedProxy = profileObj.proxy_badge ? '1' : '0';
+      }
       modeLbl.textContent = isEn ? 'Edit Profile' : 'Sửa Hồ sơ';
     } else {
       editingProfileId = null;
       const nextColorIdx = (lastState && lastState.containers) ? (lastState.containers.length % PROFILE_COLORS.length) : 0;
       selectedProfileColor = PROFILE_COLORS[nextColorIdx];
       inp.value = '';
-      if (proxyInp) proxyInp.value = '';
+      if (proxyInp) {
+        proxyInp.value = '';
+        proxyInp.dataset.hasSavedProxy = '0';
+      }
       modeLbl.textContent = isEn ? 'New Profile' : 'Tạo Hồ sơ mới';
     }
     if (proxyStatus) {
@@ -5276,9 +5351,15 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       ? 'Profile name (e.g. Shop 3, TikTok, Work)...'
       : 'Tên Hồ sơ (VD: Shop Giày, TikTok 2, Kế toán)...';
     if (proxyInp) {
-      proxyInp.placeholder = isEn
-        ? 'Optional Proxy: ip:port:user:pass or socks5://ip:port'
-        : 'Proxy tùy chọn: ip:port:user:pass hoặc socks5://ip:port';
+      if (profileObj && profileObj.proxy_badge) {
+        proxyInp.placeholder = isEn
+          ? `Saved: ${profileObj.proxy_badge} (blank = keep, "off" = remove)`
+          : `Đã lưu: ${profileObj.proxy_badge} (để trống = giữ nguyên, gõ "off" = xóa)`;
+      } else {
+        proxyInp.placeholder = isEn
+          ? 'Optional Proxy: ip:port:user:pass or socks5://ip:port'
+          : 'Proxy tùy chọn: ip:port:user:pass hoặc socks5://ip:port';
+      }
     }
     const testBtn = document.getElementById('btn-test-proxy');
     if (testBtn) {
@@ -5312,7 +5393,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       testBtn.disabled = true;
       testBtn.textContent = isEn ? 'Testing...' : 'Đang đo...';
     }
-    sendCmd({ type: 'test_proxy', proxy });
+    sendCmd({ type: 'test_proxy', proxy, profile_id: (!proxy && editingProfileId) ? editingProfileId : '' });
   }
 
   window.__bananaOnProxyTestResult = function(res) {
@@ -5334,13 +5415,16 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     const inp = document.getElementById('profile-name-input');
     const proxyInp = document.getElementById('profile-proxy-input');
     const name = (inp.value || '').trim();
-    const proxy = proxyInp ? (proxyInp.value || '').trim() : '';
+    const rawProxy = proxyInp ? (proxyInp.value || '').trim() : '';
+    const clearProxy = rawProxy.toLowerCase() === 'off' || rawProxy.toLowerCase() === 'none' || rawProxy.toLowerCase() === 'direct';
+    const proxy = clearProxy ? '' : rawProxy;
+    const keepProxy = !!(editingProfileId && !rawProxy && proxyInp && proxyInp.dataset.hasSavedProxy === '1');
     if (!name) {
       inp.focus();
       return;
     }
     if (editingProfileId) {
-      sendCmd({ type: 'update_container', id: editingProfileId, name, color: selectedProfileColor, proxy });
+      sendCmd({ type: 'update_container', id: editingProfileId, name, color: selectedProfileColor, proxy, keep_proxy: keepProxy });
     } else {
       sendCmd({ type: 'create_container', name, color: selectedProfileColor, proxy });
     }
@@ -5375,6 +5459,26 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       }
     }
   });
+
+  let panicWipeTimer = null;
+  function triggerPanicWipeConfirm(btn) {
+    const isEn = currentLang === 'en';
+    if (!btn) return;
+    if (btn.dataset.armed === '1') {
+      btn.dataset.armed = '0';
+      if (panicWipeTimer) { clearTimeout(panicWipeTimer); panicWipeTimer = null; }
+      btn.textContent = isEn ? 'Panic Wipe' : 'Xóa Khẩn Cấp';
+      sendCmd({ type: 'panic_clear_all_data' });
+      return;
+    }
+    btn.dataset.armed = '1';
+    btn.textContent = isEn ? 'Confirm Wipe?' : 'Xác nhận Xóa?';
+    if (panicWipeTimer) clearTimeout(panicWipeTimer);
+    panicWipeTimer = setTimeout(() => {
+      btn.dataset.armed = '0';
+      btn.textContent = isEn ? 'Panic Wipe' : 'Xóa Khẩn Cấp';
+    }, 4500);
+  }
 
   function triggerBrowserImport(sourceId) {
     const chk = document.getElementById('chk-import-profiles');
@@ -6133,8 +6237,8 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     if (!txt) return;
     const onCopied = () => {
       window.__bananaShowToast(kind === 'cli'
-        ? (isEn ? '📋 Copied `claude mcp add bab-browser` command!' : '📋 Đã copy lệnh `claude mcp add bab-browser`!')
-        : (isEn ? '📋 Copied Bab MCP JSON config for Claude / Cursor / Antigravity!' : '📋 Đã copy cấu hình JSON Bab MCP cho Claude / Cursor / Antigravity!'));
+        ? (isEn ? '📋 Copied `claude mcp add shawn-browser` command!' : '📋 Đã copy lệnh `claude mcp add shawn-browser`!')
+        : (isEn ? '📋 Copied Shawn MCP JSON config for Claude / Cursor / Antigravity!' : '📋 Đã copy cấu hình JSON Shawn MCP cho Claude / Cursor / Antigravity!'));
     };
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(txt).then(onCopied).catch(() => {
@@ -6166,16 +6270,13 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     }
   }
 
+  function resetCurrentSitePermissions() {
+    if (!lastState || !lastState.active_host) return;
+    sendCmd({ type: 'reset_site_permissions', host: lastState.active_host });
+  }
+
   window.__bananaApplyState = function(state) {
     lastState = state;
-    if (state.platform) {
-      const nextMac = state.platform === 'macos';
-      if (nextMac !== isMacPlatform) {
-        isMacPlatform = nextMac;
-        document.body.classList.toggle('is-macos', isMacPlatform);
-        applyI18n();
-      }
-    }
     if (state.language && state.language !== currentLang) {
       currentLang = state.language;
       applyI18n();
@@ -6389,7 +6490,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       const actC = state.containers.find(x => x.id === activeTab.container_id) || defC;
       const ring = document.getElementById('profile-ring');
       ring.style.borderColor = actC.color;
-      ring.innerHTML = profileShortCode(actC, isEn);
+      setProfileBadgeContent(ring, actC, isEn);
       const actProxySuffix = actC.proxy_badge ? ` · Proxy: ${actC.proxy_badge}` : '';
       document.getElementById('container-picker-btn').title = isEn
         ? `Active Profile: ${actC.name_en}${actProxySuffix}`
@@ -6452,8 +6553,8 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     const totalBlocked = state.shield.blocked_ads + state.shield.blocked_trackers + state.shield.blocked_phishing + (state.shield.blocked_popups || 0);
     document.getElementById('shield-count').textContent = totalBlocked;
     document.getElementById('shield-pill').title = isEn
-      ? `Bab Shield (${state.shield.enabled ? 'ON' : 'Paused'}) · Popups: ${(state.popup_block_mode || 'smart').toUpperCase()} · DNS: ${dnsLbl} · ${totalBlocked} blocked`
-      : `Khiên Bab (${state.shield.enabled ? 'Đang bật' : 'Tạm tắt'}) · Pop-up: ${(state.popup_block_mode || 'smart').toUpperCase()} · DNS: ${dnsLbl} · Đã chặn ${totalBlocked}`;
+      ? `Shawn Shield (${state.shield.enabled ? 'ON' : 'Paused'}) · Popups: ${(state.popup_block_mode || 'smart').toUpperCase()} · DNS: ${dnsLbl} · ${totalBlocked} blocked`
+      : `Khiên Shawn (${state.shield.enabled ? 'Đang bật' : 'Tạm tắt'}) · Pop-up: ${(state.popup_block_mode || 'smart').toUpperCase()} · DNS: ${dnsLbl} · Đã chặn ${totalBlocked}`;
     document.getElementById('tile-blocked').textContent = totalBlocked;
 
     const menuDnsBadge = document.getElementById('menu-badge-dns');
@@ -6605,7 +6706,38 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     shieldToggle.textContent = state.shield.enabled ? (isEn ? 'ENABLED' : 'ĐANG BẬT') : (isEn ? 'PAUSED' : 'TẠM TẮT');
     shieldToggle.classList.toggle('active-green', state.shield.enabled);
 
-    // Malware & Windows Defender SmartScreen + Mark-of-the-Web Guard UI
+    // Connection Security Badge in Omnibox (driven strictly by Rust authoritative URL)
+    const connPill = document.getElementById('conn-sec-pill');
+    if (connPill) {
+      const secKind = state.active_connection_security || 'internal';
+      if (secKind === 'https') {
+        connPill.style.display = 'inline-flex';
+        connPill.style.color = '#34D399';
+        connPill.style.background = 'rgba(16,185,129,0.12)';
+        connPill.textContent = '🔒';
+        connPill.title = isEn
+          ? 'Encrypted HTTPS Connection — Click to manage Site Permissions'
+          : 'Kết nối HTTPS đã mã hóa — Bấm để quản lý quyền trang web';
+      } else if (secKind === 'http') {
+        connPill.style.display = 'inline-flex';
+        connPill.style.color = '#F87171';
+        connPill.style.background = 'rgba(239,68,68,0.16)';
+        connPill.textContent = isEn ? '⚠️ Not Secure' : '⚠️ Không bảo mật';
+        connPill.title = isEn
+          ? 'Unencrypted HTTP connection — Avoid entering passwords or banking details'
+          : 'Kết nối HTTP không mã hóa — Tránh nhập mật khẩu hoặc thông tin ngân hàng';
+      } else if (secKind === 'file') {
+        connPill.style.display = 'inline-flex';
+        connPill.style.color = '#93C5FD';
+        connPill.style.background = 'rgba(59,130,246,0.14)';
+        connPill.textContent = '📄';
+        connPill.title = isEn ? 'Local File on Disk' : 'Tệp cục bộ trên máy';
+      } else {
+        connPill.style.display = 'none';
+      }
+    }
+
+    // Malware & Windows Defender SmartScreen + CRLSets + Mark-of-the-Web Guard UI
     const ssOn = state.malware_smartscreen_guard !== false;
     const ssHdr = document.getElementById('smartscreen-hdr');
     const ssDesc = document.getElementById('smartscreen-desc');
@@ -6614,20 +6746,172 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       ssHdr.textContent = isEn ? 'Malware & SmartScreen Guard' : 'Chống Mã Độc & SmartScreen';
     }
     if (ssDesc) {
-      ssDesc.textContent = isMacPlatform
-        ? (isEn
-            ? 'Apple WebKit Evergreen zero-day patches + Gatekeeper quarantine verification on downloaded executables.'
-            : ' Tự nhận bản vá bảo mật Apple WebKit hệ thống + kiểm tra chữ ký Gatekeeper cho tệp thực thi tải về.')
-        : (isEn
-            ? 'OS WebView2 Evergreen zero-day patches + Windows Defender SmartScreen & Mark-of-the-Web scan on downloaded files.'
-            : 'Tự nhận bản vá Zero-day từ Microsoft WebView2 + gắn nhãn Mark-of-the-Web cho Windows Defender SmartScreen quét tệp tải về.');
+      ssDesc.textContent = isEn
+        ? 'OS WebView2 Evergreen zero-day patches + CRLSets + Windows Defender SmartScreen & Mark-of-the-Web scan on downloaded files.'
+        : 'Tự nhận bản vá Zero-day từ Microsoft WebView2 + cập nhật CRLSets + Windows Defender SmartScreen & Mark-of-the-Web cho tệp tải về.';
     }
     if (ssBtn) {
       ssBtn.textContent = ssOn ? (isEn ? 'ENABLED' : 'ĐANG BẬT') : (isEn ? 'PAUSED' : 'TẠM TẮT');
       ssBtn.classList.toggle('active-green', ssOn);
     }
 
-    // Bab AI MCP Bridge & Profile-Scoped AI Firewall UI
+    // HTTPS-First Mode & Live Phishing Feed UI
+    const httpsFirstOn = state.https_first_mode !== false;
+    const hfHdr = document.getElementById('https-first-hdr');
+    const hfDesc = document.getElementById('https-first-desc');
+    const hfBtn = document.getElementById('btn-toggle-https-first');
+    if (hfHdr) hfHdr.textContent = isEn ? 'HTTPS-First Mode' : 'Chế độ Ưu tiên HTTPS';
+    if (hfDesc) {
+      hfDesc.textContent = isEn
+        ? 'Auto-upgrade public HTTP sites to encrypted HTTPS (skips localhost/LAN)'
+        : 'Tự động nâng cấp mọi trang HTTP công cộng lên HTTPS mã hóa (bỏ qua LAN)';
+    }
+    if (hfBtn) {
+      hfBtn.textContent = httpsFirstOn ? (isEn ? 'ON' : 'BẬT') : (isEn ? 'OFF' : 'TẮT');
+      hfBtn.classList.toggle('active-green', httpsFirstOn);
+    }
+    const feedLbl = document.getElementById('phish-feed-lbl');
+    const feedBtn = document.getElementById('btn-sync-threat-feed');
+    if (feedLbl) {
+      const fCnt = (state.shield && state.shield.phishing_feed_count) || 0;
+      feedLbl.textContent = isEn
+        ? `Anti-Phishing Feed: ${fCnt.toLocaleString()} domains`
+        : `Danh sách Chống lừa đảo: ${fCnt.toLocaleString()} tên miền`;
+    }
+    if (feedBtn) {
+      feedBtn.textContent = isEn ? 'Sync Feed' : 'Đồng bộ ngay';
+    }
+
+    // Per-Site Permission Firewall UI (Camera, Microphone, Geolocation, Notifications, Clipboard)
+    const spHdr = document.getElementById('site-perms-hdr');
+    const spHostLbl = document.getElementById('site-perms-host-lbl');
+    const spGrid = document.getElementById('site-perms-grid');
+    const spResetBtn = document.getElementById('btn-reset-site-perms');
+    const spHttpWrap = document.getElementById('site-http-exempt-wrap');
+    const spHttpLbl = document.getElementById('site-http-exempt-lbl');
+    const spHttpBtn = document.getElementById('btn-toggle-http-allow');
+    const activeHost = state.active_host || '';
+    const activePerms = state.active_site_permissions || {};
+    if (spHdr) spHdr.textContent = isEn ? 'Site Permissions Firewall' : 'Tường Lửa Quyền Trang Web';
+    if (spResetBtn) spResetBtn.textContent = isEn ? 'Reset' : 'Mặc định';
+    if (spGrid && spHostLbl) {
+      if (!activeHost) {
+        spHostLbl.textContent = isEn
+          ? 'Open a website to manage Camera, Mic, Location, Notifications & Clipboard'
+          : 'Mở một trang web để cấp hoặc chặn Camera, Mic, Vị trí, Thông báo & Clipboard';
+        spGrid.style.display = 'none';
+        if (spResetBtn) spResetBtn.style.display = 'none';
+        if (spHttpWrap) spHttpWrap.style.display = 'none';
+      } else {
+        spHostLbl.textContent = isEn
+          ? `Active site: ${activeHost} (privacy-first defaults)`
+          : `Trang hiện tại: ${activeHost} (mặc định riêng tư tối đa)`;
+        spGrid.style.display = 'flex';
+        if (spResetBtn) spResetBtn.style.display = 'inline-flex';
+        spGrid.textContent = '';
+
+        const permRows = [
+          { key: 'camera', en: '📷 Camera', vi: '📷 Camera' },
+          { key: 'microphone', en: '🎤 Microphone', vi: '🎤 Micro' },
+          { key: 'geolocation', en: '📍 Location', vi: '📍 Vị trí' },
+          { key: 'notifications', en: '🔔 Notifications', vi: '🔔 Thông báo' },
+          { key: 'clipboard', en: '📋 Clipboard Read', vi: '📋 Đọc Clipboard' },
+        ];
+        const choices = [
+          { val: 'allow', en: 'Allow', vi: 'Cho phép' },
+          { val: 'ask', en: 'Ask', vi: 'Hỏi' },
+          { val: 'deny', en: 'Block', vi: 'Chặn' },
+        ];
+
+        permRows.forEach(pr => {
+          const curVal = activePerms[pr.key] || ((pr.key === 'camera' || pr.key === 'microphone') ? 'ask' : 'deny');
+          const row = document.createElement('div');
+          row.style.display = 'flex';
+          row.style.alignItems = 'center';
+          row.style.justifyContent = 'space-between';
+          row.style.gap = '6px';
+
+          const lbl = document.createElement('span');
+          lbl.style.fontSize = '11px';
+          lbl.style.color = 'var(--text-main)';
+          lbl.textContent = isEn ? pr.en : pr.vi;
+          row.appendChild(lbl);
+
+          const grp = document.createElement('div');
+          grp.style.display = 'flex';
+          grp.style.gap = '3px';
+          choices.forEach(ch => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'pill-btn' + (curVal === ch.val ? (ch.val === 'allow' ? ' active-green' : (ch.val === 'ask' ? ' active-gold' : '')) : '');
+            b.style.height = '20px';
+            b.style.padding = '0 6px';
+            b.style.fontSize = '10px';
+            if (curVal === 'deny' && ch.val === 'deny') {
+              b.style.borderColor = '#EF4444';
+              b.style.color = '#FCA5A5';
+              b.style.background = 'rgba(239,68,68,0.16)';
+            }
+            b.textContent = isEn ? ch.en : ch.vi;
+            b.onclick = () => sendCmd({
+              type: 'set_site_permission',
+              host: activeHost,
+              permission: pr.key,
+              decision: ch.val
+            });
+            grp.appendChild(b);
+          });
+          row.appendChild(grp);
+          spGrid.appendChild(row);
+        });
+
+        if (spHttpWrap && spHttpLbl && spHttpBtn) {
+          spHttpWrap.style.display = 'flex';
+          const httpEx = !!state.active_host_http_allowed;
+          spHttpLbl.textContent = isEn ? `Allow HTTP on ${activeHost}` : `Ngoại lệ HTTP cho ${activeHost}`;
+          spHttpBtn.textContent = httpEx
+            ? (isEn ? 'HTTP Allowed' : 'Đang mở HTTP')
+            : (isEn ? 'HTTPS Only' : 'Chỉ HTTPS');
+          spHttpBtn.classList.toggle('active-green', !httpEx);
+        }
+      }
+    }
+
+    // P2 Privacy Hardening UI sync (Tracking Prevention, Global Privacy Control, Panic Wipe)
+    const tpLevel = (state.tracking_prevention_level || 'balanced').toLowerCase();
+    const p2TpHdr = document.getElementById('p2-tp-hdr');
+    if (p2TpHdr) p2TpHdr.textContent = isEn ? 'Tracking Prevention & Privacy' : 'Chống Theo Dõi & Quyền Riêng Tư';
+    const p2TpDesc = document.getElementById('p2-tp-desc');
+    if (p2TpDesc) {
+      p2TpDesc.textContent = isEn
+        ? 'Native WebView2 third-party tracker blocking + Strict Origin Isolation (0 MB extra RAM).'
+        : 'Chặn tracker bên thứ 3 gốc WebView2 + Cô lập Origin nghiêm ngặt (0 MB RAM thêm).';
+    }
+    const tpOffBtn = document.getElementById('btn-tp-off');
+    const tpBalBtn = document.getElementById('btn-tp-balanced');
+    const tpStrBtn = document.getElementById('btn-tp-strict');
+    if (tpOffBtn) { tpOffBtn.textContent = isEn ? 'Off' : 'Tắt'; tpOffBtn.classList.toggle('active-gold', tpLevel === 'off'); }
+    if (tpBalBtn) { tpBalBtn.textContent = isEn ? 'Balanced' : 'Cân bằng'; tpBalBtn.classList.toggle('active-green', tpLevel === 'balanced'); }
+    if (tpStrBtn) { tpStrBtn.textContent = isEn ? 'Strict' : 'Nghiêm ngặt'; tpStrBtn.classList.toggle('active-green', tpLevel === 'strict'); }
+
+    const gpcOn = state.global_privacy_control !== false;
+    const p2GpcHdr = document.getElementById('p2-gpc-hdr');
+    if (p2GpcHdr) p2GpcHdr.textContent = isEn ? 'Global Privacy Control (GPC)' : 'Tín hiệu Riêng tư Toàn cầu (GPC)';
+    const p2GpcDesc = document.getElementById('p2-gpc-desc');
+    if (p2GpcDesc) p2GpcDesc.textContent = isEn ? 'Signal websites Do Not Sell/Share data' : 'Yêu cầu web không bán/chia sẻ dữ liệu';
+    const gpcBtn = document.getElementById('btn-toggle-gpc');
+    if (gpcBtn) {
+      gpcBtn.textContent = gpcOn ? (isEn ? 'ON' : 'ĐANG BẬT') : (isEn ? 'OFF' : 'TẮT');
+      gpcBtn.classList.toggle('active-green', gpcOn);
+    }
+    const p2PanicDesc = document.getElementById('p2-panic-desc');
+    if (p2PanicDesc) p2PanicDesc.textContent = isEn ? 'Emergency wipe cookies, cache & history' : 'Xóa khẩn cấp cookie, cache & lịch sử';
+    const panicBtn = document.getElementById('btn-panic-wipe');
+    if (panicBtn && panicBtn.dataset.armed !== '1') {
+      panicBtn.textContent = isEn ? 'Panic Wipe' : 'Xóa Khẩn Cấp';
+    }
+
+    // Shawn AI MCP Bridge & Profile-Scoped AI Firewall UI
     if (state.mcp) {
       const mcp = state.mcp;
       const mcpOn = !!mcp.running;
@@ -6643,7 +6927,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         mcpTopPill.textContent = isEn ? `🤖 MCP (${unlockedCnt})` : `🤖 AI MCP (${unlockedCnt} Hồ sơ)`;
       }
       const mcpHdr = document.getElementById('mcp-status-hdr');
-      if (mcpHdr) mcpHdr.textContent = isEn ? '🤖 Bab AI MCP Bridge' : '🤖 Cổng Bab AI Agent (MCP)';
+      if (mcpHdr) mcpHdr.textContent = isEn ? '🤖 Shawn AI MCP Bridge' : '🤖 Cổng Shawn AI Agent (MCP)';
       const mcpSub = document.getElementById('mcp-status-sub');
       if (mcpSub) {
         mcpSub.textContent = isEn
@@ -6750,10 +7034,22 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
     const logBox = document.getElementById('shield-logs');
     if (state.shield.recent_logs && state.shield.recent_logs.length > 0) {
-      logBox.innerHTML = state.shield.recent_logs.map(item => {
+      logBox.textContent = '';
+      state.shield.recent_logs.forEach(item => {
         const col = (item.kind === 'PHISHING' || item.kind === 'POPUP') ? '#EF4444' : (item.kind === 'AD' ? 'var(--banana)' : 'var(--emerald)');
-        return `<div class="log-row"><span style="color:${col};font-weight:700">[${item.kind}]</span><span style="color:var(--text-main)">${item.host}</span></div>`;
-      }).join('');
+        const row = document.createElement('div');
+        row.className = 'log-row';
+        const kindSpan = document.createElement('span');
+        kindSpan.style.color = col;
+        kindSpan.style.fontWeight = '700';
+        kindSpan.textContent = `[${String(item.kind || '')}]`;
+        const hostSpan = document.createElement('span');
+        hostSpan.style.color = 'var(--text-main)';
+        hostSpan.textContent = String(item.host || '');
+        row.appendChild(kindSpan);
+        row.appendChild(hostSpan);
+        logBox.appendChild(row);
+      });
     }
 
     // Memory Saver Telemetry (Positive clean metrics — zero misleading negative numbers!)
@@ -6855,7 +7151,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       const isMsix = !!state.is_msix_store;
       const ytBox = document.getElementById('ytdlp-controls');
       if (isMsix) {
-        ytBox.innerHTML = '';
+        ytBox.textContent = '';
       } else {
         ytBox.innerHTML = `
           <button class="pill-btn cta-gold" style="height:23px;font-size:10.5px;padding:0 9px" onclick="sendCmd({type:'ytdlp_extract', audio_only:false})">${isEn ? 'Video MP4' : 'Tải Video'}</button>
@@ -6865,17 +7161,19 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
       const detBox = document.getElementById('detected-media-list');
       if (!m.active_tab_media || m.active_tab_media.length === 0) {
-        detBox.innerHTML = `<div style="color:var(--text-dim);padding:4px 0;white-space:normal;line-height:1.4">${
-          isMsix
-            ? (isEn
-                ? 'Play any open HTML5 video/audio to capture streams, or paste a direct file URL below.'
-                : 'Phát video/nhạc HTML5 trên trang để bắt luồng, hoặc dán link file trực tiếp bên dưới.')
-            : (isEn
-                ? 'Open any TikTok, YouTube, or HTML5 video page to auto-capture streams.'
-                : 'Mở TikTok, YouTube hoặc web video/nhạc HTML5 để tự bắt link.')
-        }</div>`;
+        detBox.textContent = '';
+        const emptyDiv = document.createElement('div');
+        emptyDiv.style.cssText = 'color:var(--text-dim);padding:4px 0;white-space:normal;line-height:1.4';
+        emptyDiv.textContent = isMsix
+          ? (isEn
+              ? 'Play any open HTML5 video/audio to capture streams, or paste a direct file URL below.'
+              : 'Phát video/nhạc HTML5 trên trang để bắt luồng, hoặc dán link file trực tiếp bên dưới.')
+          : (isEn
+              ? 'Open any TikTok, YouTube, or HTML5 video page to auto-capture streams.'
+              : 'Mở TikTok, YouTube hoặc web video/nhạc HTML5 để tự bắt link.');
+        detBox.appendChild(emptyDiv);
       } else {
-        detBox.innerHTML = '';
+        detBox.textContent = '';
         m.active_tab_media.forEach(item => {
           const row = document.createElement('div');
           row.className = 'log-row';
@@ -6886,8 +7184,16 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
           left.style.overflow = 'hidden';
           left.style.textOverflow = 'ellipsis';
           const badgeCol = item.kind === 'audio' ? 'var(--emerald)' : 'var(--banana)';
-          const resTxt = item.resolution ? ` ${item.resolution}` : '';
-          left.innerHTML = `<span style="color:${badgeCol};font-weight:700">[${item.format}${resTxt}]</span> <span style="color:var(--text-main)">${item.title}</span>`;
+          const resTxt = item.resolution ? ` ${String(item.resolution)}` : '';
+          const fmtSpan = document.createElement('span');
+          fmtSpan.style.color = badgeCol;
+          fmtSpan.style.fontWeight = '700';
+          fmtSpan.textContent = `[${String(item.format || '')}${resTxt}]`;
+          const titleSpan = document.createElement('span');
+          titleSpan.style.color = 'var(--text-main)';
+          titleSpan.textContent = ` ${String(item.title || '')}`;
+          left.appendChild(fmtSpan);
+          left.appendChild(titleSpan);
           row.appendChild(left);
 
           const actions = document.createElement('div');
@@ -6983,7 +7289,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
     if (homeToolbarBtn) {
       homeToolbarBtn.title = state.custom_home_url
         ? (isEn ? `Home: ${state.custom_home_url} (Alt+Home)` : `Trang chủ: ${state.custom_home_url} (Alt+Home)`)
-        : (isEn ? 'Banana Speed Dial Home (Alt+Home)' : 'Trang chủ Banana Speed Dial (Alt+Home)');
+        : (isEn ? 'Shawn Speed Dial Home (Alt+Home)' : 'Trang chủ Shawn Speed Dial (Alt+Home)');
     }
     if (state.update) {
       const upd = state.update;
@@ -6999,6 +7305,26 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
 
       document.getElementById('upd-cur-ver').textContent = `v${upd.current_version}`;
       if (menuVerBadge) menuVerBadge.textContent = `v${upd.current_version}`;
+      const authBadge = document.getElementById('upd-auth-badge');
+      if (authBadge) {
+        const sig = upd.authenticode_status || 'unsigned';
+        if (sig === 'valid_signed') {
+          authBadge.style.color = '#34D399';
+          authBadge.textContent = isEn
+            ? '✓ Windows Authenticode Signed · SHA-256 Verified'
+            : '✓ Đã ký số Windows Authenticode · Xác thực SHA-256';
+        } else if (sig === 'invalid_or_untrusted') {
+          authBadge.style.color = '#F87171';
+          authBadge.textContent = isEn
+            ? '⚠️ Authenticode Signature Untrusted'
+            : '⚠️ Chữ ký số Authenticode không tin cậy';
+        } else {
+          authBadge.style.color = 'var(--text-muted)';
+          authBadge.textContent = isEn
+            ? '🛡️ Community Build · OTA SHA-256 + WinVerifyTrust Guard Active'
+            : '🛡️ Bản cộng đồng · Bảo vệ OTA SHA-256 + WinVerifyTrust đang bật';
+        }
+      }
 
       if (isMsix) {
         updPill.style.display = 'none';
@@ -7230,10 +7556,23 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       recalculateBookmarksBarOverflow();
     }
 
-    // Render Auto-Detected Browsers (Brave, Chrome, Edge, Cốc Cốc, HTML)
+    // Render Auto-Detected Browsers (Microsoft Edge first, Chrome, Brave, Cốc Cốc, HTML)
+    const edgeCtaLbl = document.getElementById('import-edge-btn-lbl');
+    if (edgeCtaLbl) {
+      const edgeSrc = (state.detected_browsers || []).find(b => b.id === 'edge');
+      if (edgeSrc && edgeSrc.installed) {
+        edgeCtaLbl.textContent = isEn
+          ? `1-Click Import from Microsoft Edge (${edgeSrc.bookmarks_count} favorites)`
+          : `Nhập 1-Chạm từ Microsoft Edge (${edgeSrc.bookmarks_count} dấu trang)`;
+      } else {
+        edgeCtaLbl.textContent = isEn
+          ? '1-Click Import from Microsoft Edge'
+          : 'Nhập 1-Chạm từ Microsoft Edge';
+      }
+    }
     const detBox = document.getElementById('detected-browsers-list');
     if (detBox && state.detected_browsers) {
-      detBox.innerHTML = '';
+      detBox.textContent = '';
       state.detected_browsers.forEach(src => {
         const row = document.createElement('div');
         row.style.display = 'flex';
@@ -7243,7 +7582,9 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
         row.style.padding = '6px 9px';
         row.style.borderRadius = '8px';
         row.style.background = 'var(--chrome-elev)';
-        row.style.border = src.id === 'brave' && src.installed ? '1px solid rgba(249,115,22,0.45)' : '1px solid var(--chrome-border)';
+        row.style.border = src.id === 'edge' && src.installed
+          ? '1px solid rgba(56,189,248,0.55)'
+          : '1px solid var(--chrome-border)';
 
         const info = document.createElement('div');
         info.style.minWidth = '0';
@@ -7400,7 +7741,7 @@ pub const SHELL_HTML: &str = r##"<!DOCTYPE html>
       const miniRing = document.createElement('span');
       miniRing.className = 'c-mini-ring';
       miniRing.style.borderColor = c.color;
-      miniRing.innerHTML = profileShortCode(c, isEn);
+      setProfileBadgeContent(miniRing, c, isEn);
       const nameSpan = document.createElement('span');
       nameSpan.style.overflow = 'hidden';
       nameSpan.style.textOverflow = 'ellipsis';

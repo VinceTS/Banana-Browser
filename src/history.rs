@@ -47,6 +47,7 @@ pub fn normalize_history_url(raw_url: &str) -> Option<(String, String)> {
     let trimmed = raw_url.trim();
     if trimmed.is_empty()
         || trimmed.starts_with("banana://")
+        || trimmed.starts_with("shawn://")
         || trimmed.starts_with("about:")
         || trimmed.starts_with("data:")
         || trimmed.starts_with("javascript:")
@@ -121,7 +122,12 @@ impl HistoryManager {
             items: self.items.clone(),
         };
         if let Ok(json) = serde_json::to_string(&disk) {
-            let _ = fs::write(self.data_dir.join("history.json"), json);
+            let final_path = self.data_dir.join("history.json");
+            let tmp_path = self.data_dir.join("history.json.tmp");
+            if fs::write(&tmp_path, &json).is_ok() && fs::rename(&tmp_path, &final_path).is_err() {
+                let _ = fs::write(&final_path, &json);
+                let _ = fs::remove_file(&tmp_path);
+            }
         }
     }
 

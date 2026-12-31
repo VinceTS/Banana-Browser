@@ -1,9 +1,9 @@
 [package]
-name = "banana-browser"
-version = "1.0.1"
+name = "shawn"
+version = "2.0.0"
 edition = "2021"
-description = "Banana Browser (Bab) - Ultra-lightweight Rust Multi-Profile, Adblock, Media Downloader & Profile-Scoped AI MCP Browser"
-authors = ["Duong Birken"]
+description = "Shawn - Ultra-lightweight, Hardened Rust Multi-Profile, Adblock, Media Downloader & Profile-Scoped AI MCP Browser for Windows"
+authors = ["VinceTS"]
 
 [dependencies]
 tao = "0.31"
@@ -11,13 +11,15 @@ wry = "0.48"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 url = "2.5"
-adblock = { version = "0.14", default-features = false, features = ["embedded-domain-resolver", "content-blocking"] }
+adblock = { version = "0.14", default-features = false, features = ["embedded-domain-resolver"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 webview2-com = "0.34"
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Networking_WinHttp",
+    "Win32_Security_Cryptography",
+    "Win32_Security_WinTrust",
     "Win32_System_Com",
     "Win32_System_Registry",
     "Win32_System_Threading",
@@ -28,12 +30,6 @@ windows = { version = "0.58", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-libc = "0.2"
-objc2 = { version = "0.5", features = ["exception"] }
-objc2-foundation = { version = "0.2", features = ["NSString", "NSError", "NSObject", "NSGeometry"] }
-block2 = "0.5"
 
 [profile.release]
 opt-level = "z"

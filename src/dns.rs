@@ -169,22 +169,22 @@ pub fn build_webview2_browser_args(mode: SecureDnsMode, relay_port: Option<u16>)
 
     if mode.is_enabled() {
         let encoded_srv = encode_chromium_trial_param(mode.rfc8484_template());
-        args.push_str("--enable-features=PlatformHEVCDecoderSupport,EncryptedClientHello,UseDnsHttpsSvcb,DnsOverHttps<DoHTrial ");
+        args.push_str("--enable-features=PlatformHEVCDecoderSupport,EncryptedClientHello,UseDnsHttpsSvcb,DnsOverHttps<DoHTrial,BlockInsecurePrivateNetworkRequests,StrictOriginIsolation ");
         args.push_str("--force-fieldtrials=DoHTrial/Group1 ");
         args.push_str(&format!(
             "--force-fieldtrial-params=DoHTrial.Group1:server/{encoded_srv}/method/POST "
         ));
     } else {
-        args.push_str("--enable-features=PlatformHEVCDecoderSupport,EncryptedClientHello,UseDnsHttpsSvcb ");
+        args.push_str("--enable-features=PlatformHEVCDecoderSupport,EncryptedClientHello,UseDnsHttpsSvcb,BlockInsecurePrivateNetworkRequests,StrictOriginIsolation ");
     }
 
     args.push_str("--enable-gpu-rasterization --enable-zero-copy ");
     args.push_str("--renderer-process-limit=6 ");
-    args.push_str("--disable-background-networking ");
     if !smartscreen_on {
+        args.push_str("--disable-background-networking ");
         args.push_str("--disable-client-side-phishing-detection ");
+        args.push_str("--disable-component-update ");
     }
-    args.push_str("--disable-component-update ");
     args.push_str("--disable-default-apps ");
     args.push_str("--disable-domain-reliability ");
     args.push_str("--disable-sync ");
@@ -194,7 +194,7 @@ pub fn build_webview2_browser_args(mode: SecureDnsMode, relay_port: Option<u16>)
 
     if let Some(port) = relay_port {
         args.push_str(&format!(
-            " --proxy-server=http://127.0.0.1:{port} --proxy-bypass-list=<-loopback> --webrtc-ip-handling-policy=disable_non_proxied_udp"
+            " --proxy-server=http://127.0.0.1:{port} --proxy-bypass-list=<-loopback> --webrtc-ip-handling-policy=disable_non_proxied_udp --force-webrtc-ip-handling-policy=disable_non_proxied_udp"
         ));
     }
     args

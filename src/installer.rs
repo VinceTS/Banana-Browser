@@ -34,24 +34,24 @@ mod win_impl {
     use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK};
 
     const UNINSTALL_REG_SUBKEY: &str =
-        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\BananaBrowser";
-    const START_MENU_INTERNET_SUBKEY: &str = r"Software\Clients\StartMenuInternet\BananaBrowser";
+        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Shawn";
+    const START_MENU_INTERNET_SUBKEY: &str = r"Software\Clients\StartMenuInternet\Shawn";
     const REGISTERED_APPS_SUBKEY: &str = r"Software\RegisteredApplications";
-    const URL_PROGID_SUBKEY: &str = r"Software\Classes\BananaURL";
-    const HTML_PROGID_SUBKEY: &str = r"Software\Classes\BananaHTML";
+    const URL_PROGID_SUBKEY: &str = r"Software\Classes\ShawnURL";
+    const HTML_PROGID_SUBKEY: &str = r"Software\Classes\ShawnHTML";
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     #[allow(dead_code)]
-pub fn default_install_dir() -> PathBuf {
+    pub fn default_install_dir() -> PathBuf {
         env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(env::temp_dir)
             .join("Programs")
-            .join("BananaBrowser")
+            .join("Shawn")
     }
 
     pub fn installed_exe_path() -> PathBuf {
-        default_install_dir().join("BananaBrowser.exe")
+        default_install_dir().join("Shawn.exe")
     }
 
     pub fn resolve_known_folder(folder_id: &GUID) -> Option<PathBuf> {
@@ -85,11 +85,11 @@ pub fn default_install_dir() -> PathBuf {
     }
 
     pub fn desktop_shortcut_path() -> Option<PathBuf> {
-        resolve_known_folder(&FOLDERID_Desktop).map(|d| d.join("Banana Browser.lnk"))
+        resolve_known_folder(&FOLDERID_Desktop).map(|d| d.join("Shawn.lnk"))
     }
 
     pub fn start_menu_shortcut_path() -> Option<PathBuf> {
-        resolve_known_folder(&FOLDERID_Programs).map(|d| d.join("Banana Browser.lnk"))
+        resolve_known_folder(&FOLDERID_Programs).map(|d| d.join("Shawn.lnk"))
     }
 
     pub fn create_windows_shortcut(
@@ -151,20 +151,20 @@ pub fn default_install_dir() -> PathBuf {
             &lnk,
             &cur_exe,
             &work_dir,
-            "Banana Browser — Ultra-Lightweight Rust Web Browser",
+            "Shawn — Ultra-Lightweight Hardened Rust Web Browser",
         )?;
         refresh_shell_icons();
         Ok(lnk)
     }
 
     pub fn verify_shortcut_creation_in_temp() -> usize {
-        let tmp_lnk = env::temp_dir().join("BananaBrowser_SelfTest.lnk");
+        let tmp_lnk = env::temp_dir().join("Shawn_SelfTest.lnk");
         let cur_exe = env::current_exe().expect("current_exe missing");
         create_windows_shortcut(
             &tmp_lnk,
             &cur_exe,
             cur_exe.parent().unwrap_or_else(|| Path::new(".")),
-            "Banana Browser Self-Test Shortcut",
+            "Shawn Self-Test Shortcut",
         )
         .expect("COM IShellLinkW .lnk creation failed");
         let lnk_size = fs::metadata(&tmp_lnk).map(|m| m.len() as usize).unwrap_or(0);
@@ -189,14 +189,14 @@ pub fn default_install_dir() -> PathBuf {
         let uninstall_cmd = format!("\"{exe_str}\" --uninstall");
         let quiet_uninstall_cmd = format!("\"{exe_str}\" --uninstall --silent");
 
-        set_hkcu_sz(UNINSTALL_REG_SUBKEY, "DisplayName", "Banana Browser");
+        set_hkcu_sz(UNINSTALL_REG_SUBKEY, "DisplayName", "Shawn");
         set_hkcu_sz(UNINSTALL_REG_SUBKEY, "DisplayIcon", &display_icon);
         set_hkcu_sz(UNINSTALL_REG_SUBKEY, "DisplayVersion", version);
-        set_hkcu_sz(UNINSTALL_REG_SUBKEY, "Publisher", "Duong Birken");
+        set_hkcu_sz(UNINSTALL_REG_SUBKEY, "Publisher", "Shawn Browser");
         set_hkcu_sz(
             UNINSTALL_REG_SUBKEY,
             "URLInfoAbout",
-            "https://github.com/duongbirken2510/Banana-Browser",
+            "https://github.com/VinceTS/Banana-Browser",
         );
         set_hkcu_sz(UNINSTALL_REG_SUBKEY, "InstallLocation", &install_dir);
         set_hkcu_sz(UNINSTALL_REG_SUBKEY, "UninstallString", &uninstall_cmd);
@@ -212,8 +212,8 @@ pub fn default_install_dir() -> PathBuf {
         register_default_browser_capabilities(target_exe);
     }
 
-    /// Registers Banana Browser in `HKCU\Software\RegisteredApplications` and `StartMenuInternet`
-    /// (zero UAC admin prompt required) so Windows 10 & Windows 11 display Banana Browser with a
+    /// Registers Shawn in `HKCU\Software\RegisteredApplications` and `StartMenuInternet`
+    /// (zero UAC admin prompt required) so Windows 10 & Windows 11 display Shawn with a
     /// 1-click "Set default" button for `HTTP`, `HTTPS`, `.html`, `.htm`, `.pdf`, `.svg`, and `.webp`.
     pub fn register_default_browser_capabilities(target_exe: &Path) {
         let exe_str = target_exe.to_string_lossy().into_owned();
@@ -221,8 +221,8 @@ pub fn default_install_dir() -> PathBuf {
         let open_cmd = format!("\"{exe_str}\" \"%1\"");
         let bare_cmd = format!("\"{exe_str}\"");
 
-        // 1. URL Protocol ProgID (`BananaURL` for http / https)
-        set_hkcu_sz(URL_PROGID_SUBKEY, "", "Banana Browser URL");
+        // 1. URL Protocol ProgID (`ShawnURL` for http / https)
+        set_hkcu_sz(URL_PROGID_SUBKEY, "", "Shawn URL");
         set_hkcu_sz(URL_PROGID_SUBKEY, "URL Protocol", "");
         set_hkcu_sz(&format!(r"{URL_PROGID_SUBKEY}\DefaultIcon"), "", &icon_val);
         set_hkcu_sz(
@@ -231,8 +231,8 @@ pub fn default_install_dir() -> PathBuf {
             &open_cmd,
         );
 
-        // 2. HTML / Document File ProgID (`BananaHTML`)
-        set_hkcu_sz(HTML_PROGID_SUBKEY, "", "Banana Browser HTML Document");
+        // 2. HTML / Document File ProgID (`ShawnHTML`)
+        set_hkcu_sz(HTML_PROGID_SUBKEY, "", "Shawn HTML Document");
         set_hkcu_sz(&format!(r"{HTML_PROGID_SUBKEY}\DefaultIcon"), "", &icon_val);
         set_hkcu_sz(
             &format!(r"{HTML_PROGID_SUBKEY}\shell\open\command"),
@@ -241,7 +241,7 @@ pub fn default_install_dir() -> PathBuf {
         );
 
         // 3. StartMenuInternet Client & Capabilities
-        set_hkcu_sz(START_MENU_INTERNET_SUBKEY, "", "Banana Browser");
+        set_hkcu_sz(START_MENU_INTERNET_SUBKEY, "", "Shawn");
         set_hkcu_sz(
             &format!(r"{START_MENU_INTERNET_SUBKEY}\DefaultIcon"),
             "",
@@ -254,27 +254,27 @@ pub fn default_install_dir() -> PathBuf {
         );
 
         let cap_key = format!(r"{START_MENU_INTERNET_SUBKEY}\Capabilities");
-        set_hkcu_sz(&cap_key, "ApplicationName", "Banana Browser");
+        set_hkcu_sz(&cap_key, "ApplicationName", "Shawn");
         set_hkcu_sz(
             &cap_key,
             "ApplicationDescription",
-            "Banana Browser — Ultra-Lightweight Rust Web Browser with Native Adblock & Multi-Account Isolation",
+            "Shawn — Ultra-Lightweight Hardened Rust Web Browser with Native Adblock & Multi-Account Isolation",
         );
         set_hkcu_sz(&cap_key, "ApplicationIcon", &icon_val);
 
         let url_assoc_key = format!(r"{cap_key}\URLAssociations");
-        set_hkcu_sz(&url_assoc_key, "http", "BananaURL");
-        set_hkcu_sz(&url_assoc_key, "https", "BananaURL");
+        set_hkcu_sz(&url_assoc_key, "http", "ShawnURL");
+        set_hkcu_sz(&url_assoc_key, "https", "ShawnURL");
 
         let file_assoc_key = format!(r"{cap_key}\FileAssociations");
         for ext in [".htm", ".html", ".shtml", ".xhtml", ".svg", ".webp", ".pdf"] {
-            set_hkcu_sz(&file_assoc_key, ext, "BananaHTML");
+            set_hkcu_sz(&file_assoc_key, ext, "ShawnHTML");
         }
 
         // 4. Register in `HKCU\Software\RegisteredApplications`
         set_hkcu_sz(
             REGISTERED_APPS_SUBKEY,
-            "BananaBrowser",
+            "Shawn",
             &cap_key,
         );
     }
@@ -302,7 +302,7 @@ pub fn default_install_dir() -> PathBuf {
         }
         let len = buf.iter().take_while(|&&c| c != 0).count();
         let prog_id = String::from_utf16_lossy(&buf[..len]).to_ascii_lowercase();
-        prog_id == "bananaurl" || prog_id.contains("bananabrowser")
+        prog_id == "shawnurl" || prog_id.contains("shawn")
     }
 
     pub fn prompt_set_default_browser(is_msix_store: bool) -> Result<(), String> {
@@ -315,7 +315,7 @@ pub fn default_install_dir() -> PathBuf {
         let uri = if is_msix_store {
             "ms-settings:defaultapps"
         } else {
-            "ms-settings:defaultapps?registeredAppUser=BananaBrowser"
+            "ms-settings:defaultapps?registeredAppUser=Shawn"
         };
         Command::new("cmd.exe")
             .args(["/C", "start", "", uri])
@@ -357,7 +357,7 @@ pub fn default_install_dir() -> PathBuf {
         }
     }
 
-    fn stop_other_banana_instances() {
+    fn stop_other_shawn_instances() {
         let self_pid = unsafe { GetCurrentProcessId() };
         unsafe {
             let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
@@ -374,7 +374,10 @@ pub fn default_install_dir() -> PathBuf {
                         let len = entry.szExeFile.iter().take_while(|&&c| c != 0).count();
                         let exe_name =
                             String::from_utf16_lossy(&entry.szExeFile[..len]).to_ascii_lowercase();
-                        if exe_name == "bananabrowser.exe" || exe_name == "banana-browser.exe" {
+                        if exe_name == "shawn.exe"
+                            || exe_name == "bananabrowser.exe"
+                            || exe_name == "banana-browser.exe"
+                        {
                             if let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, pid) {
                                 let _ = TerminateProcess(h, 0);
                                 let _ = CloseHandle(h);
@@ -391,7 +394,7 @@ pub fn default_install_dir() -> PathBuf {
     }
 
     pub fn run_one_click_install(version: &str, silent: bool, no_launch: bool) -> i32 {
-        stop_other_banana_instances();
+        stop_other_shawn_instances();
         std::thread::sleep(std::time::Duration::from_millis(120));
 
         let Ok(src_exe) = env::current_exe() else {
@@ -424,7 +427,7 @@ pub fn default_install_dir() -> PathBuf {
                 &desktop_lnk,
                 &target_exe,
                 &install_dir,
-                "Banana Browser — Ultra-Lightweight Rust Web Browser",
+                "Shawn — Ultra-Lightweight Hardened Rust Web Browser",
             );
         }
         if let Some(start_lnk) = start_menu_shortcut_path() {
@@ -432,7 +435,7 @@ pub fn default_install_dir() -> PathBuf {
                 &start_lnk,
                 &target_exe,
                 &install_dir,
-                "Banana Browser — Ultra-Lightweight Rust Web Browser",
+                "Shawn — Ultra-Lightweight Hardened Rust Web Browser",
             );
         }
 
@@ -449,7 +452,7 @@ pub fn default_install_dir() -> PathBuf {
     }
 
     pub fn run_uninstall(silent: bool) -> i32 {
-        stop_other_banana_instances();
+        stop_other_shawn_instances();
 
         if let Some(desktop_lnk) = desktop_shortcut_path() {
             let _ = fs::remove_file(desktop_lnk);
@@ -469,18 +472,17 @@ pub fn default_install_dir() -> PathBuf {
                 let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &subkey_w);
             }
             let reg_apps_w = HSTRING::from(REGISTERED_APPS_SUBKEY);
-            let app_val_w = HSTRING::from("BananaBrowser");
+            let app_val_w = HSTRING::from("Shawn");
             let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &reg_apps_w, &app_val_w);
         }
         refresh_shell_icons();
 
         let install_dir = default_install_dir();
         if install_dir.exists() {
-            let dir_str = install_dir.to_string_lossy().into_owned();
-            let cleanup_cmd =
-                format!("ping 127.0.0.1 -n 2 > nul & rmdir /s /q \"{dir_str}\"");
+            // Avoid cmd.exe string injection from LOCALAPPDATA: pass install_dir via env var.
             let _ = Command::new("cmd.exe")
-                .args(["/C", &cleanup_cmd])
+                .env("SHAWN_CLEANUP_DIR", &install_dir)
+                .args(["/C", "ping 127.0.0.1 -n 2 > nul & rmdir /s /q \"%SHAWN_CLEANUP_DIR%\""])
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn();
         }
@@ -488,9 +490,9 @@ pub fn default_install_dir() -> PathBuf {
         if !silent {
             unsafe {
                 let text = HSTRING::from(
-                    "Banana Browser and its Desktop / Start Menu shortcuts have been cleanly removed.",
+                    "Shawn and its Desktop / Start Menu shortcuts have been cleanly removed.",
                 );
-                let caption = HSTRING::from("Banana Browser Uninstalled");
+                let caption = HSTRING::from("Shawn Uninstalled");
                 MessageBoxW(None, &text, &caption, MB_OK | MB_ICONINFORMATION);
             }
         }
@@ -503,7 +505,6 @@ pub fn default_install_dir() -> PathBuf {
 mod unix_impl {
     use super::*;
     use std::fs;
-    use std::process::Command;
 
     fn home_dir() -> PathBuf {
         env::var_os("HOME")
@@ -512,156 +513,46 @@ mod unix_impl {
     }
 
     #[allow(dead_code)]
-pub fn default_install_dir() -> PathBuf {
-        let sys_apps = PathBuf::from("/Applications/Banana Browser.app");
-        if sys_apps.exists() {
-            sys_apps
-        } else {
-            home_dir().join("Applications").join("Banana Browser.app")
-        }
+    pub fn default_install_dir() -> PathBuf {
+        home_dir().join(".local").join("share").join("Shawn")
     }
 
     pub fn installed_exe_path() -> PathBuf {
-        default_install_dir()
-            .join("Contents")
-            .join("MacOS")
-            .join("banana-browser")
+        default_install_dir().join("shawn")
     }
 
     pub fn resolve_downloads_dir() -> PathBuf {
         home_dir().join("Downloads")
     }
 
-    /// Finds the enclosing `.app` bundle directory if currently running from inside `*.app/Contents/MacOS/*`.
-    fn current_app_bundle_dir() -> Option<PathBuf> {
-        let exe = env::current_exe().ok()?;
-        let macos_dir = exe.parent()?;
-        if macos_dir.file_name()?.to_str()? != "MacOS" {
-            return None;
-        }
-        let contents_dir = macos_dir.parent()?;
-        if contents_dir.file_name()?.to_str()? != "Contents" {
-            return None;
-        }
-        let app_dir = contents_dir.parent()?;
-        if app_dir.extension()?.to_str()? == "app" {
-            Some(app_dir.to_path_buf())
-        } else {
-            None
-        }
-    }
-
-    /// On macOS, installs `Banana Browser.app` into `/Applications` (or `~/Applications` if non-admin)
-    /// or creates a Desktop symlink so the user can launch Banana Browser in 1 click from Finder/Spotlight.
     pub fn create_desktop_shortcut_for_current_exe() -> Result<PathBuf, String> {
-        if let Some(bundle_src) = current_app_bundle_dir() {
-            let sys_dest = PathBuf::from("/Applications/Banana Browser.app");
-            if bundle_src != sys_dest {
-                let status = Command::new("cp")
-                    .args(["-R", &bundle_src.to_string_lossy(), "/Applications/"])
-                    .status();
-                if matches!(status, Ok(st) if st.success()) {
-                    let _ = Command::new("xattr")
-                        .args(["-cr", "/Applications/Banana Browser.app"])
-                        .status();
-                    return Ok(sys_dest);
-                }
-
-                let user_apps = home_dir().join("Applications");
-                let _ = fs::create_dir_all(&user_apps);
-                let user_dest = user_apps.join("Banana Browser.app");
-                if bundle_src != user_dest {
-                    let _ = fs::remove_dir_all(&user_dest);
-                    let st2 = Command::new("cp")
-                        .args([
-                            "-R",
-                            &bundle_src.to_string_lossy(),
-                            &user_dest.to_string_lossy(),
-                        ])
-                        .status();
-                    if matches!(st2, Ok(st) if st.success()) {
-                        let _ = Command::new("xattr")
-                            .args(["-cr", &user_dest.to_string_lossy()])
-                            .status();
-                        return Ok(user_dest);
-                    }
-                }
-            }
-        }
-
-        let target = current_app_bundle_dir()
-            .or_else(|| env::current_exe().ok())
-            .ok_or_else(|| "Could not locate Banana Browser binary.".to_string())?;
-        let desktop = home_dir().join("Desktop");
-        let _ = fs::create_dir_all(&desktop);
-        let alias_path = desktop.join("Banana Browser");
-        let _ = fs::remove_file(&alias_path);
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(&target, &alias_path)
-                .map_err(|e| format!("Could not create macOS Desktop alias: {e}"))?;
-        }
-        Ok(alias_path)
+        Err("Desktop shortcut installer is Windows-only.".to_string())
     }
 
     pub fn verify_shortcut_creation_in_temp() -> usize {
-        let tmp_plist = env::temp_dir().join("BananaBrowser_SelfTest_Info.plist");
-        let plist_content = r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>vn.deta.duongbirken.bananabrowser</string></dict></plist>"#;
-        fs::write(&tmp_plist, plist_content).expect("Failed writing macOS Info.plist test");
-        let sz = fs::metadata(&tmp_plist).map(|m| m.len() as usize).unwrap_or(0);
-        let _ = fs::remove_file(&tmp_plist);
+        let tmp_probe = env::temp_dir().join("Shawn_SelfTest_Shortcut.txt");
+        let content = "Shawn Windows-Only Build Self-Test Marker (non-Windows headless test stub — verifying write probe > 100 bytes)";
+        fs::write(&tmp_probe, content).expect("Failed writing self-test probe");
+        let sz = fs::metadata(&tmp_probe).map(|m| m.len() as usize).unwrap_or(0);
+        let _ = fs::remove_file(&tmp_probe);
         sz
     }
 
     pub fn register_uninstall_entry(_target_exe: &Path, _version: &str) {}
 
     pub fn is_registered_default_browser() -> bool {
-        let out = Command::new("defaults")
-            .args([
-                "read",
-                "com.apple.LaunchServices/com.apple.launchservices.secure",
-                "LSHandlers",
-            ])
-            .output();
-        if let Ok(o) = out {
-            let txt = String::from_utf8_lossy(&o.stdout).to_ascii_lowercase();
-            // Lightweight heuristic check if bundle identifier is bound to https
-            if txt.contains("https") && txt.contains("vn.deta.duongbirken.bananabrowser") {
-                return true;
-            }
-        }
         false
     }
 
     pub fn prompt_set_default_browser(_is_msix_store: bool) -> Result<(), String> {
-        let _ = Command::new("open")
-            .arg("x-apple.systempreferences:com.apple.Desktop-Settings.extension")
-            .spawn()
-            .or_else(|_| Command::new("open").arg("/System/Applications/System Settings.app").spawn())
-            .map_err(|e| format!("Could not open macOS System Settings: {e}"))?;
-        Ok(())
+        Err("Default browser registration is Windows-only.".to_string())
     }
 
-    pub fn run_one_click_install(_version: &str, silent: bool, no_launch: bool) -> i32 {
-        match create_desktop_shortcut_for_current_exe() {
-            Ok(dest) => {
-                if !silent && !no_launch && dest.extension().and_then(|s| s.to_str()) == Some("app")
-                {
-                    let _ = Command::new("open").arg(&dest).spawn();
-                }
-                0
-            }
-            Err(_) => 1,
-        }
+    pub fn run_one_click_install(_version: &str, _silent: bool, _no_launch: bool) -> i32 {
+        1
     }
 
     pub fn run_uninstall(_silent: bool) -> i32 {
-        let user_dest = home_dir().join("Applications").join("Banana Browser.app");
-        let _ = fs::remove_dir_all(user_dest);
-        let desktop_alias = home_dir().join("Desktop").join("Banana Browser");
-        let _ = fs::remove_file(desktop_alias);
         0
     }
 }

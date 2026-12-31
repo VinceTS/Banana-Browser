@@ -6,9 +6,127 @@ use std::process::Command;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const GITHUB_LATEST_RELEASE_API: &str =
-    "https://api.github.com/repos/duongbirken2510/Banana-Browser/releases/latest";
+    "https://api.github.com/repos/VinceTS/Banana-Browser/releases/latest";
 pub const GITHUB_RELEASES_PAGE: &str =
-    "https://github.com/duongbirken2510/Banana-Browser/releases";
+    "https://github.com/VinceTS/Banana-Browser/releases";
+
+const ALLOWED_UPDATE_HOSTS: &[&str] = &[
+    "api.github.com",
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum AuthenticodeStatus {
+    ValidSigned,
+    Unsigned,
+    InvalidOrUntrusted,
+}
+
+impl AuthenticodeStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ValidSigned => "valid_signed",
+            Self::Unsigned => "unsigned",
+            Self::InvalidOrUntrusted => "invalid_or_untrusted",
+        }
+    }
+}
+
+/// Pure policy guard enforcing Authenticode anti-downgrade & tamper rejection:
+/// - Always rejects tampered/corrupted/revoked signatures (`InvalidOrUntrusted`).
+/// - If the currently running binary is validly Authenticode-signed, requires the staged
+///   update to ALSO be validly Authenticode-signed (blocking signed -> unsigned downgrade!).
+pub fn enforce_authenticode_policy(
+    current_exe_status: AuthenticodeStatus,
+    staged_exe_status: AuthenticodeStatus,
+) -> Result<(), String> {
+    if staged_exe_status == AuthenticodeStatus::InvalidOrUntrusted {
+        return Err(
+            "Staged update has a tampered or untrusted Authenticode signature! Update aborted."
+                .to_string(),
+        );
+    }
+    if current_exe_status == AuthenticodeStatus::ValidSigned
+        && staged_exe_status != AuthenticodeStatus::ValidSigned
+    {
+        return Err(
+            "Security downgrade blocked: current build is Authenticode-signed, refusing unsigned update."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// Verifies a Windows PE binary's Authenticode digital signature using native `WinVerifyTrust`.
+#[cfg(target_os = "windows")]
+pub fn verify_authenticode_signature(path: &Path) -> AuthenticodeStatus {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{HWND, TRUST_E_NOSIGNATURE};
+    use windows::Win32::Security::WinTrust::{
+        WinVerifyTrust, WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0,
+        WINTRUST_FILE_INFO, WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE,
+        WTD_STATEACTION_VERIFY, WTD_UI_NONE,
+    };
+
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let mut file_info = WINTRUST_FILE_INFO {
+        cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: PCWSTR(wide.as_ptr()),
+        hFile: Default::default(),
+        pgKnownSubject: std::ptr::null_mut(),
+    };
+
+    let mut trust_data = WINTRUST_DATA {
+        cbStruct: std::mem::size_of::<WINTRUST_DATA>() as u32,
+        dwUIChoice: WTD_UI_NONE,
+        fdwRevocationChecks: WTD_REVOKE_NONE,
+        dwUnionChoice: WTD_CHOICE_FILE,
+        Anonymous: WINTRUST_DATA_0 {
+            pFile: &mut file_info,
+        },
+        dwStateAction: WTD_STATEACTION_VERIFY,
+        ..Default::default()
+    };
+
+    let mut action_guid = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    let status = unsafe {
+        WinVerifyTrust(
+            HWND::default(),
+            &mut action_guid,
+            &mut trust_data as *mut _ as *mut _,
+        )
+    };
+
+    trust_data.dwStateAction = WTD_STATEACTION_CLOSE;
+    unsafe {
+        let _ = WinVerifyTrust(
+            HWND::default(),
+            &mut action_guid,
+            &mut trust_data as *mut _ as *mut _,
+        );
+    }
+
+    if status == 0 {
+        AuthenticodeStatus::ValidSigned
+    } else if status == TRUST_E_NOSIGNATURE.0 {
+        AuthenticodeStatus::Unsigned
+    } else {
+        AuthenticodeStatus::InvalidOrUntrusted
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn verify_authenticode_signature(_path: &Path) -> AuthenticodeStatus {
+    AuthenticodeStatus::Unsigned
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct UpdateStateSnapshot {
@@ -19,12 +137,18 @@ pub struct UpdateStateSnapshot {
     pub release_url: String,
     pub download_url: String,
     pub staged_exe_path: Option<String>,
+    pub expected_sha256: Option<String>,
+    /// `"valid_signed"` | `"unsigned"` | `"invalid_or_untrusted"` | `"unknown"`
+    pub authenticode_status: String,
     pub message_en: String,
     pub message_vi: String,
 }
 
 impl Default for UpdateStateSnapshot {
     fn default() -> Self {
+        let cur_sig = env::current_exe()
+            .map(|p| verify_authenticode_signature(&p).as_str().to_string())
+            .unwrap_or_else(|_| "unknown".to_string());
         Self {
             status: "idle".to_string(),
             current_version: CURRENT_VERSION.to_string(),
@@ -32,6 +156,8 @@ impl Default for UpdateStateSnapshot {
             release_url: GITHUB_RELEASES_PAGE.to_string(),
             download_url: String::new(),
             staged_exe_path: None,
+            expected_sha256: None,
+            authenticode_status: cur_sig,
             message_en: format!(
                 "Current version v{CURRENT_VERSION}. Ready to check GitHub Releases."
             ),
@@ -56,6 +182,135 @@ struct GitHubAsset {
     browser_download_url: String,
 }
 
+/// Pure-Rust FIPS 180-4 SHA-256 (0 KB third-party crate bloat) for cryptographic integrity verification
+/// of OTA browser updates and downloaded `yt-dlp.exe` binaries.
+pub fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = Vec::with_capacity(((data.len() + 9 + 63) / 64) * 64);
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    while (padded.len() % 64) != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    for block in padded.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                block[i * 4],
+                block[i * 4 + 1],
+                block[i * 4 + 2],
+                block[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+
+    let mut hex = String::with_capacity(64);
+    for word in h {
+        hex.push_str(&format!("{word:08x}"));
+    }
+    hex
+}
+
+/// Parses a standard `SHA256SUMS.txt` (`<64-hex>  <filename>`) manifest and extracts the expected
+/// lowercase SHA-256 hex digest for `target_filename`.
+pub fn parse_sha256_manifest_for(manifest_text: &str, target_filename: &str) -> Option<String> {
+    let want = target_filename.trim();
+    for line in manifest_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(hash) = parts.next() else {
+            continue;
+        };
+        let Some(raw_name) = parts.next() else {
+            continue;
+        };
+        let clean_name = raw_name.trim_start_matches('*');
+        if hash.len() == 64
+            && hash.chars().all(|c| c.is_ascii_hexdigit())
+            && clean_name.eq_ignore_ascii_case(want)
+        {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+/// Strictly validates that an OTA download URL uses HTTPS and belongs to an allowlisted GitHub host.
+pub fn is_trusted_update_url(raw_url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw_url.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let lower = host.to_ascii_lowercase();
+    ALLOWED_UPDATE_HOSTS.iter().any(|allowed| lower == *allowed)
+}
+
 /// Parses `"v0.2.1"` or `"0.2.1-beta"` into `(0, 2, 1)`.
 pub fn parse_semver(raw: &str) -> Option<(u32, u32, u32)> {
     let clean = raw.trim().trim_start_matches(['v', 'V']);
@@ -65,6 +320,13 @@ pub fn parse_semver(raw: &str) -> Option<(u32, u32, u32)> {
     let minor = parts.next().unwrap_or("0").parse::<u32>().ok()?;
     let patch = parts.next().unwrap_or("0").parse::<u32>().ok()?;
     Some((major, minor, patch))
+}
+
+/// Produces a strictly path-safe canonical SemVer string (`"1.2.3"`), preventing `../` traversal
+/// via malicious prerelease tags (e.g. `v9.9.9-../../evil`).
+pub fn canonical_safe_version(raw: &str) -> Option<String> {
+    let (maj, min, pat) = parse_semver(raw)?;
+    Some(format!("{maj}.{min}.{pat}"))
 }
 
 /// Returns `true` strictly when `candidate` is newer than `current`.
@@ -92,54 +354,31 @@ pub fn verify_windows_pe_executable(bytes: &[u8]) -> bool {
     &bytes[e_lfanew..e_lfanew + 4] == b"PE\0\0"
 }
 
-/// Validates that a downloaded buffer is a genuine macOS Mach-O 64-bit (`arm64` / `x86_64`)
-/// or Universal Fat Mach-O binary (`>= 400 KB`, never an HTML error page or truncated blob).
-pub fn verify_macos_macho_executable(bytes: &[u8]) -> bool {
-    if bytes.len() < 400_000 {
-        return false;
-    }
-    let magic = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-    matches!(
-        magic,
-        0xFEED_FACF | 0xCFFA_EDFE | 0xCAFE_BABE | 0xBEBA_FECA | 0xCAFE_BABF
-    )
-}
-
 /// Verifies executable binary magic bytes for the currently compiled target OS.
 pub fn verify_native_platform_executable(bytes: &[u8]) -> bool {
     #[cfg(target_os = "windows")]
     {
         verify_windows_pe_executable(bytes)
     }
-    #[cfg(target_os = "macos")]
-    {
-        verify_macos_macho_executable(bytes)
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(not(target_os = "windows"))]
     {
         bytes.len() >= 400_000 && bytes.starts_with(b"\x7FELF")
     }
 }
 
-fn updates_staging_dir() -> PathBuf {
-    env::temp_dir().join("BananaBrowser_Updates")
+/// Private per-user staging directory inside app data (never world-writable shared `/tmp` or `%TEMP%`).
+pub fn updates_staging_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("updates")
 }
 
-fn staged_binary_filename(clean_ver: &str) -> String {
-    #[cfg(target_os = "windows")]
-    {
-        format!("BananaBrowser-v{clean_ver}.exe")
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        format!("BananaBrowser-v{clean_ver}-macOS-bin")
-    }
+fn staged_binary_filename(safe_semver: &str) -> String {
+    format!("Shawn-v{safe_semver}.exe")
 }
 
 /// Two-Phase Update Garbage Collection:
-/// 1. Removes `<current_exe>.old.exe` / `<current_exe>.old` left behind after a hot-swap update.
-/// 2. Removes staged binaries in `%TEMP%/BananaBrowser_Updates/` that are `<= CURRENT_VERSION`.
-pub fn cleanup_old_update_files() {
+/// 1. Removes `<current_exe>.old.exe` left behind after a hot-swap update.
+/// 2. Removes stale staged binaries in `<data_dir>/updates/` that are `<= CURRENT_VERSION`.
+pub fn cleanup_old_update_files(data_dir: &Path) {
     if let Ok(cur_exe) = env::current_exe() {
         for ext in ["old.exe", "old"] {
             let old_backup = cur_exe.with_extension(ext);
@@ -149,7 +388,7 @@ pub fn cleanup_old_update_files() {
         }
     }
 
-    let dir = updates_staging_dir();
+    let dir = updates_staging_dir(data_dir);
     let Ok(entries) = fs::read_dir(&dir) else {
         return;
     };
@@ -158,13 +397,14 @@ pub fn cleanup_old_update_files() {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if name.ends_with(".part") {
+        if name.ends_with(".part") || name.ends_with(".tmp") {
             let _ = fs::remove_file(&path);
             continue;
         }
         let ver_opt = name
-            .strip_prefix("BananaBrowser-")
-            .and_then(|s| s.strip_suffix(".exe").or_else(|| s.strip_suffix("-macOS-bin")));
+            .strip_prefix("Shawn-v")
+            .or_else(|| name.strip_prefix("BananaBrowser-v"))
+            .and_then(|s| s.strip_suffix(".exe"));
         if let Some(ver_part) = ver_opt {
             if !is_newer_version(CURRENT_VERSION, ver_part) {
                 let _ = fs::remove_file(&path);
@@ -174,7 +414,7 @@ pub fn cleanup_old_update_files() {
 }
 
 // ============================================================================
-// NATIVE HTTPS FETCHER (WinHTTP on Windows · /usr/bin/curl SecureTransport on macOS)
+// NATIVE HTTPS-ONLY FETCHER (WinHTTP TLS on Windows)
 // ============================================================================
 #[cfg(target_os = "windows")]
 pub fn http_get_bytes(raw_url: &str, max_bytes: usize) -> Result<(u32, Vec<u8>), String> {
@@ -185,7 +425,7 @@ pub fn http_get_bytes(raw_url: &str, max_bytes: usize) -> Result<(u32, Vec<u8>),
         WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
         WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
         WinHttpSendRequest, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
-        WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+        WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
     };
 
     struct WinHttpHandle(*mut c_void);
@@ -199,14 +439,15 @@ pub fn http_get_bytes(raw_url: &str, max_bytes: usize) -> Result<(u32, Vec<u8>),
         }
     }
 
+    if !is_trusted_update_url(raw_url) {
+        return Err("Blocked untrusted or non-HTTPS update URL.".to_string());
+    }
+
     let parsed = Url::parse(raw_url).map_err(|e| format!("Invalid URL: {e}"))?;
     let host = parsed
         .host_str()
         .ok_or_else(|| "Missing host in URL".to_string())?;
-    let is_https = parsed.scheme() == "https";
-    let port = parsed
-        .port_or_known_default()
-        .unwrap_or(if is_https { 443 } else { 80 });
+    let port = parsed.port_or_known_default().unwrap_or(443);
 
     let mut path_and_query = parsed.path().to_string();
     if let Some(q) = parsed.query() {
@@ -215,7 +456,7 @@ pub fn http_get_bytes(raw_url: &str, max_bytes: usize) -> Result<(u32, Vec<u8>),
     }
 
     unsafe {
-        let agent = HSTRING::from(format!("BananaBrowser/{CURRENT_VERSION} (Windows x64; Rust)"));
+        let agent = HSTRING::from(format!("Shawn/{CURRENT_VERSION} (Windows x64; Rust)"));
         let h_session = WinHttpHandle(WinHttpOpen(
             &agent,
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
@@ -235,11 +476,6 @@ pub fn http_get_bytes(raw_url: &str, max_bytes: usize) -> Result<(u32, Vec<u8>),
 
         let verb = HSTRING::from("GET");
         let object = HSTRING::from(path_and_query);
-        let flags = if is_https {
-            WINHTTP_FLAG_SECURE
-        } else {
-            WINHTTP_OPEN_REQUEST_FLAGS(0)
-        };
         let h_request = WinHttpHandle(WinHttpOpenRequest(
             h_connect.0,
             &verb,
@@ -247,7 +483,7 @@ pub fn http_get_bytes(raw_url: &str, max_bytes: usize) -> Result<(u32, Vec<u8>),
             PCWSTR::null(),
             PCWSTR::null(),
             std::ptr::null(),
-            flags,
+            WINHTTP_FLAG_SECURE,
         ));
         if h_request.0.is_null() {
             return Err("WinHttpOpenRequest failed".to_string());
@@ -309,19 +545,18 @@ pub fn http_get_bytes(raw_url: &str, max_bytes: usize) -> Result<(u32, Vec<u8>),
 
 #[cfg(not(target_os = "windows"))]
 pub fn http_get_bytes(raw_url: &str, max_bytes: usize) -> Result<(u32, Vec<u8>), String> {
-    let dir = updates_staging_dir();
-    let _ = fs::create_dir_all(&dir);
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp_out = dir.join(format!("curl_fetch_{}_{}.tmp", std::process::id(), nonce));
-
-    let ua = format!("BananaBrowser/{CURRENT_VERSION} (macOS; Apple WebKit; Rust)");
+    if !is_trusted_update_url(raw_url) {
+        return Err("Blocked untrusted or non-HTTPS update URL.".to_string());
+    }
+    let ua = format!("Shawn/{CURRENT_VERSION} (Windows x64; Rust)");
     let max_str = max_bytes.to_string();
     let output = Command::new("/usr/bin/curl")
         .args([
             "-sSL",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
             "--max-time",
             "60",
             "--max-filesize",
@@ -330,70 +565,62 @@ pub fn http_get_bytes(raw_url: &str, max_bytes: usize) -> Result<(u32, Vec<u8>),
             &ua,
             "-H",
             "Accept: application/vnd.github+json, application/octet-stream, */*",
-            "-o",
-            &tmp_out.to_string_lossy(),
             "-w",
-            "%{http_code}",
+            "\n__BAB_STATUS:%{http_code}",
+            "--",
             raw_url,
         ])
         .output()
-        .map_err(|e| format!("Failed invoking macOS /usr/bin/curl: {e}"))?;
+        .map_err(|e| format!("Failed invoking curl: {e}"))?;
 
-    let status_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let status_code = status_str.parse::<u32>().unwrap_or(0);
-    let body = fs::read(&tmp_out).unwrap_or_default();
-    let _ = fs::remove_file(&tmp_out);
-
-    if !output.status.success() && status_code == 0 {
-        let err_msg = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if err_msg.is_empty() {
-            "TLS connection failed".to_string()
-        } else {
-            err_msg
-        });
+    if !output.status.success() {
+        return Err("HTTPS update fetch failed".to_string());
     }
-    if body.len() > max_bytes {
-        return Err("Response exceeded safety size limit".to_string());
+    let raw = output.stdout;
+    let marker = b"\n__BAB_STATUS:";
+    if let Some(pos) = raw.windows(marker.len()).rposition(|w| w == marker) {
+        let code_str = String::from_utf8_lossy(&raw[pos + marker.len()..]);
+        let status_code = code_str.trim().parse::<u32>().unwrap_or(0);
+        let body = raw[..pos].to_vec();
+        if body.len() > max_bytes {
+            return Err("Response exceeded safety size limit".to_string());
+        }
+        return Ok((status_code, body));
     }
-    Ok((status_code, body))
+    Err("Malformed HTTPS response status".to_string())
 }
 
-fn select_platform_ota_asset(assets: &[GitHubAsset]) -> Option<&GitHubAsset> {
-    #[cfg(target_os = "windows")]
-    {
-        assets
-            .iter()
-            .find(|a| {
+fn select_windows_ota_asset(assets: &[GitHubAsset]) -> Option<&GitHubAsset> {
+    assets
+        .iter()
+        .find(|a| {
+            let n = a.name.to_ascii_lowercase();
+            n.ends_with(".exe") && n.contains("shawn") && !n.contains("setup")
+        })
+        .or_else(|| {
+            assets.iter().find(|a| {
                 let n = a.name.to_ascii_lowercase();
                 n.ends_with(".exe") && !n.contains("setup")
             })
-            .or_else(|| {
-                assets
-                    .iter()
-                    .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
-            })
-    }
-    #[cfg(target_os = "macos")]
-    {
-        // Prefer the raw Universal Mach-O binary asset (`BananaBrowser-macOS-Universal-bin`)
-        // so Banana Browser on macOS can hot-swap `Contents/MacOS/banana-browser` in 1 second!
-        assets
-            .iter()
-            .find(|a| {
-                let n = a.name.to_ascii_lowercase();
-                n.contains("macos") && n.ends_with("-bin")
-            })
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        let _ = assets;
-        None
-    }
+        })
+        .or_else(|| {
+            assets
+                .iter()
+                .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
+        })
 }
 
-/// Checks GitHub Releases API (`duongbirken2510/Banana-Browser/releases/latest`) and, if a newer
-/// version exists, silently pre-downloads and verifies the native platform binary for 1-click hot-swap.
-pub fn check_and_stage_github_update() -> UpdateStateSnapshot {
+fn select_checksums_asset(assets: &[GitHubAsset]) -> Option<&GitHubAsset> {
+    assets.iter().find(|a| {
+        let n = a.name.to_ascii_lowercase();
+        n == "sha256sums.txt" || n == "sha256sums"
+    })
+}
+
+/// Checks GitHub Releases API (`VinceTS/Banana-Browser/releases/latest`) and, if a newer
+/// version exists WITH a valid `SHA256SUMS.txt` checksum manifest, downloads and verifies
+/// the SHA-256 + Windows PE64 binary into `<data_dir>/updates/`.
+pub fn check_and_stage_github_update(data_dir: &Path) -> UpdateStateSnapshot {
     let (status, bytes) = match http_get_bytes(GITHUB_LATEST_RELEASE_API, 2 * 1024 * 1024) {
         Ok(res) => res,
         Err(err) => {
@@ -425,56 +652,99 @@ pub fn check_and_stage_github_update() -> UpdateStateSnapshot {
     };
 
     let latest_tag = release.tag_name.trim().to_string();
+    let Some(clean_ver) = canonical_safe_version(&latest_tag) else {
+        return UpdateStateSnapshot {
+            status: "error".to_string(),
+            message_en: "Invalid version tag returned from GitHub.".to_string(),
+            message_vi: "Thẻ phiên bản từ GitHub không hợp lệ.".to_string(),
+            ..Default::default()
+        };
+    };
     let release_url = release
         .html_url
+        .filter(|u| is_trusted_update_url(u))
         .unwrap_or_else(|| GITHUB_RELEASES_PAGE.to_string());
 
-    if !is_newer_version(CURRENT_VERSION, &latest_tag) {
+    let current_exe_sig = env::current_exe()
+        .map(|p| verify_authenticode_signature(&p))
+        .unwrap_or(AuthenticodeStatus::Unsigned);
+
+    if !is_newer_version(CURRENT_VERSION, &clean_ver) {
         return UpdateStateSnapshot {
             status: "up_to_date".to_string(),
             current_version: CURRENT_VERSION.to_string(),
-            latest_version: latest_tag.trim_start_matches(['v', 'V']).to_string(),
+            latest_version: clean_ver,
             release_url,
             download_url: String::new(),
             staged_exe_path: None,
+            expected_sha256: None,
+            authenticode_status: current_exe_sig.as_str().to_string(),
             message_en: format!("You are running the latest version (v{CURRENT_VERSION})."),
             message_vi: format!("Bạn đang dùng phiên bản mới nhất (v{CURRENT_VERSION})."),
         };
     }
 
-    let bin_asset = select_platform_ota_asset(&release.assets);
+    let bin_asset = select_windows_ota_asset(&release.assets);
     let download_url = bin_asset
         .map(|a| a.browser_download_url.clone())
+        .filter(|u| is_trusted_update_url(u))
         .unwrap_or_default();
 
-    let clean_ver = latest_tag.trim_start_matches(['v', 'V']).to_string();
     let mut staged_exe_path: Option<String> = None;
+    let mut expected_sha256: Option<String> = None;
+    let mut staged_sig_status = current_exe_sig;
 
-    if !download_url.is_empty() {
-        let dir = updates_staging_dir();
-        let _ = fs::create_dir_all(&dir);
-        let fname = staged_binary_filename(&clean_ver);
-        let target_file = dir.join(&fname);
-
-        let already_valid = fs::read(&target_file)
-            .map(|b| verify_native_platform_executable(&b))
-            .unwrap_or(false);
-
-        if already_valid {
-            staged_exe_path = Some(target_file.to_string_lossy().into_owned());
-        } else if let Ok((dl_status, bin_bytes)) =
-            http_get_bytes(&download_url, 60 * 1024 * 1024)
+    // Require SHA256SUMS.txt manifest before ever staging an executable automatically!
+    if let (Some(asset), Some(sum_asset)) = (bin_asset, select_checksums_asset(&release.assets)) {
+        if is_trusted_update_url(&asset.browser_download_url)
+            && is_trusted_update_url(&sum_asset.browser_download_url)
         {
-            if dl_status == 200 && verify_native_platform_executable(&bin_bytes) {
-                let part_file = dir.join(format!("{fname}.part"));
-                if fs::write(&part_file, &bin_bytes).is_ok() {
-                    #[cfg(unix)]
+            if let Ok((sum_status, sum_bytes)) =
+                http_get_bytes(&sum_asset.browser_download_url, 256 * 1024)
+            {
+                if sum_status == 200 {
+                    let manifest_txt = String::from_utf8_lossy(&sum_bytes);
+                    if let Some(expected_hash) =
+                        parse_sha256_manifest_for(&manifest_txt, &asset.name)
                     {
-                        use std::os::unix::fs::PermissionsExt;
-                        let _ = fs::set_permissions(&part_file, fs::Permissions::from_mode(0o755));
-                    }
-                    if fs::rename(&part_file, &target_file).is_ok() {
-                        staged_exe_path = Some(target_file.to_string_lossy().into_owned());
+                        if let Ok((dl_status, bin_bytes)) =
+                            http_get_bytes(&asset.browser_download_url, 60 * 1024 * 1024)
+                        {
+                            let actual_hash = sha256_hex(&bin_bytes);
+                            if dl_status == 200
+                                && verify_windows_pe_executable(&bin_bytes)
+                                && crate::mcp::constant_time_eq(
+                                    actual_hash.as_bytes(),
+                                    expected_hash.as_bytes(),
+                                )
+                            {
+                                let dir = updates_staging_dir(data_dir);
+                                let _ = fs::create_dir_all(&dir);
+                                #[cfg(unix)]
+                                {
+                                    use std::os::unix::fs::PermissionsExt;
+                                    let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+                                }
+                                let fname = staged_binary_filename(&clean_ver);
+                                let target_file = dir.join(&fname);
+                                let part_file = dir.join(format!("{fname}.part"));
+                                let _ = fs::remove_file(&part_file);
+                                let _ = fs::remove_file(&target_file);
+                                if fs::write(&part_file, &bin_bytes).is_ok()
+                                    && fs::rename(&part_file, &target_file).is_ok()
+                                {
+                                    let sig = verify_authenticode_signature(&target_file);
+                                    staged_sig_status = sig;
+                                    if enforce_authenticode_policy(current_exe_sig, sig).is_ok() {
+                                        staged_exe_path =
+                                            Some(target_file.to_string_lossy().into_owned());
+                                        expected_sha256 = Some(expected_hash);
+                                    } else {
+                                        let _ = fs::remove_file(&target_file);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -482,10 +752,17 @@ pub fn check_and_stage_github_update() -> UpdateStateSnapshot {
     }
 
     let (msg_en, msg_vi) = if staged_exe_path.is_some() {
-        (
-            format!("Banana Browser v{clean_ver} is downloaded & verified. Click 'Install & Restart' to update in 1 second!"),
-            format!("Đã tải sẵn & xác thực Banana Browser v{clean_ver}. Nhấn 'Cập nhật & Khởi động lại' (chỉ 1 giây)!"),
-        )
+        if staged_sig_status == AuthenticodeStatus::ValidSigned {
+            (
+                format!("Shawn v{clean_ver} is downloaded, Authenticode-signed & SHA-256 verified. Click 'Install & Restart'!"),
+                format!("Đã tải, xác thực chữ ký Authenticode & SHA-256 cho Shawn v{clean_ver}. Nhấn 'Cập nhật & Khởi động lại'!"),
+            )
+        } else {
+            (
+                format!("Shawn v{clean_ver} is downloaded & SHA-256 verified. Click 'Install & Restart' to update!"),
+                format!("Đã tải & xác thực SHA-256 cho Shawn v{clean_ver}. Nhấn 'Cập nhật & Khởi động lại'!"),
+            )
+        }
     } else {
         (
             format!("New version v{clean_ver} is available on GitHub Releases!"),
@@ -500,29 +777,61 @@ pub fn check_and_stage_github_update() -> UpdateStateSnapshot {
         release_url,
         download_url,
         staged_exe_path,
+        expected_sha256,
+        authenticode_status: staged_sig_status.as_str().to_string(),
         message_en: msg_en,
         message_vi: msg_vi,
     }
 }
 
-/// Atomically replaces the currently running binary (`BananaBrowser.exe` on Windows or
-/// `Banana Browser.app/Contents/MacOS/banana-browser` on macOS) with the verified staged executable
-/// and restarts immediately (`0s` installer friction).
-pub fn apply_staged_update_and_restart(staged_path: &Path) -> Result<(), String> {
-    let bytes = fs::read(staged_path)
-        .map_err(|e| format!("Could not read staged update file: {e}"))?;
-    if !verify_native_platform_executable(&bytes) {
-        return Err("Staged executable failed binary integrity verification.".to_string());
+/// Atomically replaces the currently running `Shawn.exe` with the verified staged executable
+/// directly from the SHA-256 + Authenticode-verified in-memory buffer (zero TOCTOU race!) and restarts cleanly.
+pub fn apply_staged_update_and_restart(
+    data_dir: &Path,
+    staged_path: &Path,
+    expected_sha256: &str,
+) -> Result<(), String> {
+    if expected_sha256.len() != 64 || !expected_sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("Missing SHA-256 digest for staged update; refusing unverified binary.".to_string());
+    }
+
+    // Ensure staged_path resides strictly inside `<data_dir>/updates/`
+    let staging_root = updates_staging_dir(data_dir)
+        .canonicalize()
+        .map_err(|e| format!("Invalid update staging directory: {e}"))?;
+    let canonical_staged = staged_path
+        .canonicalize()
+        .map_err(|e| format!("Staged update file not found: {e}"))?;
+    if !canonical_staged.starts_with(&staging_root) {
+        return Err("Refusing update file outside private staging directory.".to_string());
     }
 
     let current_exe =
         env::current_exe().map_err(|e| format!("Could not locate current executable: {e}"))?;
-    let backup_ext = if cfg!(target_os = "windows") {
-        "old.exe"
-    } else {
-        "old"
-    };
-    let backup_exe = current_exe.with_extension(backup_ext);
+
+    // Verify Authenticode signature policy before reading/applying
+    let cur_sig = verify_authenticode_signature(&current_exe);
+    let staged_sig = verify_authenticode_signature(&canonical_staged);
+    if let Err(err) = enforce_authenticode_policy(cur_sig, staged_sig) {
+        let _ = fs::remove_file(&canonical_staged);
+        return Err(err);
+    }
+
+    let bytes = fs::read(&canonical_staged)
+        .map_err(|e| format!("Could not read staged update file: {e}"))?;
+    if !verify_native_platform_executable(&bytes) {
+        return Err("Staged executable failed binary structure verification.".to_string());
+    }
+    let actual_hash = sha256_hex(&bytes);
+    if !crate::mcp::constant_time_eq(
+        actual_hash.as_bytes(),
+        expected_sha256.to_ascii_lowercase().as_bytes(),
+    ) {
+        let _ = fs::remove_file(&canonical_staged);
+        return Err("SHA-256 integrity mismatch! Update aborted for your safety.".to_string());
+    }
+
+    let backup_exe = current_exe.with_extension("old.exe");
     let _ = fs::remove_file(&backup_exe);
 
     fs::rename(&current_exe, &backup_exe).map_err(|e| {
@@ -531,21 +840,10 @@ pub fn apply_staged_update_and_restart(staged_path: &Path) -> Result<(), String>
         )
     })?;
 
-    if let Err(copy_err) = fs::copy(staged_path, &current_exe) {
+    // Write directly from the verified in-memory buffer (`bytes`) to eliminate TOCTOU!
+    if let Err(write_err) = fs::write(&current_exe, &bytes) {
         let _ = fs::rename(&backup_exe, &current_exe);
-        return Err(format!("Failed writing updated executable: {copy_err}"));
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&current_exe, fs::Permissions::from_mode(0o755));
-        #[cfg(target_os = "macos")]
-        {
-            let _ = Command::new("codesign")
-                .args(["--force", "--sign", "-", &current_exe.to_string_lossy()])
-                .status();
-        }
+        return Err(format!("Failed writing updated executable: {write_err}"));
     }
 
     Command::new(&current_exe)
